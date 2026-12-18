@@ -340,11 +340,7 @@ pub mod attrib {
     pub const UNIX_EXTENSION: u32 = 0x8000;
 
     pub fn unix_mode(attrib: u32) -> Option<u32> {
-        if attrib & UNIX_EXTENSION != 0 {
-            Some(attrib >> 16)
-        } else {
-            None
-        }
+        if attrib & UNIX_EXTENSION != 0 { Some(attrib >> 16) } else { None }
     }
 }
 

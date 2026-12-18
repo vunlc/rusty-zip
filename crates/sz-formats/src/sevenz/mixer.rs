@@ -7,7 +7,7 @@
 //! other coder that is not driven by the calling thread runs in its own scoped thread connected
 //! with bounded pipes (CMixerMT).
 
-use crossbeam_channel::{bounded, Receiver, Sender};
+use crossbeam_channel::{Receiver, Sender, bounded};
 use std::io::{self, Read, Write};
 use sz_core::{Result, SzError};
 

@@ -1,10 +1,11 @@
 //! RustyZip File Manager entry point. Port of 7z2606-src/CPP/7zip/UI/FileManager/FM.cpp
 //! (WinMain: command line `7zFM.exe [path]`, window placement restore, main window creation).
-#![allow(deprecated)]
 
 mod app;
+mod arc_folder;
 mod compress_logic;
 mod dialogs;
+mod engine;
 mod folder;
 mod format;
 mod fs_folder;
@@ -21,6 +22,7 @@ mod settings;
 mod statusbar;
 mod theme;
 mod toolbar;
+mod ver_ctrl;
 mod widgets;
 
 pub use folder::{ArchiveFolder, ArchiveOpener, Folder, set_archive_opener};
@@ -28,6 +30,8 @@ pub use ops::{ArchiveOps, OpUi, set_archive_ops};
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with("-psn_")).collect();
+    engine::install();
+    macos::install_open_documents_handler();
     let settings = settings::Settings::load();
     let w = &settings.window;
     let mut viewport = egui::ViewportBuilder::default()
@@ -49,7 +53,8 @@ fn main() -> eframe::Result<()> {
         "RustyZip",
         options,
         Box::new(move |cc| {
-            macos::install_open_documents_handler(&cc.egui_ctx);
+            macos::set_repaint_context(&cc.egui_ctx);
+            progress::set_context(&cc.egui_ctx);
             Ok(Box::new(app::App::new(&cc.egui_ctx, settings, args)))
         }),
     )

@@ -7,8 +7,8 @@
 //! `item_data_stream()` with positional reads, which lets several threads extract at once.
 
 use super::header::{
-    extra_id, flags, host_os, method, signature, CENTRAL_HEADER_SIZE, DATA_DESCRIPTOR_SIZE64, ECD64_FULL_SIZE,
-    ECD64_LOCATOR_SIZE, ECD64_MAIN_SIZE, ECD_SIZE, LOCAL_HEADER_SIZE, MARKER_SIZE,
+    CENTRAL_HEADER_SIZE, DATA_DESCRIPTOR_SIZE64, ECD_SIZE, ECD64_FULL_SIZE, ECD64_LOCATOR_SIZE, ECD64_MAIN_SIZE, LOCAL_HEADER_SIZE,
+    MARKER_SIZE, extra_id, flags, host_os, method, signature,
 };
 use super::item::{ExtraBlock, ExtraSubBlock, Item};
 use std::io;
@@ -553,9 +553,7 @@ fn flags_are_same(i1: &Item, i2_cd: &Item) -> bool {
             }
         }
     }
-    if mask & flags::UTF8 as u32 != 0
-        && ((i1.name.is_ascii() && i2_cd.name.is_ascii()) || (i2_cd.flags & flags::UTF8) != 0)
-    {
+    if mask & flags::UTF8 as u32 != 0 && ((i1.name.is_ascii() && i2_cd.name.is_ascii()) || (i2_cd.flags & flags::UTF8) != 0) {
         mask &= !(flags::UTF8 as u32);
     }
     mask &= !(flags::DESCRIPTOR_USED_MASK as u32);
@@ -578,9 +576,7 @@ fn are_items_equal(local: &Item, cd: &Item) -> bool {
     if !flags_are_same(local, cd) {
         return false;
     }
-    if !local.has_descriptor()
-        && (cd.pack_size != local.pack_size || cd.size != local.size || (cd.crc != local.crc && cd.crc != 0))
-    {
+    if !local.has_descriptor() && (cd.pack_size != local.pack_size || cd.size != local.size || (cd.crc != local.crc && cd.crc != 0)) {
         return false;
     }
     if cd.name != local.name {
@@ -858,20 +854,17 @@ impl HeaderReader for ZipInArchive {
     }
 }
 
+/// Callback->SetCompleted(files, &_cnt).
 fn progress(cb: Option<&dyn OpenCallback>, files: Option<u64>, bytes: u64) -> R<()> {
     if let Some(cb) = cb {
-        cb.set_completed(files.unwrap_or(bytes))?;
+        cb.open_set_completed(files, Some(bytes))?;
     }
     Ok(())
 }
 
 impl ZipInArchive {
     pub fn get_phy_size(&self) -> u64 {
-        if self.is_multi_vol {
-            self.arc_info.finish_pos
-        } else {
-            (self.arc_info.finish_pos as i64).wrapping_sub(self.arc_info.base) as u64
-        }
+        if self.is_multi_vol { self.arc_info.finish_pos } else { (self.arc_info.finish_pos as i64).wrapping_sub(self.arc_info.base) as u64 }
     }
 
     pub fn get_offset(&self) -> u64 {
@@ -1191,10 +1184,7 @@ impl ZipInArchive {
                 self.read_from_cache_false(&mut start_buf)?;
                 self.signature = u32::from_le_bytes(start_buf);
             }
-            if self.signature != signature::ECD
-                && self.signature != signature::ECD64
-                && self.signature != signature::LOCAL_FILE_HEADER
-            {
+            if self.signature != signature::ECD && self.signature != signature::ECD64 && self.signature != signature::LOCAL_FILE_HEADER {
                 return Err(E::False);
             }
             self.arc_info.marker_pos2 = self.get_virt_stream_pos() - 4;
@@ -1216,9 +1206,7 @@ impl ZipInArchive {
             if is_finished {
                 const MIN_ALLOWED: usize = 4;
                 if avail <= MIN_ALLOWED {
-                    if !self.is_multi_vol
-                        || self.vols.stream_index < 0
-                        || (self.vols.stream_index as usize) + 1 >= self.vols.streams.len()
+                    if !self.is_multi_vol || self.vols.stream_index < 0 || (self.vols.stream_index as usize) + 1 >= self.vols.streams.len()
                     {
                         break;
                     }
@@ -1519,13 +1507,10 @@ impl ZipInArchive {
                         if locator.ecd64_disk != this_disk && !is_16_max(this_disk as u64) {
                             return Err(E::Err(SzError::Unsupported("zip64 locator disk".into())));
                         }
-                        let abs_ecd64 = (end_pos - buf_size as u64 + i as u64)
-                            .wrapping_sub((ECD64_LOCATOR_SIZE + ECD64_FULL_SIZE) as u64);
+                        let abs_ecd64 = (end_pos - buf_size as u64 + i as u64).wrapping_sub((ECD64_LOCATOR_SIZE + ECD64_FULL_SIZE) as u64);
                         if locator_index >= ECD64_FULL_SIZE && (check_offset_mode || abs_ecd64 == locator.ecd64_offset) {
                             let e64 = locator_index - ECD64_FULL_SIZE;
-                            if get_u32(&self.buffer, e64) == signature::ECD64
-                                && get_u64(&self.buffer, e64 + 4) == ECD64_MAIN_SIZE as u64
-                            {
+                            if get_u32(&self.buffer, e64) == signature::ECD64 && get_u64(&self.buffer, e64 + 4) == ECD64_MAIN_SIZE as u64 {
                                 let mut cd = self.vols.ecd;
                                 cd.parse_ecd64e(&self.buffer[e64 + 12..]);
                                 self.vols.ecd = cd;
@@ -1592,8 +1577,11 @@ impl ZipInArchive {
         self.in_buf_mode = true;
         self.cnt = 0;
         if let Some(cb) = cb {
-            cb.set_total(cd_info.num_entries);
+            cb.open_set_total(Some(cd_info.num_entries), if self.is_multi_vol { Some(self.vols.total_bytes_size) } else { None });
         }
+        let mut num_file_expected = cd_info.num_entries;
+        let mut total_files_defined = true;
+        let is_correct_num_entries = cd_info.is_from_ecd64 || num_file_expected >= (1 << 16);
         while self.cnt < cd_size {
             self.can_start_new_vol = true;
             if self.read_u32()? != signature::CENTRAL_FILE_HEADER {
@@ -1602,17 +1590,28 @@ impl ZipInArchive {
             self.can_start_new_vol = false;
             let mut cd_item = Item::default();
             read_cd_item(self, &mut cd_item)?;
-            if let Some(prev) = items.last() {
-                if !self.is_cd_unsorted
-                    && (cd_item.disk < prev.disk
-                        || (cd_item.disk == prev.disk && cd_item.local_header_pos < prev.local_header_pos))
-                {
-                    self.is_cd_unsorted = true;
-                }
+            if let Some(prev) = items.last()
+                && !self.is_cd_unsorted
+                && (cd_item.disk < prev.disk || (cd_item.disk == prev.disk && cd_item.local_header_pos < prev.local_header_pos))
+            {
+                self.is_cd_unsorted = true;
             }
             items.push(cd_item);
-            if cb.is_some() && (items.len() & 0xFFF) == 0 {
-                progress(cb, Some(items.len() as u64), self.cnt)?;
+            if let Some(cbr) = cb
+                && (items.len() & 0xFFF) == 0
+            {
+                let num_files = items.len() as u64;
+                if num_files > num_file_expected && total_files_defined {
+                    if is_correct_num_entries {
+                        total_files_defined = false;
+                    } else {
+                        while num_files > num_file_expected {
+                            num_file_expected += 1 << 16;
+                        }
+                    }
+                    cbr.open_set_total(total_files_defined.then_some(num_file_expected), None);
+                }
+                progress(cb, Some(num_files), self.cnt)?;
             }
         }
         self.can_start_new_vol = true;
@@ -1666,13 +1665,10 @@ impl ZipInArchive {
         items.clear();
         let mut progress_prev = self.cnt;
         if let Some(cb) = cb {
-            if self.is_multi_vol {
-                cb.set_total(self.vols.total_bytes_size);
-            }
+            cb.open_set_total(None, if self.is_multi_vol { Some(self.vols.total_bytes_size) } else { None });
         }
         while self.signature == signature::LOCAL_FILE_HEADER {
-            let mut item = Item::default();
-            item.local_header_pos = self.get_virt_stream_pos() - 4;
+            let mut item = Item { local_header_pos: self.get_virt_stream_pos() - 4, ..Default::default() };
             if !self.is_multi_vol {
                 item.local_header_pos = (item.local_header_pos as i64).wrapping_sub(self.arc_info.base) as u64;
             }
@@ -1746,7 +1742,7 @@ impl ZipInArchive {
                 return Ok(());
             }
             let (vol_num, n) = crate::common::method_props::parse_u32_prefix(&ext[1..]);
-            if n != ext.len() - 1 || vol_num < 1 || vol_num > (1 << 30) {
+            if n != ext.len() - 1 || !(1..=(1 << 30)).contains(&vol_num) {
                 return Ok(());
             }
             self.vols.start_vol_index = (vol_num - 1) as i32;
@@ -1791,11 +1787,11 @@ impl ZipInArchive {
                 i += 1;
                 continue;
             }
-            let stream: Option<InStreamRef>;
-            if i as i32 == zip_disk {
-                stream = self.vols.zip_stream.clone();
+
+            let stream: Option<InStreamRef> = if i as i32 == zip_disk {
+                self.vols.zip_stream.clone()
             } else if i as i32 == self.vols.start_vol_index {
-                stream = self.start_stream.clone();
+                self.start_stream.clone()
             } else {
                 let v = i + 1;
                 let vol_name = format!(
@@ -1827,8 +1823,8 @@ impl ZipInArchive {
                     i += 1;
                     continue;
                 }
-                stream = s;
-            }
+                s
+            };
             let Some(stream) = stream else {
                 i += 1;
                 continue;
@@ -2034,10 +2030,7 @@ impl ZipInArchive {
                                 if cd_item.disk == first_item.disk && cd_item.local_header_pos == first_item.local_header_pos {
                                     index = Some(i);
                                 }
-                                if i == 0
-                                    || cd_item.disk < min_disk
-                                    || (cd_item.disk == min_disk && cd_item.local_header_pos < min_lhp)
-                                {
+                                if i == 0 || cd_item.disk < min_disk || (cd_item.disk == min_disk && cd_item.local_header_pos < min_lhp) {
                                     min_disk = cd_item.disk;
                                     min_lhp = cd_item.local_header_pos;
                                 }
@@ -2285,8 +2278,7 @@ impl ZipInArchive {
         }
 
         if is_zip64
-            && ((cd_info.this_disk == 0
-                && ecd64_abs_offset != (self.arc_info.base.wrapping_add(locator.ecd64_offset as i64)) as u64)
+            && ((cd_info.this_disk == 0 && ecd64_abs_offset != (self.arc_info.base.wrapping_add(locator.ecd64_offset as i64)) as u64)
                 || cd_info.num_entries != num_cd_items as u64
                 || cd_info.size != cd_size
                 || (cd_info.offset != cd_relat_offset && !items.is_empty()))
@@ -2305,18 +2297,16 @@ impl ZipInArchive {
                     progress(cb, Some((items.len() + items2.len()) as u64), self.cnt)?;
                 }
                 let mut index: Option<usize> = None;
-                if next_local_index != -1 {
-                    if (next_local_index as usize) < items.len() {
-                        let it = &items[next_local_index as usize];
-                        if it.disk == cd_item.disk
-                            && (it.local_header_pos == cd_item.local_header_pos
-                                || (self.overflow32bit && it.local_header_pos as u32 as u64 == cd_item.local_header_pos))
-                        {
-                            index = Some(next_local_index as usize);
-                            next_local_index += 1;
-                        } else {
-                            next_local_index = -1;
-                        }
+                if next_local_index != -1 && (next_local_index as usize) < items.len() {
+                    let it = &items[next_local_index as usize];
+                    if it.disk == cd_item.disk
+                        && (it.local_header_pos == cd_item.local_header_pos
+                            || (self.overflow32bit && it.local_header_pos as u32 as u64 == cd_item.local_header_pos))
+                    {
+                        index = Some(next_local_index as usize);
+                        next_local_index += 1;
+                    } else {
+                        next_local_index = -1;
                     }
                 }
                 if index.is_none() {
@@ -2359,9 +2349,7 @@ impl ZipInArchive {
             self.headers_error = true;
         }
         if is_zip64 {
-            if cd_info.num_entries != items.len() as u64
-                || (ecd.num_entries as usize != items.len() && ecd.num_entries != 0xFFFF)
-            {
+            if cd_info.num_entries != items.len() as u64 || (ecd.num_entries as usize != items.len() && ecd.num_entries != 0xFFFF) {
                 self.headers_error = true;
             }
         } else {
@@ -2407,13 +2395,12 @@ impl ZipInArchive {
         self.disable_buf_mode();
 
         let mut vol_was_requested = false;
-        if !self.disable_vols_read {
-            if let Some(cb) = cb {
-                if start_pos == 0 || search_limit != Some(0) {
-                    vol_was_requested = true;
-                    self.read_vols(cb)?;
-                }
-            }
+        if !self.disable_vols_read
+            && let Some(cb) = cb
+            && (start_pos == 0 || search_limit != Some(0))
+        {
+            vol_was_requested = true;
+            self.read_vols(cb)?;
         }
 
         if self.disable_find_marker {
@@ -2424,9 +2411,7 @@ impl ZipInArchive {
             self.marker_is_safe = true;
             self.arc_info.marker_pos = start_pos;
             self.arc_info.marker_pos2 = start_pos;
-        } else if self.is_multi_vol
-            && self.vols.start_parsing_vol == 0
-            && (self.vols.start_parsing_vol as usize) < self.vols.streams.len()
+        } else if self.is_multi_vol && self.vols.start_parsing_vol == 0 && (self.vols.start_parsing_vol as usize) < self.vols.streams.len()
         {
             self.seek_to_vol(0, 0)?;
             match self.find_marker(Some(0), cb) {
@@ -2439,8 +2424,7 @@ impl ZipInArchive {
             }
         } else {
             let spv = self.vols.start_parsing_vol;
-            if self.is_multi_vol && (spv as usize) < self.vols.streams.len() && self.vols.streams[spv as usize].stream.is_some()
-            {
+            if self.is_multi_vol && (spv as usize) < self.vols.streams.len() && self.vols.streams[spv as usize].stream.is_some() {
                 let off = if self.vols.stream_index == self.vols.start_vol_index { start_pos } else { 0 };
                 self.seek_to_vol(spv, off)?;
             } else {
@@ -2464,8 +2448,7 @@ impl ZipInArchive {
                     self.arc_info.marker_vol_index = self.vols.start_vol_index;
                 }
             }
-            self.marker_is_safe =
-                !self.is_multi_vol || (self.arc_info.marker_vol_index == 0 && self.arc_info.marker_pos == 0);
+            self.marker_is_safe = !self.is_multi_vol || (self.arc_info.marker_vol_index == 0 && self.arc_info.marker_pos == 0);
             if self.is_multi_vol {
                 let svi = self.vols.start_vol_index;
                 if svi >= 0 && (svi as usize) < self.vols.streams.len() {
@@ -2600,9 +2583,7 @@ impl ZipInArchive {
         let extra_size = get_u16(&head, 28) as usize;
         let mut buf = vec![0u8; LOCAL_HEADER_SIZE - 4 + name_size + extra_size];
         buf[..LOCAL_HEADER_SIZE - 4].copy_from_slice(&head[4..]);
-        let got = stream
-            .read_full_at(offset + LOCAL_HEADER_SIZE as u64, &mut buf[LOCAL_HEADER_SIZE - 4..])
-            .map_err(|_| E::False)?;
+        let got = stream.read_full_at(offset + LOCAL_HEADER_SIZE as u64, &mut buf[LOCAL_HEADER_SIZE - 4..]).map_err(|_| E::False)?;
         buf.truncate(LOCAL_HEADER_SIZE - 4 + got);
         let mut local = Item::default();
         let mut r = SliceReader::new(&buf);

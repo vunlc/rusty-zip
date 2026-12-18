@@ -21,11 +21,15 @@ fn xz_supported() -> bool {
 }
 
 fn check_fixture(name: &str, method: &str) {
+    check_fixture_fs(name, method, "SquashFS 4.0", 15);
+}
+
+fn check_fixture_fs(name: &str, method: &str, fs: &str, min_items: u32) {
     let path = fixture(name);
     let mut h = open_path(create, &path).unwrap();
     assert_eq!(prop_str_arc(&*h, PropId::Method).as_deref(), Some(method));
-    assert_eq!(prop_str_arc(&*h, PropId::FileSystem).as_deref(), Some("SquashFS 4.0"));
-    assert!(h.num_items() >= 15);
+    assert_eq!(prop_str_arc(&*h, PropId::FileSystem).as_deref(), Some(fs));
+    assert!(h.num_items() >= min_items);
     if !have_7zz() {
         let r = test_all(&mut *h);
         assert!(all_ok(&r), "{r:?}");
@@ -66,6 +70,23 @@ fn gzip_uncompressed_everything() {
 }
 
 #[test]
+fn v3_little_endian() {
+    check_fixture_fs("v3_le.squashfs", "ZLIB", "SquashFS 3.1", 11);
+}
+
+#[test]
+fn v3_big_endian() {
+    check_fixture_fs("v3_be.squashfs", "ZLIB", "SquashFS 3.1", 11);
+    let h = open_path(create, &fixture("v3_be.squashfs")).unwrap();
+    assert_eq!(h.archive_property(PropId::BigEndian).unwrap(), PropValue::Bool(true));
+}
+
+#[test]
+fn v3_no_fragments() {
+    check_fixture_fs("v3_le_nofrag.squashfs", "ZLIB", "SquashFS 3.1", 11);
+}
+
+#[test]
 fn lzo() {
     check_fixture("v4_lzo.squashfs", "LZO");
 }
@@ -103,7 +124,9 @@ fn not_squashfs() {
 
 #[test]
 fn random_access_item_stream() {
-    for name in ["v4_gzip.squashfs", "v4_lzo.squashfs", "v4_zstd.squashfs", "v4_gzip_nofrag.squashfs"] {
+    for name in
+        ["v4_gzip.squashfs", "v4_lzo.squashfs", "v4_zstd.squashfs", "v4_gzip_nofrag.squashfs", "v4_gzip_128k.squashfs", "v3_be.squashfs"]
+    {
         let path = fixture(name);
         let mut h = open_path(create, &path).unwrap();
         let (data, res) = extract(&mut *h, None);

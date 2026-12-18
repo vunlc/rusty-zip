@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use sz_core::time::{local_offset_secs, prec, TICKS_PER_SEC};
+use sz_core::time::{TICKS_PER_SEC, local_offset_secs, prec};
 use sz_core::{
-    AskMode, ExtractCallback, FileTime, InArchive, InStreamRef, OpResult, OpenCallback, Progress, PropId, PropValue,
-    Result, SzError, UpdateCallback, UpdateItem,
+    AskMode, ExtractCallback, FileTime, InArchive, InStreamRef, OpResult, OpenCallback, Progress, PropId, PropValue, Result, SzError,
+    UpdateCallback, UpdateItem,
 };
 
 pub fn have_7zz() -> bool {
@@ -156,8 +156,8 @@ pub fn extract_all(h: &mut dyn InArchive, parallel: bool) -> (BTreeMap<u32, Vec<
 pub fn test_all(h: &mut dyn InArchive) -> BTreeMap<u32, OpResult> {
     let cb = MemExtract::new(false);
     h.extract(None, true, &cb).unwrap();
-    let r = cb.results.lock().unwrap().clone();
-    r
+
+    cb.results.lock().unwrap().clone()
 }
 
 pub fn all_ok(r: &BTreeMap<u32, OpResult>) -> bool {

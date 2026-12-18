@@ -9,7 +9,8 @@ sz-core.workspace = true
 sz-hash.workspace = true
 sz-lzma.workspace = true
 sz-filters.workspace = true
-rayon.workspace = true
+crossbeam-channel.workspace = true
 
 [dev-dependencies]
 sz-testutil = { path = "../sz-testutil" }
+tempfile.workspace = true

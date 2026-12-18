@@ -25,19 +25,15 @@ mod ppmd8dec;
 mod ppmd8enc;
 mod zip;
 
-pub use common::{
-    BufReadIn, ByteIn, ByteOut, See, SliceIn, PPMD_BIN_SCALE, PPMD_INT_BITS, PPMD_NUM_INDEXES, PPMD_PERIOD_BITS,
-};
+pub use common::{BufReadIn, ByteIn, ByteOut, PPMD_BIN_SCALE, PPMD_INT_BITS, PPMD_NUM_INDEXES, PPMD_PERIOD_BITS, See, SliceIn};
 pub use decoder::Ppmd7Decoder;
 pub use encoder::{Ppmd7EncProps, Ppmd7Encoder};
-pub use ppmd7::{
-    Ppmd7, PPMD7_MAX_MEM_SIZE, PPMD7_MAX_ORDER, PPMD7_MIN_MEM_SIZE, PPMD7_MIN_ORDER, PPMD7_SYM_END, PPMD7_SYM_ERROR,
-};
+pub use ppmd7::{PPMD7_MAX_MEM_SIZE, PPMD7_MAX_ORDER, PPMD7_MIN_MEM_SIZE, PPMD7_MIN_ORDER, PPMD7_SYM_END, PPMD7_SYM_ERROR, Ppmd7};
 pub use ppmd7dec::RangeDec7;
 pub use ppmd7enc::RangeEnc7z;
 pub use ppmd8::{
-    Ppmd8, PPMD8_MAX_ORDER, PPMD8_MIN_ORDER, PPMD8_RESTORE_METHOD_CUT_OFF, PPMD8_RESTORE_METHOD_RESTART,
-    PPMD8_RESTORE_METHOD_UNSUPPPORTED, PPMD8_SYM_END, PPMD8_SYM_ERROR,
+    PPMD8_MAX_ORDER, PPMD8_MIN_ORDER, PPMD8_RESTORE_METHOD_CUT_OFF, PPMD8_RESTORE_METHOD_RESTART, PPMD8_RESTORE_METHOD_UNSUPPPORTED,
+    PPMD8_SYM_END, PPMD8_SYM_ERROR, Ppmd8,
 };
 pub use ppmd8dec::RangeDec8;
 pub use ppmd8enc::RangeEnc8;

@@ -13,10 +13,10 @@
 //! Coder objects are kept between folders with the same bind info (`_bindInfoPrev`), so the
 //! dictionaries / key caches of the decoders are reused.
 
-use super::header::{K_BCJ2, K_LZMA2, K_BZIP2};
+use super::header::{K_BCJ2, K_BZIP2, K_LZMA2};
 use super::input::CryptoVars;
 use super::item::{Folder, Folders};
-use super::mixer::{combine_results, pipe, BindInfo, MixerBond};
+use super::mixer::{BindInfo, MixerBond, combine_results, pipe};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::sync::{Arc, Mutex};
 use std::thread::{Scope, ScopedJoinHandle};
@@ -232,10 +232,10 @@ fn run_coder(
             d.decode(a.0.as_mut(), b.0.as_mut(), c.0.as_mut(), e.0.as_mut(), out, Some(size), progress)?;
             let mut dae = false;
             for (i, inp) in [&a.1, &b.1, &c.1, &e.1].into_iter().enumerate() {
-                if let Some(p) = inp {
-                    if d.in_processed(i) < *p {
-                        dae = true;
-                    }
+                if let Some(p) = inp
+                    && d.in_processed(i) < *p
+                {
+                    dae = true;
                 }
             }
             Ok(dae)
@@ -435,8 +435,7 @@ impl FolderDecoder {
         }
         let ids: Vec<u64> = folder.coders.iter().map(|c| c.method_id).collect();
         let key = (ids, bind.clone(), params.mt_mode, params.num_threads, params.mem_usage);
-        let reuse = self.prev.as_ref() == Some(&key)
-            && self.slots.iter().all(|s| s.lock().map(|g| g.is_some()).unwrap_or(false));
+        let reuse = self.prev.as_ref() == Some(&key) && self.slots.iter().all(|s| s.lock().map(|g| g.is_some()).unwrap_or(false));
         if !reuse {
             self.prev = None;
             self.create_nodes(&folder, params)?;
@@ -496,7 +495,9 @@ impl FolderDecoder {
             let r = run_main(&ctx, s, main, main_size, out, progress, &mut handles);
             let outs: Vec<ThreadOut> = handles
                 .into_iter()
-                .map(|h| h.join().unwrap_or(ThreadOut { result: Err(SzError::Other("coder thread panicked".into())), data_after_end: false }))
+                .map(|h| {
+                    h.join().unwrap_or(ThreadOut { result: Err(SzError::Other("coder thread panicked".into())), data_after_end: false })
+                })
                 .collect();
             (r, outs)
         });

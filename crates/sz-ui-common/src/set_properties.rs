@@ -64,10 +64,8 @@ mod tests {
     use super::*;
     #[test]
     fn conv() {
-        let p: Vec<Property> = ["x=9", "mt=4", "m=Deflate", "he+", "tm-", "0=LZMA2", "d=64m", "s"]
-            .iter()
-            .map(|s| Property::parse(s))
-            .collect();
+        let p: Vec<Property> =
+            ["x=9", "mt=4", "m=Deflate", "he+", "tm-", "0=LZMA2", "d=64m", "s"].iter().map(|s| Property::parse(s)).collect();
         let v = convert_properties(&p);
         assert_eq!(v[0], ("x".into(), PropValue::U32(9)));
         assert_eq!(v[1], ("mt".into(), PropValue::U32(4)));

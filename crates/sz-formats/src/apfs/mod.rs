@@ -2,7 +2,7 @@
 
 mod handler;
 
-pub use handler::{is_arc_apfs, ApfsExtraProp, ApfsHandler};
+pub use handler::{ApfsExtraProp, ApfsHandler, is_arc_apfs};
 
 use sz_core::{ArcInfo, InArchive};
 

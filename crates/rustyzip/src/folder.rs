@@ -81,6 +81,56 @@ pub struct CopyOptions {
 /// A long-running folder operation, executed on a worker thread with a progress UI.
 pub type FolderJob = Box<dyn FnOnce(Arc<dyn OpUi>) -> Result<()> + Send>;
 
+/// A folder that can be handed over from a worker thread.
+pub type SendFolder = Box<dyn Folder + Send>;
+
+/// Opens an archive on a worker thread ("Opening..." progress, FileFolderPluginOpen.cpp
+/// CThreadArchiveOpen). `Err(SzError::NotArchive)` = not an archive: the FM opens the file
+/// outside.
+pub type OpenJob = Box<dyn FnOnce(Arc<dyn OpUi>) -> Result<SendFolder> + Send>;
+
+/// `kpidUserDefined`: base of the handler-defined property ids.
+pub const USER_PROP_BASE: u32 = 0x10000;
+
+/// A column of a folder: a standard property or a handler-defined one
+/// (`kpidUserDefined + n`, named by the folder).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ColKey {
+    Std(PropId),
+    User(u32),
+}
+
+impl ColKey {
+    /// Id stored in the column settings (PROPID).
+    pub fn to_u32(self) -> u32 {
+        match self {
+            ColKey::Std(p) => p as u32,
+            ColKey::User(n) => USER_PROP_BASE + n,
+        }
+    }
+    pub fn from_u32(v: u32) -> Option<ColKey> {
+        if v >= USER_PROP_BASE { Some(ColKey::User(v - USER_PROP_BASE)) } else { PropId::from_u32(v).map(ColKey::Std) }
+    }
+    pub fn std(self) -> Option<PropId> {
+        match self {
+            ColKey::Std(p) => Some(p),
+            ColKey::User(_) => None,
+        }
+    }
+}
+
+impl From<PropId> for ColKey {
+    fn from(p: PropId) -> ColKey {
+        ColKey::Std(p)
+    }
+}
+
+impl PartialEq<PropId> for ColKey {
+    fn eq(&self, other: &PropId) -> bool {
+        *self == ColKey::Std(*other)
+    }
+}
+
 /// Archive-specific queries (IFolderArchiveProperties / IArchiveFolder).
 pub trait ArchiveFolder {
     /// Path of the archive file on disk.
@@ -95,6 +145,22 @@ pub trait ArchiveFolder {
     fn password(&self) -> Option<String> {
         None
     }
+    /// Handler-specific archive properties (kpidUserDefined), as (name, text).
+    fn archive_extra_props(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    /// Archive properties as (name, text) rows in the handler's order (GetArchivePropertyInfo),
+    /// handler-defined ones interleaved.
+    fn archive_props_text(&self) -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = self
+            .archive_props()
+            .into_iter()
+            .filter(|(_, val)| !val.is_empty())
+            .map(|(p, val)| (p.name().to_string(), crate::format::prop_to_full_string(p, &val)))
+            .collect();
+        v.extend(self.archive_extra_props());
+        v
+    }
 }
 
 /// One folder of the file manager (IFolderFolder + IFolderOperations).
@@ -106,6 +172,18 @@ pub trait Folder {
     fn item_prop(&self, index: usize, prop: PropId) -> PropValue;
     /// Columns provided by this folder (IFolderFolder::GetPropertyInfo), first is Name.
     fn item_prop_ids(&self) -> Vec<PropId>;
+    /// All columns in the folder's order, including handler-defined ones.
+    fn columns(&self) -> Vec<ColKey> {
+        self.item_prop_ids().into_iter().map(ColKey::Std).collect()
+    }
+    /// Display name of the handler-defined column `n`.
+    fn user_column_name(&self, _n: u32) -> String {
+        String::new()
+    }
+    /// Value of the handler-defined column `n` for an item.
+    fn item_user_prop(&self, _index: usize, _n: u32) -> PropValue {
+        PropValue::Empty
+    }
     fn is_dir(&self, index: usize) -> bool;
     /// Size used for the status bar (GetItemSize). Default: the Size property.
     fn item_size(&self, index: usize) -> Option<u64> {
@@ -123,10 +201,7 @@ pub trait Folder {
         match self.kind() {
             FolderKind::FileSystem => "FSFolder".into(),
             FolderKind::Computer => "FSDrives".into(),
-            FolderKind::Archive => format!(
-                "7-Zip.{}",
-                self.as_archive().map(|a| a.archive_type()).unwrap_or_default()
-            ),
+            FolderKind::Archive => format!("7-Zip.{}", self.as_archive().map(|a| a.archive_type()).unwrap_or_default()),
             FolderKind::Other => "Other".into(),
         }
     }
@@ -167,9 +242,44 @@ pub trait Folder {
     fn open_inside(&self, _index: usize) -> Option<Result<Box<dyn Folder>>> {
         None
     }
+    /// "Open Inside" on a worker thread with progress. `None` = not possible (the FM then uses
+    /// [`Folder::open_inside`]).
+    fn open_inside_job(&self, _index: usize) -> Option<OpenJob> {
+        None
+    }
+    /// Rename run as a progress operation (archives are rewritten). `None` = use
+    /// [`Folder::rename`].
+    fn rename_job(&self, _index: usize, _new_name: &str) -> Option<Result<FolderJob>> {
+        None
+    }
+    /// Create Folder run as a progress operation. `None` = use [`Folder::create_folder`].
+    fn create_folder_job(&self, _name: &str) -> Option<Result<FolderJob>> {
+        None
+    }
+    /// IFolderSetFlatMode::SetFlatMode: list the items of all sub folders with a "Folder"
+    /// (kpidPrefix) column. Returns true if the mode changed (the caller reloads the items).
+    fn set_flat_mode(&mut self, _flat: bool) -> bool {
+        false
+    }
+    /// Relative folder of an item in flat mode ("a/b/"), "" otherwise.
+    fn item_prefix(&self, _index: usize) -> String {
+        String::new()
+    }
+    /// IFolderAltStreams::AreAltStreamsSupported (`None` = the folder itself).
+    fn alt_streams_supported(&self, _index: Option<usize>) -> bool {
+        false
+    }
+    /// IFolderAltStreams::BindToAltStreams (`None` = the folder itself).
+    fn bind_to_alt_streams(&self, _index: Option<usize>) -> Option<Box<dyn Folder>> {
+        None
+    }
     /// Archive hook.
     fn as_archive(&self) -> Option<&dyn ArchiveFolder> {
         None
+    }
+    /// Handler-specific item properties (kpidUserDefined) for the Properties dialog.
+    fn item_extra_props(&self, _index: usize) -> Vec<(String, String)> {
+        Vec::new()
     }
     /// Extra properties of the folder itself for the Properties dialog.
     fn folder_props(&self) -> Vec<(String, String)> {
@@ -195,6 +305,11 @@ pub struct DirStat {
 pub trait ArchiveOpener: Send + Sync {
     /// `None` = the file is not an archive this opener handles; the FM then opens it outside.
     fn try_open(&self, path: &Path) -> Option<Result<Box<dyn Folder>>>;
+    /// The same open, run on a worker thread with progress. `None` = not a file this opener
+    /// handles.
+    fn open_job(&self, _path: &Path) -> Option<OpenJob> {
+        None
+    }
 }
 
 static OPENER: OnceLock<RwLock<Option<Arc<dyn ArchiveOpener>>>> = OnceLock::new();
@@ -216,4 +331,9 @@ pub fn archive_opener() -> Option<Arc<dyn ArchiveOpener>> {
 /// Asks the opener to open `path` as an archive.
 pub fn try_open_archive(path: &Path) -> Option<Result<Box<dyn Folder>>> {
     archive_opener()?.try_open(path)
+}
+
+/// Asks the opener for a worker-thread open of `path`.
+pub fn archive_open_job(path: &Path) -> Option<OpenJob> {
+    archive_opener()?.open_job(path)
 }

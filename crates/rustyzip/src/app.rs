@@ -13,12 +13,12 @@ use egui::{Align2, Color32, Context, Id, Key, Modifiers, Rect, Sense, Stroke, Ui
 use sz_core::{PropId, PropValue, SzError};
 
 use crate::dialogs::about::AboutDialog;
-use crate::dialogs::benchmark::BenchmarkDialog;
+use crate::dialogs::benchmark::{Bench2Dialog, BenchmarkDialog};
 use crate::dialogs::compress::CompressDialog;
 use crate::dialogs::copy::CopyDialog;
 use crate::dialogs::edit::ComboDialog;
 use crate::dialogs::extract::ExtractDialog;
-use crate::dialogs::messages::MessagesDialog;
+use crate::dialogs::link::LinkDialog;
 use crate::dialogs::options::OptionsDialog;
 use crate::dialogs::progress::ProgressDialog;
 use crate::dialogs::properties::ListViewDialog;
@@ -67,6 +67,9 @@ enum ListPurpose {
     FoldersHistory { panel: usize, items: Vec<String> },
 }
 
+/// What to do when a modal dialog closes (runs with the dialog still on the stack).
+type ModalAction = Box<dyn FnOnce(&mut App, &Context)>;
+
 enum Modal {
     Msg(MsgBox, MsgPurpose),
     Compress(Box<CompressDialog>),
@@ -75,10 +78,21 @@ enum Modal {
     Combo(ComboDialog, ComboPurpose),
     List(ListViewDialog, ListPurpose),
     Split(SplitDialog, PathBuf),
+    Link(LinkDialog, usize),
     About(AboutDialog),
     Options(OptionsDialog),
     Benchmark(Box<BenchmarkDialog>),
-    Messages(MessagesDialog),
+    Benchmark2(Box<Bench2Dialog>),
+    Password(crate::dialogs::password::PasswordDialog, usize, OpenRetry),
+    /// "Ver Revert" confirmation: (dialog, file, stored copy).
+    VerRevert(Box<crate::dialogs::overwrite::OverwriteDialog>, PathBuf, Box<crate::ver_ctrl::FileDataInfo>),
+}
+
+/// What to retry after the password for an encrypted archive was entered.
+#[derive(Debug, Clone)]
+enum OpenRetry {
+    Path(String),
+    Item(usize),
 }
 
 pub struct App {
@@ -104,6 +118,7 @@ pub struct App {
 /// Screenshot automation used to verify the look without screen-recording permission:
 /// RUSTYZIP_SHOT=out.png [RUSTYZIP_SHOT_CMD=add|extract|about|options|bench|copy|props|...]
 /// [RUSTYZIP_SHOT_SELECT=name] [RUSTYZIP_SHOT_CLICK=x,y] [RUSTYZIP_SHOT_PANELS=2]
+/// [RUSTYZIP_SHOT_CMD_FRAME=n]
 struct ShotState {
     path: PathBuf,
     cmd: String,
@@ -124,7 +139,9 @@ impl App {
         for i in 0..2 {
             let path = settings.panel_paths.get(i).cloned().unwrap_or_default();
             let mode = settings.list_modes.get(i).copied().unwrap_or(ViewMode::Details);
-            panels.push(Panel::new(&path, &settings, mode));
+            let mut p = Panel::new(&path, &settings, mode);
+            p.flat_arc = settings.flat_views.get(i).copied().unwrap_or(false);
+            panels.push(p);
         }
         let num_panels = settings.window.num_panels.clamp(1, 2) as usize;
         let focused = (settings.window.current_panel as usize).min(num_panels - 1);
@@ -194,16 +211,66 @@ impl App {
         self.jobs.push(ProgressDialog::new(job, show_pw));
     }
 
-    fn job_finished(&mut self, follow_up: JobFollowUp, result: sz_core::Result<JobOutput>) {
+    /// Starts the archive opens requested by the panels as WaitMode progress jobs
+    /// (CThreadArchiveOpen + CProgressDialog "Opening...").
+    fn start_pending_opens(&mut self, ctx: &Context) {
+        for pi in 0..self.panels.len() {
+            let Some(po) = self.panels[pi].pending_open.take() else {
+                continue;
+            };
+            let job = po.job;
+            let follow = JobFollowUp::OpenArchive { panel: pi, kind: po.kind };
+            let mut j = Job::spawn(ctx, &po.title, false, follow, move |ui| job(ui).map(JobOutput::Folder));
+            j.wait_mode = true;
+            j.auto_close = true;
+            let show_pw = self.settings.extract.show_password;
+            self.jobs.push(ProgressDialog::new(j, show_pw));
+        }
+    }
+
+    /// Starts a WaitMode folder operation (CThreadFolderOperations: rename / create folder in
+    /// an archive) that refocuses `name` when done.
+    fn start_wait_job(&mut self, ctx: &Context, title: &str, pi: usize, name: String, job: crate::folder::FolderJob) {
+        let mut j =
+            Job::spawn(ctx, title, false, JobFollowUp::RefreshFocus { panel: pi, name }, move |ui| job(ui).map(|_| JobOutput::None));
+        j.wait_mode = true;
+        let show_pw = self.settings.extract.show_password;
+        self.jobs.push(ProgressDialog::new(j, show_pw));
+    }
+
+    fn job_finished(&mut self, ctx: &Context, follow_up: JobFollowUp, result: sz_core::Result<JobOutput>) {
+        if let JobFollowUp::OpenArchive { panel, kind } = follow_up {
+            let r = match result {
+                Ok(JobOutput::Folder(f)) => Ok(f as Box<dyn crate::folder::Folder>),
+                Ok(_) => Err(SzError::NotArchive),
+                Err(e) => Err(e),
+            };
+            let r = self.panels[panel].finish_open(kind, r, &self.settings);
+            self.handle_open_result(ctx, panel, r);
+            return;
+        }
+        let ok = result.is_ok();
+        let follow_up = match follow_up {
+            JobFollowUp::OpenPath(_) if !ok => JobFollowUp::Refresh,
+            f => f,
+        };
         match result {
             Ok(JobOutput::Hash(h)) => {
                 self.modals.push(Modal::List(dialogs::hash::dialog(&h), ListPurpose::Info));
             }
-            Ok(JobOutput::None) => {}
+            Ok(JobOutput::None) | Ok(JobOutput::Folder(_)) => {}
             Err(SzError::Aborted) => {}
             Err(_) => {}
         }
         match follow_up {
+            JobFollowUp::OpenArchive { .. } => {}
+            JobFollowUp::RefreshFocus { panel, name } => {
+                self.refresh_all();
+                let p = &mut self.panels[panel];
+                if ok && (0..p.folder.num_items()).any(|i| p.item_name(i) == name) {
+                    p.rebuild(Some(&name), &[&name]);
+                }
+            }
             JobFollowUp::Refresh => self.refresh_all(),
             JobFollowUp::OpenPath(p) => {
                 if let Err(e) = panel::open_outside(&p) {
@@ -239,9 +306,20 @@ impl App {
             all_are_files: items.iter().all(|&i| !p.folder.is_dir(i)),
             read_only: !ops.is_writable(),
             is_hash_folder: false,
-            alt_streams_supported: false,
+            alt_streams_supported: {
+                let op = p.operated_items();
+                op.len() <= 1 && p.folder.alt_streams_supported(op.first().copied())
+            },
             diff_available: !self.settings.options.diff.is_empty(),
-            has_focused: p.focused_item().is_some(),
+            ver_ctrl: {
+                // CFileMenu::Load: diff set (super mode), file system folder, one file.
+                let o = &self.settings.options;
+                if !o.diff.is_empty() && !o.ver_ctrl_path.is_empty() && p.is_fs_folder() && items.len() == 1 && !p.folder.is_dir(items[0]) {
+                    crate::ver_ctrl::menu_items(&o.diff, &o.ver_ctrl_path, p.folder.item_fs_path(items[0]).as_deref())
+                } else {
+                    Vec::new()
+                }
+            },
         }
     }
 
@@ -249,7 +327,7 @@ impl App {
         let p = self.panel();
         let ops = p.folder.operations();
         match cmd {
-            Cmd::Add => p.is_fs_folder(),
+            Cmd::Add => p.is_fs_folder() || ops.copy_from,
             Cmd::Extract | Cmd::Test => p.is_fs_folder() || p.is_archive_folder(),
             Cmd::MoveTo | Cmd::Delete { .. } => ops.is_writable() || p.is_fs_folder(),
             _ => true,
@@ -263,7 +341,9 @@ impl App {
 
     fn open_focused(&mut self, ctx: &Context, inside_only: bool) {
         let pi = self.focused;
-        let Some(row) = self.panels[pi].focused_row else { return };
+        let Some(row) = self.panels[pi].focused_row else {
+            return;
+        };
         let r = self.panels[pi].open_row(row, &self.settings, inside_only);
         self.handle_open_result(ctx, pi, r);
     }
@@ -277,9 +357,41 @@ impl App {
                 }
             }
             OpenResult::OpenOutsideFromArchive(item) => self.open_archive_item_outside(ctx, pi, item, None),
-            OpenResult::Error(e) => self.msg_error(&e),
+            OpenResult::Error(e) => {
+                let item = self.panels[pi].focused_item();
+                match item {
+                    Some(i) => self.open_error(pi, &e, OpenRetry::Item(i)),
+                    None => self.msg_error(&e),
+                }
+            }
             OpenResult::Nothing => {}
         }
+    }
+
+    /// Shows an open error, or asks for the password of an archive with encrypted headers
+    /// and retries the open (PanelItemOpen.cpp / FileFolderPluginOpen.cpp).
+    fn open_error(&mut self, pi: usize, e: &str, retry: OpenRetry) {
+        if e.contains(crate::arc_folder::NEED_PASSWORD) {
+            let d = crate::dialogs::password::PasswordDialog::new(self.settings.extract.show_password);
+            self.modals.push(Modal::Password(d, pi, retry));
+        } else {
+            self.msg_error(e);
+        }
+    }
+
+    fn retry_open(&mut self, ctx: &Context, pi: usize, retry: OpenRetry, password: String) {
+        crate::arc_folder::set_open_password(Some(password));
+        match retry.clone() {
+            OpenRetry::Path(path) => match self.panels[pi].bind_to_path(&path, &self.settings) {
+                Ok(()) => self.after_folder_change(pi),
+                Err(e) => self.open_error(pi, &e, retry),
+            },
+            OpenRetry::Item(item) => {
+                let r = self.panels[pi].open_item(item, &self.settings, false);
+                self.handle_open_result(ctx, pi, r);
+            }
+        }
+        crate::arc_folder::set_open_password(None);
     }
 
     /// Extracts an archive item to a temp folder and opens it (PanelItemOpen.cpp OpenItemInArchive).
@@ -310,7 +422,9 @@ impl App {
 
     fn view_or_edit(&mut self, ctx: &Context, edit: bool) {
         let pi = self.focused;
-        let Some(item) = self.panels[pi].focused_item() else { return };
+        let Some(item) = self.panels[pi].focused_item() else {
+            return;
+        };
         if self.panels[pi].folder.is_dir(item) {
             return;
         }
@@ -348,6 +462,19 @@ impl App {
         if new_name.is_empty() || new_name == p.item_name(item) {
             return;
         }
+        match p.folder.rename_job(item, &new_name) {
+            Some(Ok(job)) => {
+                let ctx = crate::progress::context();
+                self.start_wait_job(&ctx, "Renaming", pi, new_name, job);
+                return;
+            }
+            Some(Err(e)) => {
+                self.msg_error(&format!("Error Renaming File or Folder\n{}", e));
+                return;
+            }
+            None => {}
+        }
+        let p = &mut self.panels[pi];
         match p.folder.rename(item, &new_name) {
             Ok(()) => {
                 let _ = p.folder.load_items();
@@ -399,7 +526,12 @@ impl App {
                     self.msg_error("Operation is not supported.");
                     return;
                 }
-                let m = MsgBox::new("Confirm File Copy", "Are you sure you want to copy files to archive", Some(MsgIcon::Question), MsgButtons::YesNo);
+                let m = MsgBox::new(
+                    "Confirm File Copy",
+                    "Are you sure you want to copy files to archive",
+                    Some(MsgIcon::Question),
+                    MsgButtons::YesNo,
+                );
                 self.modals.push(Modal::Msg(m, MsgPurpose::CopyToArchive { panel: o, sources, is_move }));
                 return;
             }
@@ -461,7 +593,11 @@ impl App {
             } else {
                 (
                     "Confirm File Delete",
-                    if to_trash { format!("Are you sure you want to move '{name}' to the Trash?") } else { format!("Are you sure you want to delete '{name}'?") },
+                    if to_trash {
+                        format!("Are you sure you want to move '{name}' to the Trash?")
+                    } else {
+                        format!("Are you sure you want to delete '{name}'?")
+                    },
                 )
             }
         } else {
@@ -475,7 +611,7 @@ impl App {
             )
         };
         let icon = if to_trash { MsgIcon::Question } else { MsgIcon::Warning };
-        let m = MsgBox::new(title, &text, Some(icon), MsgButtons::YesNo);
+        let m = MsgBox::new(title, &text, Some(icon), MsgButtons::YesNoCancel);
         self.modals.push(Modal::Msg(m, MsgPurpose::Delete { panel: pi, items, to_trash }));
     }
 
@@ -483,6 +619,26 @@ impl App {
         match self.panels[pi].folder.delete(&items, to_trash) {
             Ok(job) => self.start_job(ctx, "Deleting...", false, JobFollowUp::Refresh, None, move |ui| job(ui).map(|_| JobOutput::None)),
             Err(e) => self.msg_error(&format!("Error Deleting File or Folder\n{e}")),
+        }
+    }
+
+    /// CPanel::OpenAltStreams: binds to the alternate streams of the focused item (or of the
+    /// folder itself).
+    fn open_alt_streams(&mut self) {
+        let pi = self.focused;
+        let p = &mut self.panels[pi];
+        let items = p.operated_items();
+        if items.len() > 1 {
+            return;
+        }
+        let index = items.first().copied();
+        if !p.folder.alt_streams_supported(index) {
+            self.msg_error("Operation is not supported.");
+            return;
+        }
+        if let Some(f) = p.folder.bind_to_alt_streams(index) {
+            p.set_folder(f, None, &self.settings);
+            self.after_folder_change(pi);
         }
     }
 
@@ -494,22 +650,31 @@ impl App {
             let i = items[0];
             rows.push(("Name".into(), p.item_name(i).to_string()));
             rows.push(("Path".into(), format!("{}{}", p.current_path(), p.item_name(i))));
-            for prop in p.folder.item_prop_ids() {
-                if prop == PropId::Name {
+            // In the folder's column order, handler-defined properties interleaved.
+            for key in p.folder.columns() {
+                if key == PropId::Name {
                     continue;
                 }
-                let v = p.item_prop(i, prop);
+                let v = p.item_col(i, key);
                 if v.is_empty() {
                     continue;
                 }
-                rows.push((prop.name().to_string(), format::prop_to_full_string(prop, &v)));
-            }
-            if p.folder.is_dir(i) {
-                if let Some(st) = p.dir_stats.get(p.item_name(i)) {
-                    if !rows.iter().any(|r| r.0 == "Size") {
-                        rows.push(("Size".into(), format::size_to_string(st.size)));
-                    }
+                let text = format::prop_to_full_string(panel::Panel::col_format_prop(key), &v);
+                if text.is_empty() {
+                    continue;
                 }
+                rows.push((p.col_name(key), text));
+            }
+            for (n, v) in p.folder.item_extra_props(i) {
+                if !rows.iter().any(|r| r.0 == n) {
+                    rows.push((n, v));
+                }
+            }
+            if p.folder.is_dir(i)
+                && let Some(st) = p.dir_stats.get(p.item_name(i))
+                && !rows.iter().any(|r| r.0 == "Size")
+            {
+                rows.push(("Size".into(), format::size_to_string(st.size)));
             }
         } else if !items.is_empty() {
             let mut size = 0u64;
@@ -533,11 +698,7 @@ impl App {
             rows.push(("".into(), "".into()));
             rows.push(("Path".into(), a.archive_path().to_string_lossy().into_owned()));
             rows.push(("Type".into(), a.archive_type()));
-            for (prop, v) in a.archive_props() {
-                if !v.is_empty() {
-                    rows.push((prop.name().to_string(), format::prop_to_full_string(prop, &v)));
-                }
-            }
+            rows.extend(a.archive_props_text());
         }
         for (n, v) in p.folder.folder_props() {
             rows.push((n, v));
@@ -550,6 +711,25 @@ impl App {
 
     fn add_to_archive(&mut self) {
         let p = self.panel();
+        if !p.is_fs_folder() && p.folder.operations().copy_from {
+            // Inside an archive: add files into the current archive folder (CopyFrom).
+            let files = rfd::FileDialog::new().set_title("Add to Archive").pick_files();
+            if let Some(files) = files
+                && !files.is_empty()
+            {
+                let pi = self.focused;
+                self.modals.push(Modal::Msg(
+                    MsgBox::new(
+                        "Confirm File Copy",
+                        "Are you sure you want to copy files to archive",
+                        Some(MsgIcon::Question),
+                        MsgButtons::YesNo,
+                    ),
+                    MsgPurpose::CopyToArchive { panel: pi, sources: files, is_move: false },
+                ));
+            }
+            return;
+        }
         if !p.is_fs_folder() {
             self.msg_error("Operation is not supported.");
             return;
@@ -560,9 +740,9 @@ impl App {
             return;
         }
         let base = p.fs_dir().unwrap_or_default();
-        let formats = ops::archive_ops().map(|o| o.update_formats()).unwrap_or_else(|| {
-            ["7z", "bzip2", "gzip", "tar", "wim", "xz", "zip"].iter().map(|s| s.to_string()).collect()
-        });
+        let formats = ops::archive_ops()
+            .map(|o| o.update_formats())
+            .unwrap_or_else(|| ["7z", "bzip2", "gzip", "tar", "wim", "xz", "zip"].iter().map(|s| s.to_string()).collect());
         let d = CompressDialog::new(sources, base, &self.settings.compress, formats, None);
         self.modals.push(Modal::Compress(Box::new(d)));
     }
@@ -607,7 +787,9 @@ impl App {
             let items = p.selected_items();
             let r = if items.is_empty() { a.test(None) } else { a.test(Some(&items)) };
             match r {
-                Ok(job) => self.start_job(ctx, "Testing", false, JobFollowUp::Nothing, Some("There are no errors"), move |ui| job(ui).map(|_| JobOutput::None)),
+                Ok(job) => self.start_job(ctx, "Testing", false, JobFollowUp::Nothing, Some("There are no errors"), move |ui| {
+                    job(ui).map(|_| JobOutput::None)
+                }),
                 Err(e) => self.msg_error(&e.to_string()),
             }
             return;
@@ -622,7 +804,9 @@ impl App {
             self.msg_error(ops::NO_ENGINE_MESSAGE);
             return;
         };
-        self.start_job(ctx, "Testing", false, JobFollowUp::Nothing, Some("There are no errors"), move |ui| eng.test(archives, ui).map(|_| JobOutput::None));
+        self.start_job(ctx, "Testing", false, JobFollowUp::Nothing, Some("There are no errors"), move |ui| {
+            eng.test(archives, ui).map(|_| JobOutput::None)
+        });
     }
 
     fn hash(&mut self, ctx: &Context, method: HashMethod) {
@@ -639,7 +823,9 @@ impl App {
             self.msg_error(ops::NO_ENGINE_MESSAGE);
             return;
         };
-        self.start_job(ctx, "Checksum calculating", false, JobFollowUp::Nothing, None, move |ui| eng.hash(paths, method, ui).map(JobOutput::Hash));
+        self.start_job(ctx, "Checksum calculating", false, JobFollowUp::Nothing, None, move |ui| {
+            eng.hash(paths, method, ui).map(JobOutput::Hash)
+        });
     }
 
     fn split(&mut self) {
@@ -649,13 +835,46 @@ impl App {
             self.msg_error("You must select one file");
             return;
         }
-        let Some(src) = p.folder.item_fs_path(items[0]) else { return };
+        let Some(src) = p.folder.item_fs_path(items[0]) else {
+            return;
+        };
         let dest = match self.other_panel() {
             Some(o) if self.panels[o].is_fs_folder() => self.panels[o].current_path(),
             _ => p.current_path(),
         };
         let d = SplitDialog::new(&dest, self.settings.copy_history.clone());
         self.modals.push(Modal::Split(d, src));
+    }
+
+    /// CApp::Link (LinkDialog.cpp).
+    fn link(&mut self) {
+        let src = self.focused;
+        let p = &self.panels[src];
+        let Some(fs_prefix) = p.fs_dir().filter(|_| p.is_fs_folder()) else {
+            self.msg_error("Operation is not supported.");
+            return;
+        };
+        let items = p.operated_items();
+        if items.is_empty() {
+            return;
+        }
+        if items.len() != 1 {
+            self.msg_error("You must select one file");
+            return;
+        }
+        let index = items[0];
+        let fs_prefix = format!("{}/", fs_prefix.to_string_lossy().trim_end_matches('/'));
+        let src_path = format!("{fs_prefix}{}", p.folder.item_prefix(index));
+        let file_path = format!("{src_path}{}", p.item_name(index));
+        let mut another = src_path;
+        if let Some(o) = self.other_panel()
+            && self.panels[o].is_fs_folder()
+            && let Some(d) = self.panels[o].fs_dir()
+        {
+            another = format!("{}/", d.to_string_lossy().trim_end_matches('/'));
+        }
+        let d = LinkDialog::new(&file_path, &another, &fs_prefix);
+        self.modals.push(Modal::Link(d, src));
     }
 
     fn combine(&mut self) {
@@ -665,7 +884,9 @@ impl App {
             self.msg_error("Select only first part of split file");
             return;
         }
-        let Some(first) = p.folder.item_fs_path(items[0]) else { return };
+        let Some(first) = p.folder.item_fs_path(items[0]) else {
+            return;
+        };
         match fs_ops::find_split_parts(&first) {
             Ok((parts, name)) => {
                 let dest = match self.other_panel() {
@@ -697,11 +918,8 @@ impl App {
             self.msg_error("Operation is not supported.");
             return;
         }
-        let (title, label, def) = if folder {
-            ("Create Folder", "Folder name:", "New Folder")
-        } else {
-            ("Create File", "File Name:", "New File")
-        };
+        let (title, label, def) =
+            if folder { ("Create Folder", "Folder name:", "New Folder") } else { ("Create File", "File Name:", "New File") };
         // Unique default name ("New Folder", "New Folder (2)", ...).
         let mut name = def.to_string();
         let exists = |n: &str| (0..p.folder.num_items()).any(|i| p.item_name(i).eq_ignore_ascii_case(n));
@@ -739,7 +957,12 @@ impl App {
     fn toggle_two_panels(&mut self) {
         if self.num_panels == 2 {
             self.num_panels = 1;
-            self.focused = 0.max(self.focused.min(0));
+            // 7-Zip hides the non-focused panel (CApp::SwitchOnOffOnePanel); only panel 0 is
+            // drawn in one-panel mode, so move the focused one there.
+            if self.focused == 1 {
+                self.panels.swap(0, 1);
+            }
+            self.focused = 0;
         } else {
             self.num_panels = 2;
             // The new panel shows the same folder (7-Zip: the other panel keeps its path).
@@ -758,7 +981,94 @@ impl App {
         let pi = self.focused;
         match self.panels[pi].bind_to_path(&path, &self.settings) {
             Ok(()) => self.after_folder_change(pi),
-            Err(e) => self.msg_error(&e),
+            Err(e) => self.open_error(pi, &e, OpenRetry::Path(path.clone())),
+        }
+    }
+
+    /// CApp::DiffFiles (PanelItemOpen.cpp).
+    fn diff_files(&mut self) {
+        let p = self.panel();
+        if !p.is_fs_folder() {
+            self.msg_error("Operation is not supported.");
+            return;
+        }
+        let sel = p.selected_items();
+        let full = |p: &Panel, i: usize| p.folder.item_fs_path(i);
+        let (path1, path2) = if sel.len() == 2 {
+            (full(p, sel[0]), full(p, sel[1]))
+        } else if sel.len() == 1
+            && let Some(o) = self.other_panel()
+        {
+            let dest = &self.panels[o];
+            let Some(dest_dir) = dest.fs_dir().filter(|_| dest.is_fs_folder()) else {
+                self.msg_error("Operation is not supported.");
+                return;
+            };
+            let sel2 = dest.selected_items();
+            let path2 = if sel2.len() == 1 {
+                full(dest, sel2[0])
+            } else {
+                // GetItemRelPath2: prefix + name in flat mode; only the name when this
+                // panel is flat and the other one is not.
+                let rel = if p.flat_mode() && !dest.flat_mode() {
+                    p.item_name(sel[0]).to_string()
+                } else {
+                    format!("{}{}", p.folder.item_prefix(sel[0]), p.item_name(sel[0]))
+                };
+                Some(dest_dir.join(rel))
+            };
+            (full(p, sel[0]), path2)
+        } else {
+            return;
+        };
+        let (Some(path1), Some(path2)) = (path1, path2) else {
+            return;
+        };
+        self.run_diff(&path1, &path2);
+    }
+
+    /// CApp::VerCtrl (VerCtrl.cpp).
+    fn ver_ctrl(&mut self, cmd: crate::ver_ctrl::VerCtrlCmd) {
+        use crate::ver_ctrl::Outcome;
+        let p = self.panel();
+        if !p.is_fs_folder() {
+            self.msg_error("Operation is not supported.");
+            return;
+        }
+        let sel = p.selected_items();
+        if sel.len() != 1 {
+            return;
+        }
+        let Some(path) = p.folder.item_fs_path(sel[0]) else { return };
+        let pi = self.focused;
+        match crate::ver_ctrl::ver_ctrl(cmd, &path, &self.settings.options.ver_ctrl_path) {
+            Outcome::Done | Outcome::Nothing => {}
+            Outcome::Error(e) => self.msg_error(&e),
+            Outcome::ConfirmRevert { path, path2, old, new } => {
+                let info = |p: &std::path::Path, f: &crate::ver_ctrl::FileDataInfo| ops::OverwriteFileInfo {
+                    path: p.to_string_lossy().into_owned(),
+                    size: Some(f.size()),
+                    mtime: Some(sz_core::FileTime::from_system(f.mtime)),
+                    is_fs_file: true,
+                };
+                let mut d = crate::dialogs::overwrite::OverwriteDialog::new(info(&path, &old), info(&path2, &new));
+                d.show_extra_buttons = false;
+                d.default_button_is_no = true;
+                self.modals.push(Modal::VerRevert(Box::new(d), path, Box::new(new)));
+            }
+            Outcome::Diff { path2, path } => self.run_diff(&path2, &path),
+        }
+        self.panels[pi].refresh();
+    }
+
+    /// CApp::DiffFiles: runs the Diff program with two files.
+    fn run_diff(&mut self, path1: &std::path::Path, path2: &std::path::Path) {
+        let command = self.settings.options.diff.clone();
+        if command.is_empty() {
+            return;
+        }
+        if std::process::Command::new(&command).arg(path1).arg(path2).spawn().is_err() {
+            self.msg_error("Cannot start editor.");
         }
     }
 
@@ -797,31 +1107,22 @@ impl App {
             Cmd::Rename => self.start_rename(),
             Cmd::CopyTo => self.copy_move(false),
             Cmd::MoveTo => self.copy_move(true),
-            Cmd::Delete { to_trash } => self.delete(to_trash),
+            // IDM_DELETE: Delete(!IsKeyDown(VK_SHIFT)) for the menu, toolbar and keyboard.
+            Cmd::Delete { to_trash } => {
+                let shift = ctx.input(|i| i.modifiers.shift);
+                self.delete(to_trash && !shift)
+            }
             Cmd::Split => self.split(),
             Cmd::Combine => self.combine(),
-            Cmd::Properties | Cmd::Info => self.properties(),
+            Cmd::Properties => self.properties(),
             Cmd::Comment => self.comment(),
             Cmd::Hash(m) => self.hash(ctx, m),
-            Cmd::Diff => {
-                let p = self.panel();
-                let items = p.operated_fs_paths();
-                let diff = self.settings.options.diff.clone();
-                let mut args: Vec<PathBuf> = items.into_iter().take(2).collect();
-                if args.len() == 1 {
-                    if let (Some(o), Some(name)) = (self.other_panel(), args[0].file_name()) {
-                        if let Some(d) = self.panels[o].fs_dir() {
-                            args.push(d.join(name));
-                        }
-                    }
-                }
-                if args.len() == 2 && std::process::Command::new(&diff).args(&args).spawn().is_err() {
-                    self.msg_error("Cannot start editor.");
-                }
-            }
+            Cmd::Diff => self.diff_files(),
+            Cmd::VerCtrl(c) => self.ver_ctrl(c),
             Cmd::CreateFolder => self.create_item(true),
             Cmd::CreateFile => self.create_item(false),
-            Cmd::Link | Cmd::AltStreams => self.msg_error("Operation is not supported."),
+            Cmd::AltStreams => self.open_alt_streams(),
+            Cmd::Link => self.link(),
             Cmd::Exit => ctx.send_viewport_cmd(ViewportCommand::Close),
             Cmd::SelectAll => self.panels[pi].select_all(true),
             Cmd::DeselectAll => self.panels[pi].select_all(false),
@@ -835,7 +1136,10 @@ impl App {
             Cmd::DeselectByType => self.panels[pi].select_by_type(false),
             Cmd::ViewMode(m) => self.set_view_mode(m),
             Cmd::Arrange(i) => self.panels[pi].arrange_by(i),
-            Cmd::FlatView => {}
+            Cmd::FlatView => {
+                let pi = self.focused;
+                self.panels[pi].change_flat_mode(&self.settings);
+            }
             Cmd::TwoPanels => self.toggle_two_panels(),
             Cmd::TimeLevel(l) => {
                 self.settings.timestamp_level = l;
@@ -843,6 +1147,7 @@ impl App {
                     p.timestamp_level = l;
                 }
             }
+            Cmd::TimeUtc => format::set_show_utc(!format::show_utc()),
             Cmd::ArchiveToolbar => self.settings.toolbars.show_archive ^= true,
             Cmd::StandardToolbar => self.settings.toolbars.show_standard ^= true,
             Cmd::LargeButtons => self.settings.toolbars.large_buttons ^= true,
@@ -881,6 +1186,7 @@ impl App {
                 d.start(ctx);
                 self.modals.push(Modal::Benchmark(Box::new(d)));
             }
+            Cmd::Benchmark2 => self.modals.push(Modal::Benchmark2(Box::new(Bench2Dialog::new(ctx)))),
             Cmd::DeleteTempFiles => self.delete_temp_files(),
             Cmd::HelpContents => {
                 let _ = std::process::Command::new("open").arg("https://www.7-zip.org/faq.html").spawn();
@@ -902,84 +1208,107 @@ impl App {
             return;
         }
         // Lower dialogs are drawn disabled; only the top one is interactive.
-        let mut result: Option<(usize, Box<dyn FnOnce(&mut App, &Context)>)> = None;
+        let mut result: Option<(usize, ModalAction)> = None;
         let mut applied: Option<crate::settings::FmOptions> = None;
         for idx in 0..n {
             let top = idx == n - 1;
             let modal = &mut self.modals[idx];
-            let r: Option<Box<dyn FnOnce(&mut App, &Context)>> = match modal {
+            let r: Option<ModalAction> = match modal {
                 Modal::Msg(m, _) => m.show(ctx, top).map(|res| {
                     Box::new(move |app: &mut App, ctx: &Context| {
                         if let Some(Modal::Msg(_, purpose)) = app.take_modal_at_end() {
                             app.msg_done(ctx, purpose, res);
                         }
-                    }) as Box<dyn FnOnce(&mut App, &Context)>
+                    }) as ModalAction
+                }),
+                Modal::Password(d, _, _) => d.show(ctx, top).map(|res| {
+                    Box::new(move |app: &mut App, ctx: &Context| {
+                        if let Some(Modal::Password(d, pi, retry)) = app.take_modal_at_end() {
+                            app.settings.extract.show_password = d.show_password;
+                            if let Some(pw) = res {
+                                app.retry_open(ctx, pi, retry, pw);
+                            }
+                        }
+                    }) as ModalAction
                 }),
                 Modal::Compress(d) => d.show(ctx, top).map(|res| {
                     Box::new(move |app: &mut App, ctx: &Context| {
-                        if let Some(Modal::Compress(d)) = app.take_modal_at_end() {
-                            if let Some(req) = res {
-                                d.save_info(&mut app.settings.compress, &req);
-                                app.run_compress(ctx, req);
-                            }
+                        if let Some(Modal::Compress(d)) = app.take_modal_at_end()
+                            && let Some(req) = res
+                        {
+                            d.save_info(&mut app.settings.compress, &req);
+                            app.run_compress(ctx, req);
                         }
-                    }) as Box<dyn FnOnce(&mut App, &Context)>
+                    }) as ModalAction
                 }),
                 Modal::Extract(d) => d.show(ctx, top).map(|res| {
                     Box::new(move |app: &mut App, ctx: &Context| {
-                        if let Some(Modal::Extract(d)) = app.take_modal_at_end() {
-                            if let Some(req) = res {
-                                d.save_info(&mut app.settings.extract, &req);
-                                app.run_extract(ctx, req);
-                            }
+                        if let Some(Modal::Extract(d)) = app.take_modal_at_end()
+                            && let Some(req) = res
+                        {
+                            d.save_info(&mut app.settings.extract, &req);
+                            app.run_extract(ctx, req);
                         }
-                    }) as Box<dyn FnOnce(&mut App, &Context)>
+                    }) as ModalAction
                 }),
                 Modal::Copy(d, _) => d.show(ctx, top).map(|res| {
                     Box::new(move |app: &mut App, ctx: &Context| {
-                        if let Some(Modal::Copy(_, purpose)) = app.take_modal_at_end() {
-                            if let Some(dest) = res {
-                                app.copy_done(ctx, purpose, dest);
-                            }
+                        if let Some(Modal::Copy(_, purpose)) = app.take_modal_at_end()
+                            && let Some(dest) = res
+                        {
+                            app.copy_done(ctx, purpose, dest);
                         }
-                    }) as Box<dyn FnOnce(&mut App, &Context)>
+                    }) as ModalAction
                 }),
                 Modal::Combo(d, _) => d.show(ctx, top).map(|res| {
                     Box::new(move |app: &mut App, _ctx: &Context| {
-                        if let Some(Modal::Combo(_, purpose)) = app.take_modal_at_end() {
-                            if let Some(v) = res {
-                                app.combo_done(purpose, v);
-                            }
+                        if let Some(Modal::Combo(_, purpose)) = app.take_modal_at_end()
+                            && let Some(v) = res
+                        {
+                            app.combo_done(purpose, v);
                         }
-                    }) as Box<dyn FnOnce(&mut App, &Context)>
+                    }) as ModalAction
                 }),
                 Modal::List(d, _) => d.show(ctx, top).map(|res| {
                     Box::new(move |app: &mut App, _ctx: &Context| {
-                        if let Some(Modal::List(_, purpose)) = app.take_modal_at_end() {
-                            if let (Some(sel), ListPurpose::FoldersHistory { panel, items }) = (res, purpose) {
-                                if let Some(path) = items.get(sel) {
-                                    match app.panels[panel].bind_to_path(path, &app.settings) {
-                                        Ok(()) => app.after_folder_change(panel),
-                                        Err(e) => app.msg_error(&e),
-                                    }
-                                }
+                        if let Some(Modal::List(_, purpose)) = app.take_modal_at_end()
+                            && let (Some(sel), ListPurpose::FoldersHistory { panel, items }) = (res, purpose)
+                            && let Some(path) = items.get(sel)
+                        {
+                            match app.panels[panel].bind_to_path(path, &app.settings) {
+                                Ok(()) => app.after_folder_change(panel),
+                                Err(e) => app.open_error(panel, &e, OpenRetry::Path(path.clone())),
                             }
                         }
-                    }) as Box<dyn FnOnce(&mut App, &Context)>
+                    }) as ModalAction
                 }),
                 Modal::Split(d, _) => d.show(ctx, top).map(|res| {
                     Box::new(move |app: &mut App, _ctx: &Context| {
-                        if let Some(Modal::Split(_, src)) = app.take_modal_at_end() {
-                            if let Some((dest, volumes)) = res {
-                                app.split_confirm(src, dest, volumes);
+                        if let Some(Modal::Split(_, src)) = app.take_modal_at_end()
+                            && let Some((dest, volumes)) = res
+                        {
+                            app.split_confirm(src, dest, volumes);
+                        }
+                    }) as ModalAction
+                }),
+                Modal::Link(d, _) => d.show(ctx, top).map(|ok| {
+                    Box::new(move |app: &mut App, _ctx: &Context| {
+                        if let Some(Modal::Link(_, src)) = app.take_modal_at_end()
+                            && ok
+                        {
+                            app.panels[src].refresh();
+                            if let Some(o) = app.other_panel()
+                                && app.panels[o].is_fs_folder()
+                            {
+                                app.panels[o].refresh();
                             }
                         }
-                    }) as Box<dyn FnOnce(&mut App, &Context)>
+                    }) as ModalAction
                 }),
                 Modal::About(d) => d.show(ctx, top, &self.icons).map(|_| {
                     Box::new(move |app: &mut App, _ctx: &Context| {
                         app.take_modal_at_end();
-                    }) as Box<dyn FnOnce(&mut App, &Context)>
+                    }) as ModalAction
                 }),
                 Modal::Options(d) => {
                     let r = d.show(ctx, top);
@@ -994,24 +1323,37 @@ impl App {
                                 app.apply_options();
                                 app.settings.save();
                             }
-                        }) as Box<dyn FnOnce(&mut App, &Context)>
+                        }) as ModalAction
                     })
                 }
                 Modal::Benchmark(d) => d.show(ctx, top).map(|_| {
                     Box::new(move |app: &mut App, _ctx: &Context| {
                         app.take_modal_at_end();
-                    }) as Box<dyn FnOnce(&mut App, &Context)>
+                    }) as ModalAction
                 }),
-                Modal::Messages(d) => d.show(ctx, top).map(|_| {
+                Modal::Benchmark2(d) => d.show(ctx, top).map(|_| {
                     Box::new(move |app: &mut App, _ctx: &Context| {
                         app.take_modal_at_end();
-                    }) as Box<dyn FnOnce(&mut App, &Context)>
+                    }) as ModalAction
+                }),
+                Modal::VerRevert(d, _, _) => d.show(ctx, top).map(|answer| {
+                    Box::new(move |app: &mut App, _ctx: &Context| {
+                        if let Some(Modal::VerRevert(_, path, new)) = app.take_modal_at_end()
+                            && answer == ops::OverwriteAnswer::Yes
+                        {
+                            if let Err(e) = crate::ver_ctrl::revert_write(&path, &new) {
+                                app.msg_error(&e);
+                            }
+                            let pi = app.focused;
+                            app.panels[pi].refresh();
+                        }
+                    }) as ModalAction
                 }),
             };
-            if let Some(f) = r {
-                if top {
-                    result = Some((idx, f));
-                }
+            if let Some(f) = r
+                && top
+            {
+                result = Some((idx, f));
             }
         }
         if let Some(o) = applied {
@@ -1056,7 +1398,9 @@ impl App {
             MsgPurpose::CopyToArchive { panel, sources, is_move } => {
                 if res == MsgResult::Yes {
                     match self.panels[panel].folder.copy_from(&sources, is_move) {
-                        Ok(job) => self.start_job(ctx, "Updating", true, JobFollowUp::Refresh, None, move |ui| job(ui).map(|_| JobOutput::None)),
+                        Ok(job) => {
+                            self.start_job(ctx, "Updating", true, JobFollowUp::Refresh, None, move |ui| job(ui).map(|_| JobOutput::None))
+                        }
                         Err(e) => self.msg_error(&e.to_string()),
                     }
                 }
@@ -1088,6 +1432,20 @@ impl App {
                 let name = value.trim().to_string();
                 if name.is_empty() {
                     return;
+                }
+                if folder {
+                    match self.panels[panel].folder.create_folder_job(&name) {
+                        Some(Ok(job)) => {
+                            let ctx = crate::progress::context();
+                            self.start_wait_job(&ctx, "Create Folder", panel, name, job);
+                            return;
+                        }
+                        Some(Err(e)) => {
+                            self.msg_error(&format!("Error Creating Folder\n{e}"));
+                            return;
+                        }
+                        None => {}
+                    }
                 }
                 let p = &mut self.panels[panel];
                 let r = if folder { p.folder.create_folder(&name) } else { p.folder.create_file(&name) };
@@ -1132,7 +1490,7 @@ impl App {
         }
         self.settings.add_copy_history(&dest);
         let text = format!("Are you sure you want to split file into {n} volumes?");
-        let m = MsgBox::new("Confirm Splitting", &text, Some(MsgIcon::Question), MsgButtons::YesNo);
+        let m = MsgBox::new("Confirm Splitting", &text, Some(MsgIcon::Question), MsgButtons::YesNoCancel);
         self.modals.push(Modal::Msg(m, MsgPurpose::Split { src, dest: PathBuf::from(dest.trim()), volumes }));
     }
 
@@ -1297,7 +1655,7 @@ impl App {
         p.rect_filled(rect, 0.0, CHROME);
         // Up one level button (the header toolbar of the panel).
         let up = Rect::from_min_size(pos2(rect.min.x + 2.0, rect.min.y + 2.0), vec2(24.0, rect.height() - 4.0));
-        let resp = ui.interact(up, Id::new(("up", pi)), Sense::click());
+        let resp = ui.interact(up, Id::unique(("up", pi)), Sense::click());
         if resp.hovered() {
             p.rect_filled(up, 0.0, TOOLBAR_HOT);
             p.rect_stroke(up, 0.0, Stroke::new(1.0, TOOLBAR_HOT_BORDER), egui::StrokeKind::Inside);
@@ -1327,7 +1685,7 @@ impl App {
             items.insert(3, "/".into());
         }
         let display: Vec<String> = items.iter().map(|s| if s.is_empty() { "Root".to_string() } else { s.clone() }).collect();
-        let id = Id::new(("path_combo", pi));
+        let id = Id::unique(("path_combo", pi));
         let mut text = panel.path_text.clone();
         let picked = widgets::combo_edit(ui, combo_rect, id, &mut text, &display, true);
         let te_focused = ui.ctx().memory(|m| m.has_focus(id));
@@ -1337,7 +1695,13 @@ impl App {
         if te_focused {
             self.focused = pi;
         }
-        let target = if let Some(i) = picked { Some(items[i].clone()) } else if enter { Some(text.clone()) } else { None };
+        let target = if let Some(i) = picked {
+            Some(items[i].clone())
+        } else if enter {
+            Some(text.clone())
+        } else {
+            None
+        };
         if esc {
             panel.path_text = panel.current_path();
             ui.ctx().memory_mut(|m| m.surrender_focus(id));
@@ -1348,7 +1712,7 @@ impl App {
                 Ok(()) => self.after_folder_change(pi),
                 Err(e) => {
                     self.panels[pi].path_text = self.panels[pi].current_path();
-                    self.msg_error(&e);
+                    self.open_error(pi, &e, OpenRetry::Path(t.clone()));
                 }
             }
         }
@@ -1370,7 +1734,7 @@ impl App {
             if self.focused != pi {
                 self.focused = pi;
             }
-            ui.ctx().memory_mut(|m| m.surrender_focus(Id::new(("path_combo", pi))));
+            ui.ctx().memory_mut(|m| m.surrender_focus(Id::unique(("path_combo", pi))));
         }
         if out.selection_changed {
             self.panels[pi].request_dir_stats(ui.ctx());
@@ -1399,7 +1763,9 @@ impl App {
             }
         }
         if let Some(h) = &out.header {
-            let cols: Vec<(PropId, bool)> = self.panels[pi].columns.iter().map(|c| (c.prop, c.visible)).collect();
+            let pn = &self.panels[pi];
+            let cols: Vec<(String, bool, bool)> =
+                pn.columns.iter().map(|c| (pn.col_name(c.prop), c.visible, c.prop == PropId::Name)).collect();
             let mut toggled = None;
             menu::context_menu(h, |ui| toggled = menu::columns_menu(ui, &cols));
             if let Some(i) = toggled {
@@ -1416,7 +1782,12 @@ impl App {
     fn drop_files(&mut self, ctx: &Context, pi: usize, files: Vec<PathBuf>) {
         let p = &self.panels[pi];
         if p.is_archive_folder() {
-            let m = MsgBox::new("Confirm File Copy", "Are you sure you want to copy files to archive", Some(MsgIcon::Question), MsgButtons::YesNo);
+            let m = MsgBox::new(
+                "Confirm File Copy",
+                "Are you sure you want to copy files to archive",
+                Some(MsgIcon::Question),
+                MsgButtons::YesNo,
+            );
             self.modals.push(Modal::Msg(m, MsgPurpose::CopyToArchive { panel: pi, sources: files, is_move: false }));
             return;
         }
@@ -1436,7 +1807,7 @@ impl App {
             let pi = self.focused;
             match self.panels[pi].bind_to_path(&s, &self.settings) {
                 Ok(()) => self.after_folder_change(pi),
-                Err(e) => self.msg_error(&e),
+                Err(e) => self.open_error(pi, &e, OpenRetry::Path(s.clone())),
             }
         }
     }
@@ -1448,6 +1819,7 @@ impl App {
         let s = &mut self.settings;
         s.panel_paths = self.panels.iter().map(|p| p.current_path()).collect();
         s.list_modes = self.panels.iter().map(|p| p.view_mode).collect();
+        s.flat_views = self.panels.iter().map(|p| p.flat_arc).collect();
         for p in &self.panels {
             p.save_columns_into_settings_cache();
         }
@@ -1460,11 +1832,11 @@ impl App {
         s.window.current_panel = self.focused as u32;
         s.window.split_pos = self.split_ratio;
         s.window.maximized = self.maximized;
-        if let Some(r) = self.last_outer_rect {
-            if !self.maximized {
-                s.window.x = r.min.x.max(0.0);
-                s.window.y = r.min.y.max(0.0);
-            }
+        if let Some(r) = self.last_outer_rect
+            && !self.maximized
+        {
+            s.window.x = r.min.x.max(0.0);
+            s.window.y = r.min.y.max(0.0);
         }
         s.save();
     }
@@ -1479,13 +1851,16 @@ impl App {
                 Modal::Combo(d, _) => d.win.id,
                 Modal::List(d, _) => d.win.id,
                 Modal::Split(d, _) => d.win.id,
+                Modal::Link(d, _) => d.win.id,
                 Modal::About(d) => d.win.id,
                 Modal::Options(d) => d.win.id,
                 Modal::Benchmark(d) => d.win.id,
-                Modal::Messages(d) => d.win.id,
+                Modal::Benchmark2(d) => d.win.id,
+                Modal::Password(d, _, _) => d.win.id,
+                Modal::VerRevert(d, _, _) => d.win.id,
             });
         }
-        self.jobs.last().map(|j| j.win.id)
+        self.jobs.iter().rev().find(|j| j.is_visible()).map(|j| j.win.id)
     }
 
     /// Screenshot automation step (see `ShotState`).
@@ -1498,7 +1873,13 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
         }
-        if frame == 4 {
+        if frame == 2 {
+            // Occluded windows get no redraws on macOS: keep the automation window visible.
+            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+        }
+        // RUSTYZIP_SHOT_CMD_FRAME: run the command later (e.g. after an archive opened).
+        let cmd_frame: u32 = std::env::var("RUSTYZIP_SHOT_CMD_FRAME").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
+        if frame == cmd_frame {
             if std::env::var("RUSTYZIP_SHOT_PANELS").as_deref() == Ok("2") {
                 self.num_panels = 2;
             }
@@ -1522,16 +1903,107 @@ impl App {
                 "about" => Some(Cmd::About),
                 "options" => Some(Cmd::Options),
                 "bench" => Some(Cmd::Benchmark),
+                "bench2" => Some(Cmd::Benchmark2),
                 "copy" => Some(Cmd::CopyTo),
                 "props" => Some(Cmd::Properties),
                 "delete" => Some(Cmd::Delete { to_trash: true }),
                 "mkdir" => Some(Cmd::CreateFolder),
                 "split" => Some(Cmd::Split),
+                "link" => Some(Cmd::Link),
+                "flat" => Some(Cmd::FlatView),
                 "history" => Some(Cmd::FoldersHistory),
                 "large" => Some(Cmd::ViewMode(ViewMode::LargeIcons)),
                 "small" => Some(Cmd::ViewMode(ViewMode::SmallIcons)),
                 "list" => Some(Cmd::ViewMode(ViewMode::List)),
                 "open" => Some(Cmd::Open),
+                "crc" => Some(Cmd::Hash(HashMethod::Crc32)),
+                "hashall" => Some(Cmd::Hash(HashMethod::All)),
+                "addzip" | "add7z" => {
+                    let p = self.panel();
+                    let sources = p.operated_fs_paths();
+                    let base = p.fs_dir().unwrap_or_default();
+                    let fmt = if cmd == "addzip" { "zip" } else { "7z" };
+                    let name = sources.first().and_then(|s| s.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    let req = ops::CompressRequest {
+                        archive_path: base.join(format!("{name}.{fmt}")),
+                        sources,
+                        base_dir: base,
+                        format: fmt.into(),
+                        level: 5,
+                        password: std::env::var("RUSTYZIP_SHOT_PASSWORD").unwrap_or_default(),
+                        ..Default::default()
+                    };
+                    self.run_compress(ctx, req);
+                    None
+                }
+                // The Add dialog with "Create SFX archive" checked.
+                "add_sfx" => {
+                    self.exec(ctx, Cmd::Add);
+                    if let Some(Modal::Compress(d)) = self.modals.last_mut() {
+                        d.click_sfx(true);
+                    }
+                    None
+                }
+                // Compress the selection into a 7z SFX named RUSTYZIP_SHOT_ARG.
+                "add_sfx_run" => {
+                    let p = self.panel();
+                    let sources = p.operated_fs_paths();
+                    let base = p.fs_dir().unwrap_or_default();
+                    let req = ops::CompressRequest {
+                        archive_path: base.join(std::env::var("RUSTYZIP_SHOT_ARG").unwrap_or_else(|_| "setup".into())),
+                        sources,
+                        base_dir: base,
+                        format: "7z".into(),
+                        level: 5,
+                        create_sfx: true,
+                        password: std::env::var("RUSTYZIP_SHOT_PASSWORD").unwrap_or_default(),
+                        ..Default::default()
+                    };
+                    self.run_compress(ctx, req);
+                    None
+                }
+                "extract_run" => {
+                    let p = self.panel();
+                    let archives = p.operated_fs_paths();
+                    let out = p.fs_dir().unwrap_or_default().join("*");
+                    self.run_extract(ctx, ops::ExtractRequest { archives, output_dir: out, ..Default::default() });
+                    None
+                }
+                // Add files (RUSTYZIP_SHOT_ARG, comma separated) into the opened archive folder.
+                "addfiles" => {
+                    let sources: Vec<PathBuf> = std::env::var("RUSTYZIP_SHOT_ARG")
+                        .unwrap_or_default()
+                        .split(',')
+                        .filter(|s| !s.is_empty())
+                        .map(PathBuf::from)
+                        .collect();
+                    let pi = self.focused;
+                    self.msg_done(ctx, MsgPurpose::CopyToArchive { panel: pi, sources, is_move: false }, MsgResult::Yes);
+                    None
+                }
+                // Rename the focused item to RUSTYZIP_SHOT_ARG.
+                "rename_now" => {
+                    let pi = self.focused;
+                    let arg = std::env::var("RUSTYZIP_SHOT_ARG").unwrap_or_default();
+                    if let Some(item) = self.panels[pi].focused_item() {
+                        self.finish_rename(pi, item, arg);
+                    }
+                    None
+                }
+                // Create Folder RUSTYZIP_SHOT_ARG.
+                "mkdir_now" => {
+                    let pi = self.focused;
+                    let arg = std::env::var("RUSTYZIP_SHOT_ARG").unwrap_or_default();
+                    self.combo_done(ComboPurpose::CreateFolder { panel: pi }, arg);
+                    None
+                }
+                "altstreams" => Some(Cmd::AltStreams),
+                "delete_now" => {
+                    let pi = self.focused;
+                    let items = self.panels[pi].operated_items();
+                    self.do_delete(ctx, pi, items, false);
+                    None
+                }
                 "progress" => {
                     self.start_job(ctx, "Compressing", true, JobFollowUp::Nothing, None, |ui| {
                         ui.set_total(1 << 30);
@@ -1555,7 +2027,22 @@ impl App {
                 self.exec(ctx, c);
             }
         }
-        if frame == 40 {
+        // Auto-answer password prompts of running jobs (RUSTYZIP_SHOT_PASSWORD).
+        if let Ok(pw) = std::env::var("RUSTYZIP_SHOT_PASSWORD") {
+            if frame > 6
+                && matches!(self.modals.last(), Some(Modal::Password(..)))
+                && let Some(Modal::Password(_, pi, retry)) = self.modals.pop()
+            {
+                self.retry_open(ctx, pi, retry, pw.clone());
+            }
+            for j in &self.jobs {
+                if matches!(j.job.shared.pending_request(), Some(crate::progress::UiRequest::Password)) {
+                    j.job.shared.reply(crate::progress::UiReply::Password(Some(pw.clone())));
+                }
+            }
+        }
+        let shot_frame: u32 = std::env::var("RUSTYZIP_SHOT_FRAME").ok().and_then(|v| v.parse().ok()).unwrap_or(40);
+        if frame == shot_frame {
             let st = self.shot.as_ref().unwrap();
             let path = st.path.clone();
             let done = st.done.clone();
@@ -1597,11 +2084,11 @@ impl App {
         if let Some(m) = maximized {
             self.maximized = m;
         }
-        if let Some(r) = inner {
-            if !self.maximized {
-                self.settings.window.width = r.width();
-                self.settings.window.height = r.height();
-            }
+        if let Some(r) = inner
+            && !self.maximized
+        {
+            self.settings.window.width = r.width();
+            self.settings.window.height = r.height();
         }
         dialogs::set_parent_rect(outer.or(inner));
 
@@ -1628,7 +2115,9 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(2000));
         }
 
-        let modal_open = !self.modals.is_empty();
+        self.start_pending_opens(&ctx);
+        // WaitMode operations (opening an archive, rename in an archive) block the window.
+        let modal_open = !self.modals.is_empty() || self.jobs.iter().any(|j| j.job.wait_mode);
         let mut cmd: Option<Cmd> = None;
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, CHROME);
@@ -1641,7 +2130,7 @@ impl App {
             let st = MenuState {
                 view_mode: self.panel().view_mode,
                 sort: self.panel().sort,
-                flat_view: false,
+                flat_view: self.panel().flat_mode(),
                 two_panels: self.num_panels == 2,
                 archive_toolbar: self.settings.toolbars.show_archive,
                 standard_toolbar: self.settings.toolbars.show_standard,
@@ -1683,14 +2172,14 @@ impl App {
             let left = Rect::from_min_max(area.min, pos2(split_x - SPLITTER_W / 2.0, area.max.y));
             let right = Rect::from_min_max(pos2(split_x + SPLITTER_W / 2.0, area.min.y), area.max);
             let splitter = Rect::from_min_max(pos2(left.max.x, area.min.y), pos2(right.min.x, area.max.y));
-            let sresp = ui.interact(splitter, Id::new("splitter"), Sense::drag());
+            let sresp = ui.interact(splitter, Id::unique("splitter"), Sense::drag());
             if sresp.hovered() || sresp.dragged() {
                 ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             }
-            if sresp.dragged() {
-                if let Some(p) = ctx.pointer_latest_pos() {
-                    self.split_ratio = ((p.x - area.min.x) / area.width()).clamp(0.1, 0.9);
-                }
+            if sresp.dragged()
+                && let Some(p) = ctx.pointer_latest_pos()
+            {
+                self.split_ratio = ((p.x - area.min.x) / area.width()).clamp(0.1, 0.9);
             }
             if let Some(c) = self.draw_panel(ui, left, 0, modal_open) {
                 cmd = Some(c);
@@ -1707,7 +2196,7 @@ impl App {
 
         // Block input to the main window while a modal dialog is open (modal dialog behaviour).
         if modal_open {
-            let resp = egui::Area::new(Id::new("modal_blocker"))
+            let resp = egui::Area::new(Id::unique("modal_blocker"))
                 .order(egui::Order::Foreground)
                 .fixed_pos(full.min)
                 .show(&ctx, |ui| {
@@ -1715,18 +2204,18 @@ impl App {
                     r
                 })
                 .inner;
-            if resp.clicked() || resp.secondary_clicked() {
-                if let Some(Modal::Msg(m, _)) = self.modals.last() {
-                    ctx.send_viewport_cmd_to(m.win.id, ViewportCommand::Focus);
-                }
+            if (resp.clicked() || resp.secondary_clicked())
+                && let Some(Modal::Msg(m, _)) = self.modals.last()
+            {
+                ctx.send_viewport_cmd_to(m.win.id, ViewportCommand::Focus);
             }
         }
 
         self.handle_keys(&ctx);
-        if let Some(c) = cmd {
-            if !modal_open {
-                self.exec(&ctx, c);
-            }
+        if let Some(c) = cmd
+            && !modal_open
+        {
+            self.exec(&ctx, c);
         }
 
         // Dialogs and progress windows
@@ -1740,7 +2229,7 @@ impl App {
         for (i, r) in finished.into_iter().rev() {
             let j = self.jobs.remove(i);
             let follow = j.job.follow_up.clone();
-            self.job_finished(follow, r);
+            self.job_finished(&ctx, follow, r);
         }
         let _ = Align2::LEFT_TOP;
         let _ = Path::new("");
@@ -1759,26 +2248,30 @@ impl eframe::App for App {
 
     fn raw_input_hook(&mut self, _ctx: &Context, raw: &mut egui::RawInput) {
         // Screenshot automation: synthetic click.
-        if let Some(st) = &self.shot {
-            if let Some(p) = st.click {
-                if st.frame == 8 || st.frame == 9 {
-                    raw.events.push(egui::Event::PointerMoved(p));
-                    raw.events.push(egui::Event::PointerButton {
-                        pos: p,
-                        button: egui::PointerButton::Primary,
-                        pressed: st.frame == 8,
-                        modifiers: Default::default(),
-                    });
-                } else if st.frame > 9 && st.frame < 30 {
-                    raw.events.push(egui::Event::PointerMoved(p + vec2(0.0, 30.0)));
-                }
+        if let Some(st) = &self.shot
+            && let Some(p) = st.click
+        {
+            if st.frame == 8 || st.frame == 9 {
+                raw.events.push(egui::Event::PointerMoved(p));
+                raw.events.push(egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Primary,
+                    pressed: st.frame == 8,
+                    modifiers: Default::default(),
+                });
+            } else if st.frame > 9 && st.frame < 30 {
+                raw.events.push(egui::Event::PointerMoved(p + vec2(0.0, 30.0)));
             }
         }
     }
 
     fn on_exit(&mut self) {
+        for j in &mut self.jobs {
+            j.job.cancel_and_wait(Duration::from_secs(5));
+        }
         self.save_settings();
         self.cleanup();
+        crate::engine::cleanup_temp_dirs();
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {

@@ -74,15 +74,15 @@ impl Semaphore {
                 g.count -= 1;
                 return;
             }
-            if let Some(s) = stream {
-                if let Some(req) = g.pump_req.take() {
-                    drop(g);
-                    let r = Self::do_read(s, req, err);
-                    g = self.m.lock().unwrap();
-                    g.pump_resp = Some(r);
-                    self.cv_pump.notify_all();
-                    continue;
-                }
+            if let Some(s) = stream
+                && let Some(req) = g.pump_req.take()
+            {
+                drop(g);
+                let r = Self::do_read(s, req, err);
+                g = self.m.lock().unwrap();
+                g.pump_resp = Some(r);
+                self.cv_pump.notify_all();
+                continue;
             }
             g = self.cv.wait(g).unwrap();
         }

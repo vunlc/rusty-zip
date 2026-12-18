@@ -31,11 +31,7 @@ fn get_ui24or32(buf: &[u8], p: usize) -> u32 {
 ///
 /// `output == None` only parses the stream (used by the handler's open-time full check).
 /// Returns `Err(SzError::Data)` for bad signature / properties / corrupt data (S_FALSE).
-pub fn decode(
-    input: &mut dyn BufRead,
-    mut output: Option<&mut dyn Write>,
-    progress: Option<&dyn CoderProgress>,
-) -> Result<()> {
+pub fn decode(input: &mut dyn BufRead, mut output: Option<&mut dyn Write>, progress: Option<&dyn CoderProgress>) -> Result<()> {
     let data_err = || SzError::Data(String::new());
     let mut in_buf = vec![0u8; K_IN_BUF_SIZE + 16]; // + 16 for overread
     let mut src_end: usize;
@@ -125,11 +121,11 @@ pub fn decode(
                         let write = K_OUT_BUF_SIZE;
                         out_processed += write as u64;
                         progress_counter += 1;
-                        if progress_counter >= PROGRESS_COUNTER_MAX {
-                            if let Some(p) = progress {
-                                progress_counter = 0;
-                                p.progress(in_processed + src as u64, out_processed)?;
-                            }
+                        if progress_counter >= PROGRESS_COUNTER_MAX
+                            && let Some(p) = progress
+                        {
+                            progress_counter = 0;
+                            p.progress(in_processed + src as u64, out_processed)?;
                         }
                         if let Some(o) = output.as_mut() {
                             o.write_all(&out_buf[..write])?;
@@ -181,11 +177,11 @@ pub fn decode(
                             break;
                         }
                     };
-                    if progress_counter >= PROGRESS_COUNTER_MAX {
-                        if let Some(p) = progress {
-                            progress_counter = 0;
-                            p.progress(in_processed, out_processed + out_pos as u64)?;
-                        }
+                    if progress_counter >= PROGRESS_COUNTER_MAX
+                        && let Some(p) = progress
+                    {
+                        progress_counter = 0;
+                        p.progress(in_processed, out_processed + out_pos as u64)?;
                     }
                     rem += num;
                     src = 0;

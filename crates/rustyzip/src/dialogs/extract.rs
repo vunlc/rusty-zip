@@ -143,27 +143,27 @@ impl ExtractDialog {
             let o = full.min;
             label(ui, dlu(o, M, M, XC, 8.0), "E&xtract to:", egui::Align::Min, true);
             let hist = me.history.clone();
-            combo_edit(ui, dlu(o, M, M + 12.0, XC - BXS_DOTS - 12.0, 14.0), Id::new("ex_path"), &mut me.path, &hist, true);
+            combo_edit(ui, dlu(o, M, M + 12.0, XC - BXS_DOTS - 12.0, 14.0), Id::unique("ex_path"), &mut me.path, &hist, true);
             if button(ui, dlu(o, xs - M - BXS_DOTS, M + 12.0 - 2.0, BXS_DOTS, BYS), "...", true, false).clicked() {
                 browse = true;
             }
             checkbox(ui, dlu(o, M, M + 34.0, 12.0, 10.0), &mut me.split_dest, "", true);
             if me.split_dest {
-                text_edit(ui, dlu(o, M + 14.0, M + 32.0, G1XS - 14.0, 14.0), Id::new("ex_name"), &mut me.path_name, false, true);
+                text_edit(ui, dlu(o, M + 14.0, M + 32.0, G1XS - 14.0, 14.0), Id::unique("ex_name"), &mut me.path_name, false, true);
             }
             label(ui, dlu(o, M, M + 52.0, G1XS, 8.0), "Path mode:", egui::Align::Min, true);
             let pm: Vec<String> = PATH_MODES.iter().map(|s| s.to_string()).collect();
-            if let Some(i) = combo(ui, dlu(o, M, M + 64.0, G1XS, 14.0), Id::new("ex_pm"), &pm, Some(me.path_mode), true) {
+            if let Some(i) = combo(ui, dlu(o, M, M + 64.0, G1XS, 14.0), Id::unique("ex_pm"), &pm, Some(me.path_mode), true) {
                 me.path_mode = i;
             }
             checkbox(ui, dlu(o, M, M + 84.0, G1XS, 10.0), &mut me.elim_dup, "Eliminate duplication of root folder", true);
             label(ui, dlu(o, M, M + 104.0, G1XS, 8.0), "Overwrite mode:", egui::Align::Min, true);
             let om: Vec<String> = OVERWRITE_MODES.iter().map(|s| s.to_string()).collect();
-            if let Some(i) = combo(ui, dlu(o, M, M + 116.0, G1XS, 14.0), Id::new("ex_om"), &om, Some(me.overwrite), true) {
+            if let Some(i) = combo(ui, dlu(o, M, M + 116.0, G1XS, 14.0), Id::unique("ex_om"), &om, Some(me.overwrite), true) {
                 me.overwrite = i;
             }
             group_box(ui, dlu(o, G2X, M + 36.0, G2XS, 56.0), "Password", true);
-            text_edit(ui, dlu(o, G2X2, M + 50.0, G2XS2, 14.0), Id::new("ex_pw"), &mut me.password, !me.show_password, true);
+            text_edit(ui, dlu(o, G2X2, M + 50.0, G2XS2, 14.0), Id::unique("ex_pw"), &mut me.password, !me.show_password, true);
             checkbox(ui, dlu(o, G2X2, M + 72.0, G2XS2, 10.0), &mut me.show_password, "Show Password", true);
             checkbox(ui, dlu(o, G2X, M + 104.0, G2XS, 10.0), &mut me.nt_security, "Restore file security", false);
             let bx1 = xs - M - BXS;
@@ -180,10 +180,11 @@ impl ExtractDialog {
             None
         });
         self.win = win;
-        if browse {
-            if let Some(p) = rfd::FileDialog::new().set_title("Specify a location for extracted files.").set_directory(&self.path).pick_folder() {
-                self.path = format!("{}/", p.to_string_lossy().trim_end_matches('/'));
-            }
+        if browse
+            && let Some(p) =
+                rfd::FileDialog::new().set_title("Specify a location for extracted files.").set_directory(&self.path).pick_folder()
+        {
+            self.path = format!("{}/", p.to_string_lossy().trim_end_matches('/'));
         }
         r
     }

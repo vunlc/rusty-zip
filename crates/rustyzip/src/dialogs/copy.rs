@@ -41,9 +41,9 @@ impl CopyDialog {
             let ys = full.height() / crate::theme::DLU_Y;
             label(ui, dlu(o, M, M, xc, 8.0), &me.static_text, egui::Align::Min, true);
             let hist = me.history.clone();
-            combo_edit(ui, dlu(o, M, 20.0, xc - BXS_DOTS - M, 14.0), Id::new("copy_path"), &mut me.value, &hist, true);
+            combo_edit(ui, dlu(o, M, 20.0, xc - BXS_DOTS - M, 14.0), Id::unique("copy_path"), &mut me.value, &hist, true);
             if !me.focus_done {
-                ui.ctx().memory_mut(|m| m.request_focus(Id::new("copy_path")));
+                ui.ctx().memory_mut(|m| m.request_focus(Id::unique("copy_path")));
                 me.focus_done = true;
             }
             if button(ui, dlu(o, xs - M - BXS_DOTS, 18.0, BXS_DOTS, BYS), "...", true, false).clicked() {
@@ -58,10 +58,8 @@ impl CopyDialog {
             }
         });
         self.win = win;
-        if browse {
-            if let Some(p) = rfd::FileDialog::new().set_directory(&self.value).pick_folder() {
-                self.value = format!("{}/", p.to_string_lossy().trim_end_matches('/'));
-            }
+        if browse && let Some(p) = rfd::FileDialog::new().set_directory(&self.value).pick_folder() {
+            self.value = format!("{}/", p.to_string_lossy().trim_end_matches('/'));
         }
         r
     }

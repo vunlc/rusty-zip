@@ -1,12 +1,12 @@
 //! Port of 7z2606-src/CPP/7zip/UI/Common/UpdatePair.{h,cpp}: pairs files on disk with items
 //! of the existing archive (sorted by name) and classifies them (newer / older / same...).
 
-use crate::enum_dir_items::{sort_file_names, DirItems};
+use crate::enum_dir_items::{DirItems, sort_file_names};
 use crate::update_action::PairState;
 use crate::wildcard::compare_file_names;
 use std::cmp::Ordering;
-use sz_core::time::prec;
 use sz_core::FileTime;
+use sz_core::time::prec;
 
 const DUPLICATE_IN_ARC_MESSAGE: &str = "Duplicate filename in archive:";
 const DUPLICATE_IN_DIR_MESSAGE: &str = "Duplicate filename on disk:";
@@ -36,7 +36,7 @@ pub struct UpdatePair {
 
 fn get_dos_time(t: &FileTime) -> u32 {
     let mut t2 = *t;
-    if (t.prec == prec::BASE + 8 || t.prec == prec::BASE + 9) && t.ns100 != 0 && t.ticks % 20_000_000 == 0 {
+    if (t.prec == prec::BASE + 8 || t.prec == prec::BASE + 9) && t.ns100 != 0 && t.ticks.is_multiple_of(20_000_000) {
         t2.ticks += 1;
     }
     t2.to_dos()
@@ -197,13 +197,12 @@ pub fn get_update_pair_info_list(dir_items: &DirItems, arc_items: &[ArcItem], fi
         let mut pair = pair;
         let is_alt = pair.arc_index.is_some_and(|a| arc_items[a].is_alt_stream);
         if is_alt {
-            if let Some((hi, hn)) = &prev_host {
-                if name.len() > hn.len()
-                    && name.as_bytes()[hn.len()] == b':'
-                    && compare_file_names(hn, &name[..hn.len()]) == Ordering::Equal
-                {
-                    pair.host_index = Some(*hi);
-                }
+            if let Some((hi, hn)) = &prev_host
+                && name.len() > hn.len()
+                && name.as_bytes()[hn.len()] == b':'
+                && compare_file_names(hn, &name[..hn.len()]) == Ordering::Equal
+            {
+                pair.host_index = Some(*hi);
             }
         } else {
             prev_host = Some((pairs.len(), name));

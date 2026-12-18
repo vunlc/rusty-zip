@@ -18,6 +18,8 @@ use crate::ops::OpUi;
 #[derive(Debug, Clone)]
 pub struct FsItem {
     pub name: String,
+    /// Folder of the item relative to the listed folder in flat mode ("a/b/"), else "".
+    pub prefix: String,
     pub is_dir: bool,
     pub is_symlink: bool,
     pub size: u64,
@@ -95,6 +97,7 @@ fn read_item(path: &Path, name: String) -> Option<FsItem> {
     let ctime = Some(time_from(md.ctime(), md.ctime_nsec()));
     Some(FsItem {
         name,
+        prefix: String::new(),
         is_dir,
         is_symlink,
         size: if is_dir { 0 } else { md.len() },
@@ -130,6 +133,8 @@ pub fn dir_stat(path: &Path) -> DirStat {
 pub struct FsFolder {
     dir: PathBuf,
     items: Vec<FsItem>,
+    /// CFSFolder::_flatMode.
+    flat: bool,
 }
 
 impl FsFolder {
@@ -139,7 +144,7 @@ impl FsFolder {
         if dir.as_os_str().is_empty() {
             dir = PathBuf::from("/");
         }
-        FsFolder { dir, items: Vec::new() }
+        FsFolder { dir, items: Vec::new(), flat: false }
     }
 
     /// Creates and loads.
@@ -149,16 +154,27 @@ impl FsFolder {
         Ok(f)
     }
 
-    pub fn dir(&self) -> &Path {
-        &self.dir
-    }
-
-    pub fn item(&self, i: usize) -> &FsItem {
-        &self.items[i]
-    }
-
     fn item_path(&self, i: usize) -> PathBuf {
-        self.dir.join(&self.items[i].name)
+        let it = &self.items[i];
+        if it.prefix.is_empty() { self.dir.join(&it.name) } else { self.dir.join(&it.prefix).join(&it.name) }
+    }
+
+    /// CFSFolder::LoadSubItems: the entries of `rel` (relative to the folder); in flat mode the
+    /// sub folders are listed too (breadth-first, like 7-Zip's Folders vector).
+    fn load_sub_items(&self, rel: &str, items: &mut Vec<FsItem>, folders: &mut Vec<String>) -> Result<()> {
+        let rd = fs::read_dir(if rel.is_empty() { self.dir.clone() } else { self.dir.join(rel) })?;
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if let Some(mut it) = read_item(&e.path(), name) {
+                // Symbolic links to folders are not entered (no loops).
+                if self.flat && it.is_dir && !it.is_symlink {
+                    folders.push(format!("{rel}{}/", it.name));
+                }
+                it.prefix = rel.to_string();
+                items.push(it);
+            }
+        }
+        Ok(())
     }
 
     fn validate_name(name: &str) -> Result<()> {
@@ -171,16 +187,27 @@ impl FsFolder {
 
 impl Folder for FsFolder {
     fn load_items(&mut self) -> Result<()> {
-        let rd = fs::read_dir(&self.dir)?;
         let mut items = Vec::new();
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if let Some(it) = read_item(&e.path(), name) {
-                items.push(it);
-            }
+        let mut folders = Vec::new();
+        self.load_sub_items("", &mut items, &mut folders)?;
+        let mut k = 0;
+        while k < folders.len() {
+            let rel = folders[k].clone();
+            let _ = self.load_sub_items(&rel, &mut items, &mut folders);
+            k += 1;
         }
         self.items = items;
         Ok(())
+    }
+
+    fn set_flat_mode(&mut self, flat: bool) -> bool {
+        let changed = self.flat != flat;
+        self.flat = flat;
+        changed
+    }
+
+    fn item_prefix(&self, index: usize) -> String {
+        self.items[index].prefix.clone()
     }
 
     fn num_items(&self) -> usize {
@@ -215,13 +242,25 @@ impl Folder for FsFolder {
             PropId::ATime => it.atime.into(),
             PropId::Attrib => PropValue::U32(it.attrib),
             PropId::PosixAttrib => PropValue::U32(it.attrib >> 16),
-            PropId::Prefix => PropValue::Str(String::new()),
+            PropId::Prefix => PropValue::Str(it.prefix.clone()),
+            // GetRawProp(kpidNtReparse): the target of a symbolic link ("Link" column).
+            PropId::NtReparse if it.is_symlink => match fs::read_link(self.item_path(index)) {
+                Ok(t) => PropValue::Str(t.to_string_lossy().into_owned()),
+                Err(_) => PropValue::Empty,
+            },
             _ => PropValue::Empty,
         }
     }
 
     fn item_prop_ids(&self) -> Vec<PropId> {
-        FS_PROPS.to_vec()
+        let mut v = FS_PROPS.to_vec();
+        // kpidPrefix ("Folder") only in flat mode (GetNumberOfProperties).
+        if self.flat {
+            v.push(PropId::Prefix);
+        }
+        // GetNumRawProps / GetRawPropInfo: kpidNtReparse.
+        v.push(PropId::NtReparse);
+        v
     }
 
     fn is_dir(&self, index: usize) -> bool {
@@ -303,7 +342,7 @@ impl Folder for FsFolder {
     fn rename(&mut self, index: usize, new_name: &str) -> Result<()> {
         Self::validate_name(new_name)?;
         let from = self.item_path(index);
-        let to = self.dir.join(new_name);
+        let to = from.with_file_name(new_name);
         if to != from && fs::symlink_metadata(&to).is_ok() && !from.to_string_lossy().eq_ignore_ascii_case(&to.to_string_lossy()) {
             return Err(SzError::Other(format!("File {} is already exist", new_name)));
         }
@@ -328,6 +367,13 @@ impl Folder for FsFolder {
             return None;
         }
         crate::folder::try_open_archive(&self.item_path(index))
+    }
+
+    fn open_inside_job(&self, index: usize) -> Option<crate::folder::OpenJob> {
+        if self.items[index].is_dir {
+            return None;
+        }
+        crate::folder::archive_open_job(&self.item_path(index))
     }
 
     fn dir_size_job(&self, index: usize) -> Option<Box<dyn FnOnce() -> DirStat + Send>> {
@@ -372,6 +418,44 @@ mod tests {
         let st = dir_stat(&d);
         assert_eq!(st.num_files, 3);
         assert_eq!(st.num_dirs, 2);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn flat_mode_lists_recursively_with_prefix() {
+        let d = std::env::temp_dir().join(format!("rustyzip-fsflat-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("a/b")).unwrap();
+        fs::write(d.join("top.txt"), b"1").unwrap();
+        fs::write(d.join("a/in_a.txt"), b"22").unwrap();
+        fs::write(d.join("a/b/in_b.txt"), b"333").unwrap();
+        std::os::unix::fs::symlink("top.txt", d.join("link")).unwrap();
+        let mut f = FsFolder::open(&d).unwrap();
+        assert_eq!(f.num_items(), 3);
+        assert!(!f.item_prop_ids().contains(&PropId::Prefix));
+        let li = (0..3).find(|&i| f.item_name(i) == "link").unwrap();
+        assert_eq!(f.item_prop(li, PropId::NtReparse), PropValue::Str("top.txt".into()));
+        assert!(f.set_flat_mode(true));
+        assert!(!f.set_flat_mode(true));
+        f.load_items().unwrap();
+        assert!(f.item_prop_ids().contains(&PropId::Prefix));
+        let mut rows: Vec<(String, String)> = (0..f.num_items()).map(|i| (f.item_prefix(i), f.item_name(i).to_string())).collect();
+        rows.sort();
+        let want: Vec<(String, String)> = [("", "a"), ("", "link"), ("", "top.txt"), ("a/", "b"), ("a/", "in_a.txt"), ("a/b/", "in_b.txt")]
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect();
+        assert_eq!(rows, want);
+        let bi = (0..f.num_items()).find(|&i| f.item_name(i) == "in_b.txt").unwrap();
+        assert_eq!(f.item_fs_path(bi).unwrap(), d.join("a/b/in_b.txt"));
+        assert_eq!(f.item_prop(bi, PropId::Prefix), PropValue::Str("a/b/".into()));
+        // Operations work on flat items.
+        f.rename(bi, "renamed.txt").unwrap();
+        assert!(d.join("a/b/renamed.txt").exists());
+        f.load_items().unwrap();
+        let ai = (0..f.num_items()).find(|&i| f.item_name(i) == "in_a.txt").unwrap();
+        f.delete(&[ai], false).unwrap()(crate::progress::ProgressShared::new(egui::Context::default(), "Deleting")).unwrap();
+        assert!(!d.join("a/in_a.txt").exists());
         let _ = fs::remove_dir_all(&d);
     }
 }

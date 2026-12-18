@@ -37,11 +37,7 @@ fn set_le16(d: &mut [u8], i: usize, v: u16) {
 /// BR_CONVERT_VAL
 #[inline(always)]
 fn conv<const ENC: bool>(v: u32, c: u32) -> u32 {
-    if ENC {
-        v.wrapping_add(c)
-    } else {
-        v.wrapping_sub(c)
-    }
+    if ENC { v.wrapping_add(c) } else { v.wrapping_sub(c) }
 }
 
 /// z7_BranchConv_ARM64_{Enc,Dec}: BL and ADRP instructions.
@@ -52,7 +48,7 @@ pub fn arm64<const ENC: bool>(data: &mut [u8], pc: u32) -> usize {
     // `pc -= 4` because (p) points to the next instruction when BR_PC_GET is evaluated.
     let pc = pc.wrapping_sub(4);
     let mut p = 0usize;
-    for chunk in data[..size].chunks_exact_mut(4) {
+    for chunk in data[..size].as_chunks_mut::<4>().0 {
         p += 4;
         let mut v = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         if (v.wrapping_sub(0x9400_0000) & 0xfc00_0000) == 0 {
@@ -88,7 +84,7 @@ pub fn arm<const ENC: bool>(data: &mut [u8], pc: u32) -> usize {
     // ARM: branch offset is relative to +2 instructions; (p) points to next instruction.
     let pc = pc.wrapping_add(8 - 4);
     let mut p = 0usize;
-    for chunk in data[..size].chunks_exact_mut(4) {
+    for chunk in data[..size].as_chunks_mut::<4>().0 {
         p += 4;
         if chunk[3] == 0xeb {
             let mut v = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
@@ -107,7 +103,7 @@ pub fn ppc<const ENC: bool>(data: &mut [u8], pc: u32) -> usize {
     let size = data.len() & !3;
     let pc = pc.wrapping_sub(4);
     let mut p = 0usize;
-    for chunk in data[..size].chunks_exact_mut(4) {
+    for chunk in data[..size].as_chunks_mut::<4>().0 {
         p += 4;
         let mut v = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         if (v.wrapping_sub(0x4800_0001) & 0xfc00_0003) == 0 {
@@ -127,7 +123,7 @@ pub fn sparc<const ENC: bool>(data: &mut [u8], pc: u32) -> usize {
     let size = data.len() & !3;
     let pc = pc.wrapping_sub(4);
     let mut p = 0usize;
-    for chunk in data[..size].chunks_exact_mut(4) {
+    for chunk in data[..size].as_chunks_mut::<4>().0 {
         p += 4;
         let mut v = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         v = v.wrapping_add(5u32 << 29);
@@ -217,9 +213,7 @@ pub fn ia64<const ENC: bool>(data: &mut [u8], pc: u32) -> usize {
             let t = get_le16(data, p);
             let mut z = get_le32(data, p + 1) >> m;
             p += 5;
-            if ((t >> m) & (0x70 << 1)) == 0
-                && (z.wrapping_sub(0x500_0000 << 1) & (0xf00_0000 << 1)) == 0
-            {
+            if ((t >> m) & (0x70 << 1)) == 0 && (z.wrapping_sub(0x500_0000 << 1) & (0xf00_0000 << 1)) == 0 {
                 let mut v = ((0x8f_ffffu32 << 1) | 1) & z;
                 z ^= v;
                 if ENC {
@@ -305,10 +299,7 @@ pub fn riscv_enc(data: &mut [u8], pc: u32) -> usize {
                 p += RISCV_INSTR_SIZE;
                 continue;
             }
-            v = ((a & (1u32 << 31)) >> 11)
-                | ((a & (0x3ff << 21)) >> 20)
-                | ((a & (1 << 20)) >> 9)
-                | (a & (0xff << 12));
+            v = ((a & (1u32 << 31)) >> 11) | ((a & (0x3ff << 21)) >> 20) | ((a & (1 << 20)) >> 9) | (a & (0xff << 12));
             v = v.wrapping_add(pc.wrapping_add(p as u32));
             data[p + 1] = (((v >> 13) & 0xf0) | ((a >> 8) & 0xf)) as u8;
             data[p + 2] = (v >> 9) as u8;
@@ -369,14 +360,9 @@ pub fn riscv_dec(data: &mut [u8], pc: u32) -> usize {
                 continue;
             }
             let a_old = (a.wrapping_add(0xef - RISCV_DELTA_7F)) & 0xfff;
-            let mut v =
-                ((data[p + 3] as u32) << 1) | ((data[p + 2] as u32) << 9) | ((a & 0xf000) << 5);
+            let mut v = ((data[p + 3] as u32) << 1) | ((data[p + 2] as u32) << 9) | ((a & 0xf000) << 5);
             v = v.wrapping_sub(pc.wrapping_add(p as u32));
-            a = a_old
-                | ((v << 11) & (1u32 << 31))
-                | ((v << 20) & (0x3ff << 21))
-                | ((v << 9) & (1 << 20))
-                | (v & (0xff << 12));
+            a = a_old | ((v << 11) & (1u32 << 31)) | ((v << 20) & (0x3ff << 21)) | ((v << 9) & (1 << 20)) | (v & (0xff << 12));
             set_le32(data, p, a);
             p += 4;
             continue;

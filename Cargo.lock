@@ -2878,12 +2878,14 @@ dependencies = [
  "sz-formats",
  "sz-hash",
  "sz-ui-common",
+ "tempfile",
 ]
 
 [[package]]
 name = "rzz"
 version = "0.1.0"
 dependencies = [
+ "sz-codecs",
  "sz-core",
  "sz-formats",
  "sz-hash",
@@ -3212,6 +3214,7 @@ name = "sz-bzip2"
 version = "0.1.0"
 dependencies = [
  "sz-core",
+ "sz-hash",
  "sz-lzfind",
  "sz-testutil",
 ]
@@ -3226,9 +3229,9 @@ dependencies = [
  "sz-deflate",
  "sz-filters",
  "sz-hash",
- "sz-implode",
  "sz-lzma",
  "sz-ppmd",
+ "sz-rar",
  "sz-testutil",
 ]
 
@@ -3280,11 +3283,14 @@ dependencies = [
  "sz-filters",
  "sz-hash",
  "sz-implode",
+ "sz-lzfind",
  "sz-lzfse",
  "sz-lzma",
  "sz-lzx",
  "sz-ppmd",
+ "sz-rar",
  "sz-testutil",
+ "sz-xz",
  "sz-zstd",
  "tempfile",
 ]
@@ -3327,9 +3333,7 @@ dependencies = [
 name = "sz-lzma"
 version = "0.1.0"
 dependencies = [
- "rayon",
  "sz-core",
- "sz-hash",
  "sz-lzfind",
  "sz-testutil",
 ]
@@ -3356,26 +3360,36 @@ name = "sz-rar"
 version = "0.1.0"
 dependencies = [
  "sz-core",
- "sz-filters",
  "sz-hash",
  "sz-ppmd",
  "sz-testutil",
 ]
 
 [[package]]
-name = "sz-testutil"
+name = "sz-sfx"
 version = "0.1.0"
 dependencies = [
+ "sz-core",
+ "sz-formats",
+ "sz-testutil",
+ "sz-ui-common",
  "tempfile",
 ]
+
+[[package]]
+name = "sz-testutil"
+version = "0.1.0"
 
 [[package]]
 name = "sz-ui-common"
 version = "0.1.0"
 dependencies = [
+ "sz-codecs",
  "sz-core",
+ "sz-crypto",
  "sz-formats",
  "sz-hash",
+ "sz-lzma",
  "sz-testutil",
  "tempfile",
 ]
@@ -3384,12 +3398,13 @@ dependencies = [
 name = "sz-xz"
 version = "0.1.0"
 dependencies = [
- "rayon",
+ "crossbeam-channel",
  "sz-core",
  "sz-filters",
  "sz-hash",
  "sz-lzma",
  "sz-testutil",
+ "tempfile",
 ]
 
 [[package]]

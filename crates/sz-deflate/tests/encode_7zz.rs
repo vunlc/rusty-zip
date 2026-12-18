@@ -160,3 +160,65 @@ fn explicit_props_identity_with_7zz() {
         assert!(ours == e.packed, "{args:?}");
     }
 }
+
+/// One encoder object used for many inputs (as the zip handler does per entry), with property
+/// changes in between: every output equals that of a fresh encoder.
+#[test]
+fn reused_encoder_same_output_as_fresh() {
+    let corpus = sz_testutil::small_corpus();
+    for d64 in [false, true] {
+        let mut enc = DeflateEncoder::new(d64);
+        for level in [5u32, 9, 1, 7, 5, 3] {
+            enc.set_props(&[(CoderPropId::Level, PropValue::U32(level))]).unwrap();
+            for (name, data) in corpus.iter().filter(|(_, d)| d.len() <= 300_000) {
+                let ours = encode_to_vec(&mut enc, data).unwrap();
+                assert!(ours == encode(d64, level, data), "d64={d64} level={level} {name}");
+            }
+        }
+    }
+}
+
+/// A multi-entry zip made by 7zz (one encoder for all entries, -mmt=1): each entry is
+/// byte-identical to ours when encoded with one reused encoder.
+#[test]
+fn multi_entry_zip_identity_with_7zz() {
+    if sz_testutil::reference_7zz().is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    for i in 0..40u64 {
+        let kind = [sz_testutil::DataKind::Text, sz_testutil::DataKind::Mixed, sz_testutil::DataKind::Binary][i as usize % 3];
+        let len = [0usize, 1, 100, 4096, 20_000, 70_000][i as usize % 6] + i as usize * 37;
+        files.push((format!("f{i:02}.bin"), sz_testutil::gen_data(kind, len, 100 + i)));
+    }
+    for (n, d) in &files {
+        std::fs::write(dir.path().join(n), d).unwrap();
+    }
+    for level in [1u32, 5, 9] {
+        let _ = std::fs::remove_file(dir.path().join("m.zip"));
+        let mx = format!("-mx={level}");
+        sz_testutil::run_7zz(&["a", "-tzip", "-mm=Deflate", &mx, "-mmt=1", "-bso0", "m.zip", "f*.bin"], Some(dir.path()));
+        let zip = std::fs::read(dir.path().join("m.zip")).unwrap();
+        let mut enc = DeflateEncoder::new(false);
+        enc.set_props(&[(CoderPropId::Level, PropValue::U32(level))]).unwrap();
+        let u16_at = |o: usize| u16::from_le_bytes([zip[o], zip[o + 1]]) as usize;
+        let u32_at = |o: usize| u32::from_le_bytes([zip[o], zip[o + 1], zip[o + 2], zip[o + 3]]) as usize;
+        let mut off = 0;
+        let mut checked = 0;
+        while off + 30 <= zip.len() && u32_at(off) == 0x04034b50 {
+            assert_eq!(u16_at(off + 6) & 8, 0);
+            let name = String::from_utf8(zip[off + 30..off + 30 + u16_at(off + 26)].to_vec()).unwrap();
+            let start = off + 30 + u16_at(off + 26) + u16_at(off + 28);
+            let packed = &zip[start..start + u32_at(off + 18)];
+            if u16_at(off + 8) == 8 {
+                let data = &files.iter().find(|(n, _)| *n == name).unwrap().1;
+                let ours = encode_to_vec(&mut enc, data).unwrap();
+                assert!(ours == packed, "level {level} {name}");
+                checked += 1;
+            }
+            off = start + packed.len();
+        }
+        assert!(checked > 30, "level {level}: {checked}");
+    }
+}

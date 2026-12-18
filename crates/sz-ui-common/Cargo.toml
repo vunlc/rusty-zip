@@ -6,14 +6,17 @@ license.workspace = true
 
 [features]
 default = ["registry"]
-# Default format / hash registry from sz-formats + sz-hash. Without it, callers must build a
+# Default format registry from sz-formats (+ the Hash handler of this crate). Without it, callers must build a
 # `Codecs` themselves (unit tests use a mock format this way).
-registry = ["dep:sz-formats", "dep:sz-hash"]
+registry = ["dep:sz-formats"]
 
 [dependencies]
 sz-core.workspace = true
-sz-hash = { workspace = true, optional = true }
+sz-hash.workspace = true
 sz-formats = { workspace = true, optional = true }
+sz-lzma.workspace = true
+sz-codecs.workspace = true
+sz-crypto.workspace = true
 
 [dev-dependencies]
 sz-testutil = { path = "../sz-testutil" }

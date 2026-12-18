@@ -6,8 +6,8 @@
 //! (oversized block, truncated / corrupt data, declared output size reached) falls back to the ST
 //! decoder from the start of that block, exactly like Lzma2DecMt.c switches to its ST mode.
 
-use crate::lzma2_dec::{Lzma2Dec, Lzma2ParseStatus};
 use crate::lzma_dec::{FinishMode, LzmaStatus, SRes};
+use crate::lzma2_dec::{Lzma2Dec, Lzma2ParseStatus};
 use crate::mtdec::with_ordered_pool;
 use std::io::{BufRead, Read, Write};
 use sz_core::{CoderProgress, Result, SzError};
@@ -132,12 +132,12 @@ pub fn lzma2_decode_st(
                 return Err(data_err());
             }
         }
-        if let Some(p) = progress {
-            if stats.in_processed - in_prev >= 1 << 22 || stats.out_processed - out_prev >= 1 << 22 {
-                p.progress(stats.in_processed - in_base, stats.out_processed - out_base)?;
-                in_prev = stats.in_processed;
-                out_prev = stats.out_processed;
-            }
+        if let Some(p) = progress
+            && (stats.in_processed - in_prev >= 1 << 22 || stats.out_processed - out_prev >= 1 << 22)
+        {
+            p.progress(stats.in_processed - in_base, stats.out_processed - out_base)?;
+            in_prev = stats.in_processed;
+            out_prev = stats.out_processed;
         }
     }
 }
@@ -208,10 +208,10 @@ fn parse_block(
     let mut p = Lzma2Dec::new();
     p.init();
     let mut limit = props.out_block_max;
-    if let Some(rem) = out_rem {
-        if limit as u64 >= rem {
-            limit = rem as usize;
-        }
+    if let Some(rem) = out_rem
+        && limit as u64 >= rem
+    {
+        limit = rem as usize;
     }
     let mut blk = carry;
     let mut carry_pos = 0usize;
@@ -277,11 +277,7 @@ fn code_block(prop: u8, blk: &Block, end_of_stream: bool) -> Option<Vec<u8>> {
     if r.res != SRes::Ok || r.consumed != blk.data.len() || d.decoder.dic_pos != blk.out_size {
         return None;
     }
-    let ok = if end_of_stream {
-        r.status == LzmaStatus::FinishedWithMark
-    } else {
-        r.status == LzmaStatus::NeedsMoreInput
-    };
+    let ok = if end_of_stream { r.status == LzmaStatus::FinishedWithMark } else { r.status == LzmaStatus::NeedsMoreInput };
     if !ok {
         return None;
     }
@@ -362,11 +358,11 @@ pub fn lzma2_decode(
                     }
                     written += out.len() as u64;
                     stats.used_mt = true;
-                    if let Some(p) = progress {
-                        if let Err(e) = p.progress(consumed, written) {
-                            mt_err = Some(e);
-                            stop_parsing = true;
-                        }
+                    if let Some(p) = progress
+                        && let Err(e) = p.progress(consumed, written)
+                    {
+                        mt_err = Some(e);
+                        stop_parsing = true;
                     }
                 }
                 _ => {

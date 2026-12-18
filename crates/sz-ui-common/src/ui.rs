@@ -91,6 +91,11 @@ pub trait ExtractUi: OpenUi {
     fn prepare_operation(&self, _item_path: &str, _is_dir: bool, _mode: AskMode, _position: Option<u64>) -> Result<()> {
         Ok(())
     }
+    /// PrepareOperation(NAskMode::kReadExternal): a hash archive item whose file is read from
+    /// disk for verification (the console prints "H name" at every log level).
+    fn prepare_read_external(&self, _item_path: &str, _is_dir: bool) -> Result<()> {
+        Ok(())
+    }
     /// Non-fatal error message (cannot create file, dangerous link ignored, ...).
     fn message_error(&self, _message: &str) -> Result<()> {
         Ok(())

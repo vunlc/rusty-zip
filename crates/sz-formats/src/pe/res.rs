@@ -97,7 +97,7 @@ impl BitmapInfoHeader {
 }
 
 fn get_image_size(x_size: u32, y_size: u32, bit_count: u32) -> u32 {
-    ((x_size.wrapping_mul(bit_count).wrapping_add(7)) / 8 + 3) / 4 * 4 * y_size
+    ((x_size.wrapping_mul(bit_count).wrapping_add(7)) / 8).div_ceil(4) * 4 * y_size
 }
 
 /// SetBitmapHeader: writes a BITMAPFILEHEADER; returns its size or 0. `src` is the resource data.
@@ -254,11 +254,7 @@ impl FixedFileInfo {
         print_version_f(f, self.product_version_ms, self.product_version_ls);
         f.new_line();
         add_to_unique_vector(keys, "FileVersion".into(), version_string(self.version_ms, self.version_ls));
-        add_to_unique_vector(
-            keys,
-            "ProductVersion".into(),
-            version_string(self.product_version_ms, self.product_version_ls),
-        );
+        add_to_unique_vector(keys, "ProductVersion".into(), version_string(self.product_version_ms, self.product_version_ls));
 
         f.add_string("FILEFLAGSMASK  ");
         print_hex(f, self.flags_mask);
@@ -326,10 +322,7 @@ impl FixedFileInfo {
                 f.add_string(VS_FILE_SUBTYPE_DRV[self.subtype as usize]);
                 need_print_sub_type = false;
             }
-        } else if self.type_ == MY_VFT_FONT
-            && self.subtype != 0
-            && (self.subtype as usize) < VS_FILE_SUBTYPE_FONT.len()
-        {
+        } else if self.type_ == MY_VFT_FONT && self.subtype != 0 && (self.subtype as usize) < VS_FILE_SUBTYPE_FONT.len() {
             f.add_string(VS_FILE_SUBTYPE_FONT[self.subtype as usize]);
             need_print_sub_type = false;
         }
@@ -357,8 +350,7 @@ const MY_VFT_FONT: u32 = 4;
 
 const VS_FILE_OS_LOW: [&str; 5] = ["VOS__BASE", "VOS__WINDOWS16", "VOS__PM16", "VOS__PM32", "VOS__WINDOWS32"];
 
-const VS_FILE_TYPE: [&str; 8] =
-    ["VFT_UNKNOWN", "VFT_APP", "VFT_DLL", "VFT_DRV", "VFT_FONT", "VFT_VXD", "0x6", "VFT_STATIC_LIB"];
+const VS_FILE_TYPE: [&str; 8] = ["VFT_UNKNOWN", "VFT_APP", "VFT_DLL", "VFT_DRV", "VFT_FONT", "VFT_VXD", "0x6", "VFT_STATIC_LIB"];
 
 const VS_FILE_SUBTYPE_DRV: [&str; 13] = [
     "0",
@@ -638,11 +630,7 @@ fn parse_version_impl(p: &[u8], size: &mut u32, f: &mut TextFile, keys: &mut Vec
                         if vb3.value_len != 0 && pos <= end_pos3 {
                             f.add_char(b',');
                             f.add_spaces((34 - vb3.str_size as i32) / 2);
-                            let s_len = utf16_len_in_bytes_allow_non_zero_tail(
-                                p,
-                                pos as usize,
-                                (end_pos3 - pos) as usize,
-                            )?;
+                            let s_len = utf16_len_in_bytes_allow_non_zero_tail(p, pos as usize, (end_pos3 - pos) as usize)?;
                             add_param_string(f, p, pos as usize, s_len);
                             value = copy_to_ustring_by_len16(p, pos as usize, s_len / 2);
                         }

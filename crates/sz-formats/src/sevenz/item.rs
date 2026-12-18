@@ -188,8 +188,8 @@ impl Folders {
         (self.fo_to_coder_unpack_sizes[folder_index + 1] - self.fo_to_coder_unpack_sizes[folder_index]) as usize
     }
     pub fn folder_unpack_size(&self, folder_index: usize) -> u64 {
-        self.coder_unpack_sizes[self.fo_to_coder_unpack_sizes[folder_index] as usize
-            + self.fo_to_main_unpack_size_index[folder_index] as usize]
+        self.coder_unpack_sizes
+            [self.fo_to_coder_unpack_sizes[folder_index] as usize + self.fo_to_main_unpack_size_index[folder_index] as usize]
     }
     pub fn stream_pack_size(&self, index: usize) -> u64 {
         self.pack_positions[index + 1] - self.pack_positions[index]
@@ -296,16 +296,12 @@ impl DbEx {
     }
 
     pub fn can_update(&self) -> bool {
-        !(self.there_is_header_error
-            || self.unexpected_end
-            || self.start_header_was_recovered
-            || self.unsupported_feature_error)
+        !(self.there_is_header_error || self.unexpected_end || self.start_header_was_recovered || self.unsupported_feature_error)
     }
 
     pub fn folder_stream_pos(&self, folder_index: usize, index_in_folder: usize) -> u64 {
         self.arc_info.data_start_position
-            + self.folders.pack_positions
-                [self.folders.fo_start_pack_stream_index[folder_index] as usize + index_in_folder]
+            + self.folders.pack_positions[self.folders.fo_start_pack_stream_index[folder_index] as usize + index_in_folder]
     }
 
     pub fn folder_full_pack_size(&self, folder_index: usize) -> u64 {
@@ -320,7 +316,7 @@ impl DbEx {
     }
 
     /// FillLinks. Returns `Err(())` for ThrowIncorrect.
-    pub fn fill_links(&mut self) -> Result<(), ()> {
+    pub(crate) fn fill_links(&mut self) -> Result<(), ()> {
         let num_folders = self.folders.num_folders as usize;
         let n_files = self.db.files.len();
         self.folder_start_file_index = vec![0; num_folders];

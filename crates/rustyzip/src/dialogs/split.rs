@@ -30,10 +30,10 @@ impl SplitDialog {
 
     /// Some(Some((dest_dir, volume sizes))) = OK.
     pub fn show(&mut self, ctx: &Context, enabled: bool) -> Option<Option<(String, Vec<u64>)>> {
-        if let Some(m) = &mut self.msg {
-            if m.show(ctx, enabled).is_some() {
-                self.msg = None;
-            }
+        if let Some(m) = &mut self.msg
+            && m.show(ctx, enabled).is_some()
+        {
+            self.msg = None;
         }
         let nested = self.msg.is_some();
         let mut win = self.win.clone();
@@ -46,13 +46,13 @@ impl SplitDialog {
             let xs = xc + 2.0 * M;
             label(ui, dlu(o, M, M, xc, 8.0), "&Split to:", egui::Align::Min, true);
             let hist = me.history.clone();
-            combo_edit(ui, dlu(o, M, 20.0, xc - BXS_DOTS - M, 14.0), Id::new("split_path"), &mut me.path, &hist, true);
+            combo_edit(ui, dlu(o, M, 20.0, xc - BXS_DOTS - M, 14.0), Id::unique("split_path"), &mut me.path, &hist, true);
             if button(ui, dlu(o, xs - M - BXS_DOTS, 18.0, BXS_DOTS, BYS), "...", true, false).clicked() {
                 browse = true;
             }
             label(ui, dlu(o, M, 44.0, xc, 8.0), "Split to &volumes,  bytes:", egui::Align::Min, true);
             let vols: Vec<String> = VOLUME_SIZES.iter().map(|s| s.to_string()).collect();
-            combo_edit(ui, dlu(o, M, 56.0, 96.0, 14.0), Id::new("split_vol"), &mut me.volume, &vols, true);
+            combo_edit(ui, dlu(o, M, 56.0, 96.0, 14.0), Id::unique("split_vol"), &mut me.volume, &vols, true);
             match ok_cancel(ui, full, true) {
                 Some(true) => {
                     ok = true;
@@ -63,14 +63,14 @@ impl SplitDialog {
             }
         });
         self.win = win;
-        if browse {
-            if let Some(p) = rfd::FileDialog::new().set_directory(&self.path).pick_folder() {
-                self.path = format!("{}/", p.to_string_lossy().trim_end_matches('/'));
-            }
+        if browse && let Some(p) = rfd::FileDialog::new().set_directory(&self.path).pick_folder() {
+            self.path = format!("{}/", p.to_string_lossy().trim_end_matches('/'));
         }
         if ok {
             match parse_volume_sizes(&self.volume) {
-                Some(v) if !v.is_empty() && v.iter().all(|&x| x > 0) => return Some(Some((self.path.trim().to_string(), v))),
+                Some(v) if !v.is_empty() && v.iter().all(|&x| x > 0) => {
+                    return Some(Some((self.path.trim().to_string(), v)));
+                }
                 _ => self.msg = Some(MsgBox::error("Split File", "Incorrect volume size")),
             }
         }

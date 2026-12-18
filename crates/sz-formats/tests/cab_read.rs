@@ -36,10 +36,9 @@ fn listing_and_extract_match_7zz() {
             assert!(all_ok(&r), "{name}: {r:?}");
             continue;
         }
-        // "Modified": sz_core::FileTime::from_dos converts with the historical UTC offset while
-        // 7-Zip (LocalFileTimeToFileTime) uses the current one; they differ for old dates in
-        // some time zones, so DOS times are checked separately (dos_times_round_trip).
-        compare_listing(h.as_ref(), &p, "cab", &["Modified"]);
+        // "Modified" is compared too: sz_core::FileTime::from_dos applies the current UTC
+        // offset (TIME_GetBias), as 7-Zip does.
+        compare_listing(h.as_ref(), &p, "cab", &[]);
         compare_extract(h.as_mut(), &p, "cab");
     }
 }

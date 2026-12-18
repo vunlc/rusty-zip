@@ -9,8 +9,8 @@
 use super::crypto;
 use super::handler::BaseProps;
 use super::header::method;
-use crate::common::crc::crc32_update;
 use crate::common::OneMethodInfo;
+use crate::common::crc::crc32_update;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -49,9 +49,7 @@ impl CompressionMethodMode {
         if !self.password_defined() {
             0
         } else if self.is_aes_mode() {
-            (crypto::wz_aes_salt_size(self.aes_key_mode()).unwrap_or(16)
-                + crypto::WZ_AES_PWD_VERIF_SIZE
-                + crypto::WZ_AES_MAC_SIZE) as u64
+            (crypto::wz_aes_salt_size(self.aes_key_mode()).unwrap_or(16) + crypto::WZ_AES_PWD_VERIF_SIZE + crypto::WZ_AES_MAC_SIZE) as u64
         } else {
             crypto::ZIP_CRYPTO_HEADER_SIZE as u64
         }
@@ -231,14 +229,59 @@ pub const ZIP_LZMA_HEADER_SIZE: usize = 4 + 5;
 const MY_VER_MAJOR: u8 = 26;
 const MY_VER_MINOR: u8 = 6;
 
+/// The encoder object (CAddCommon::_compressEncoder); LZMA is kept concrete for
+/// ICompressSetCoderPropertiesOpt (kExpectedDataSize) and LzmaEnc_MemEncode.
+pub enum EncoderKind {
+    Generic(Box<dyn Encoder>),
+    Lzma { enc: Box<sz_lzma::LzmaEncoder> },
+    Xz { enc: Box<sz_xz::XzEncoder> },
+}
+
 /// An encoder for one zip method plus its extract version (CAddCommon::_compressEncoder).
 pub struct MethodEncoder {
     pub method: u16,
-    pub enc: Box<dyn Encoder>,
+    pub kind: EncoderKind,
     pub extract_version: u8,
     pub is_lzma_eos: bool,
     /// Zip LZMA header written before the stream.
     pub header: Vec<u8>,
+}
+
+impl MethodEncoder {
+    /// SetCoderPropertiesOpt(kExpectedDataSize).
+    pub fn set_expected_data_size(&mut self, size: u64) {
+        match &mut self.kind {
+            EncoderKind::Lzma { enc } => enc.inner().set_data_size(size),
+            EncoderKind::Xz { enc } => enc.set_expected_data_size(size),
+            EncoderKind::Generic(_) => {}
+        }
+    }
+
+    /// Encodes an in-memory buffer.
+    pub fn encode_mem(&mut self, data: &[u8], out: &mut dyn Write, progress: Option<&dyn CoderProgress>) -> Result<()> {
+        out.write_all(&self.header)?;
+        match &mut self.kind {
+            EncoderKind::Generic(e) => {
+                let mut r: &[u8] = data;
+                e.encode(&mut r, out, Some(data.len() as u64), progress)
+            }
+            EncoderKind::Lzma { enc } => enc.encode_mem(data, out, progress),
+            EncoderKind::Xz { enc } => {
+                let mut r: &[u8] = data;
+                enc.encode(&mut r, out, Some(data.len() as u64), progress)
+            }
+        }
+    }
+
+    /// Encodes a stream (CLzmaEncoder::Code writes the zip LZMA header first).
+    pub fn encode_stream(&mut self, input: &mut dyn Read, out: &mut dyn Write, progress: Option<&dyn CoderProgress>) -> Result<()> {
+        out.write_all(&self.header)?;
+        match &mut self.kind {
+            EncoderKind::Generic(e) => e.encode(input, out, None, progress),
+            EncoderKind::Lzma { enc } => enc.encode(input, out, None, progress),
+            EncoderKind::Xz { enc } => enc.encode(input, out, None, progress),
+        }
+    }
 }
 
 /// Coder properties of the main method (COneMethodInfo::SetCoderProps).
@@ -258,10 +301,7 @@ pub fn create_encoder(options: &CompressionMethodMode, m: u16) -> Result<MethodE
         method::DEFLATE | method::DEFLATE64 => {
             let mut e = sz_deflate::DeflateEncoder::new(m == method::DEFLATE64);
             e.set_props(&props)?;
-            (
-                Box::new(e),
-                if m == method::DEFLATE64 { method::EXTRACT_VERSION_DEFLATE64 } else { method::EXTRACT_VERSION_DEFLATE },
-            )
+            (Box::new(e), if m == method::DEFLATE64 { method::EXTRACT_VERSION_DEFLATE64 } else { method::EXTRACT_VERSION_DEFLATE })
         }
         method::PPMD => {
             let mut e = sz_ppmd::PpmdZipEncoder::new();
@@ -274,18 +314,36 @@ pub fn create_encoder(options: &CompressionMethodMode, m: u16) -> Result<MethodE
             (Box::new(e), method::EXTRACT_VERSION_BZIP2)
         }
         method::LZMA => {
-            // TODO(codec): sz-lzma has no encoder yet. When it lands: set props, take its 5-byte
-            // props and `is_lzma_eos` from the EndMarker property.
-            let _ = (&mut header, &mut is_lzma_eos, MY_VER_MAJOR, MY_VER_MINOR);
-            return Err(SzError::Unsupported("LZMA encoder (sz-lzma encoder not available)".into()));
+            // CLzmaEncoder::SetCoderProperties
+            let mut e = Box::new(sz_lzma::LzmaEncoder::new());
+            e.set_props(&props)?;
+            let p = e.props_bytes();
+            header = vec![MY_VER_MAJOR, MY_VER_MINOR, p.len() as u8, 0];
+            header.extend_from_slice(&p);
+            debug_assert_eq!(header.len(), ZIP_LZMA_HEADER_SIZE);
+            is_lzma_eos = e.is_write_end_mark();
+            return Ok(MethodEncoder {
+                method: m,
+                kind: EncoderKind::Lzma { enc: e },
+                extract_version: method::EXTRACT_VERSION_LZMA,
+                is_lzma_eos,
+                header,
+            });
         }
         method::XZ => {
-            // TODO(codec): Xz encoder is not ported.
-            return Err(SzError::Unsupported("Xz encoder".into()));
+            let mut e = Box::new(sz_xz::XzEncoder::new());
+            e.set_props(&props)?;
+            return Ok(MethodEncoder {
+                method: m,
+                kind: EncoderKind::Xz { enc: e },
+                extract_version: method::EXTRACT_VERSION_XZ,
+                is_lzma_eos,
+                header,
+            });
         }
         _ => return Err(SzError::Unsupported(format!("zip method {m}"))),
     };
-    Ok(MethodEncoder { method: m, enc, extract_version, is_lzma_eos, header })
+    Ok(MethodEncoder { method: m, kind: EncoderKind::Generic(enc), extract_version, is_lzma_eos, header })
 }
 
 /// Reader computing CRC and size of what was read (CSequentialInStreamWithCRC), reporting
@@ -305,11 +363,11 @@ impl<'p, R: Read> CrcReader<'p, R> {
     }
     /// Reports the progress not reported yet.
     pub fn finish_progress(&mut self) -> Result<()> {
-        if let Some(p) = self.progress {
-            if self.size > self.reported {
-                p(self.size - self.reported)?;
-                self.reported = self.size;
-            }
+        if let Some(p) = self.progress
+            && self.size > self.reported
+        {
+            p(self.size - self.reported)?;
+            self.reported = self.size;
         }
         Ok(())
     }
@@ -329,12 +387,12 @@ impl<R: Read> Read for CrcReader<'_, R> {
             } else {
                 self.crc = crc32_update(self.crc, &buf[..n]);
                 self.size += n as u64;
-                if let Some(p) = self.progress {
-                    if self.size - self.reported >= (1 << 20) {
-                        let delta = self.size - self.reported;
-                        self.reported = self.size;
-                        p(delta).map_err(io::Error::from)?;
-                    }
+                if let Some(p) = self.progress
+                    && self.size - self.reported >= (1 << 20)
+                {
+                    let delta = self.size - self.reported;
+                    self.reported = self.size;
+                    p(delta).map_err(io::Error::from)?;
                 }
             }
         }
@@ -381,9 +439,11 @@ impl<'a> AddCommon<'a> {
     /// CAddCommon::Compress, producing unencrypted packed data. `descriptor_mode` must already
     /// be decided by the caller (outSeqMode, or ZipCrypto with sequential input).
     /// `progress(delta_in)` is called while reading.
+    #[allow(clippy::too_many_arguments)] // mirrors CAddCommon::Compress()'s parameters
     pub fn compress(
         &mut self,
         input: Input<'_>,
+        expected_size: u64,
         descriptor_mode: bool,
         out_seq_mode: bool,
         mem_cap: usize,
@@ -401,20 +461,12 @@ impl<'a> AddCommon<'a> {
         let mut last: Option<PackedData> = None;
         for i in 0..num_test_methods {
             let m = options.method_sequence[i] as u16;
-            let mut res = CompressingResult {
-                extract_version: method::EXTRACT_VERSION_DEFAULT,
-                descriptor_mode,
-                ..Default::default()
-            };
+            let mut res = CompressingResult { extract_version: method::EXTRACT_VERSION_DEFAULT, descriptor_mode, ..Default::default() };
             if m == method::STORE && descriptor_mode {
                 return Err(SzError::Unsupported("Store method with data descriptor".into()));
             }
             if options.password_defined() {
-                res.extract_version = if options.is_aes_mode() {
-                    method::EXTRACT_VERSION_AES
-                } else {
-                    method::EXTRACT_VERSION_ZIP_CRYPTO
-                };
+                res.extract_version = if options.is_aes_mode() { method::EXTRACT_VERSION_AES } else { method::EXTRACT_VERSION_ZIP_CRYPTO };
             }
             // (re)open input for the second method
             if i != 0 {
@@ -453,11 +505,10 @@ impl<'a> AddCommon<'a> {
                 if me.extract_version > res.extract_version {
                     res.extract_version = me.extract_version;
                 }
-                data.write_all(&me.header)?;
+                me.set_expected_data_size(expected_size);
                 match &mut input {
                     Input::Mem(v) => {
-                        let mut r: &[u8] = v;
-                        me.enc.encode(&mut r, &mut data, Some(v.len() as u64), coder_progress)?;
+                        me.encode_mem(v, &mut data, coder_progress)?;
                         if i == 0 {
                             progress(v.len() as u64)?;
                         }
@@ -466,12 +517,15 @@ impl<'a> AddCommon<'a> {
                     }
                     Input::Stream(s, _) => {
                         let mut r = CrcReader::new(&mut **s, if i == 0 { Some(progress) } else { None });
-                        me.enc.encode(&mut r, &mut data, None, coder_progress)?;
+                        me.encode_stream(&mut r, &mut data, coder_progress)?;
                         if !r.was_finished {
                             // the encoder must read up to the end (inCrcStream->WasFinished())
                             let mut b = [0u8; 1];
                             if r.read(&mut b)? != 0 {
-                                return Err(SzError::Other("encoder did not consume all input".into()));
+                                return Err(SzError::Other(format!(
+                                    "encoder did not consume all input (read {} expected {})",
+                                    r.size, expected_size
+                                )));
                             }
                         }
                         r.finish_progress()?;

@@ -7,14 +7,22 @@
 //! to a few bytes that 7-Zip also counts as processed).
 //!
 //! Multithreading: 7-Zip runs one "scout" thread that parses the next block while the main
-//! thread does the inverse BWT. Here the calling thread parses blocks and up to
-//! `num_threads - 1` worker threads run the inverse BWT / RLE / CRC of several blocks in
-//! parallel; results are written strictly in order and errors are reported in stream order,
-//! so output and results are the same as in single-thread mode.
+//! thread does the inverse BWT. Here:
+//! * with `set_decode_all_streams(true)` (whole .bz2 files) the blocks are also *parsed* in
+//!   parallel: worker threads find block signatures in read-ahead input and parse + decode the
+//!   blocks speculatively; the calling thread verifies each block position (see [`spec`]);
+//! * otherwise the calling thread parses blocks and up to `num_threads - 1` worker threads run
+//!   the inverse BWT / RLE / CRC of several blocks in parallel.
+//!
+//! In both modes results are written strictly in order and errors are reported in stream
+//! order, so output and results are the same as in single-thread mode.
+
+mod spec;
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, Write};
-use std::sync::mpsc;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, mpsc};
 
 use sz_core::{CoderProgress, Decoder, Result, SzError};
 
@@ -43,12 +51,7 @@ struct HuffDec {
 
 impl HuffDec {
     fn new() -> Self {
-        HuffDec {
-            limits: [0; (NB + 2 - TB) as usize],
-            poses: [0; (NB - TB) as usize],
-            lens: [0; 1 << TB],
-            symbols: [0; NUM_SYMBOLS_ARR],
-        }
+        HuffDec { limits: [0; (NB + 2 - TB) as usize], poses: [0; (NB - TB) as usize], lens: [0; 1 << TB], symbols: [0; NUM_SYMBOLS_ARR] }
     }
 
     /// Build in k_BuildMode_Partial.
@@ -79,9 +82,9 @@ impl HuffDec {
             return false;
         }
         let mut sum2 = 0usize;
-        for i in 1..=tb {
-            let cnt = (counts[i] as usize) << (tb - i);
-            counts[i] = (sum2 >> (tb - i)) as u32;
+        for (i, c) in counts.iter_mut().enumerate().take(tb + 1).skip(1) {
+            let cnt = (*c as usize) << (tb - i);
+            *c = (sum2 >> (tb - i)) as u32;
             self.lens[sum2..sum2 + cnt].fill(i as u8);
             sum2 += cnt;
         }
@@ -275,7 +278,7 @@ impl Base {
             lens: [0; K_MAX_ALPHA_SIZE],
             temp: [0; 10],
             crc: 0,
-            combined_crc: CombinedCrc(0),
+            combined_crc: CombinedCrc::new(),
             is_bz: false,
             stream_crc_error: false,
             minor_error: false,
@@ -316,7 +319,7 @@ impl Base {
             self.state2 += 1;
             if self.state2 == 4 {
                 self.block_size_max = (b - K_AR_SIG3) as u32 * K_BLOCK_SIZE_STEP;
-                self.combined_crc = CombinedCrc(0);
+                self.combined_crc = CombinedCrc::new();
                 self.state = State::BlockSignature;
                 self.state2 = 0;
                 return Ok(());
@@ -353,7 +356,7 @@ impl Base {
         }
         self.align_to_byte();
         self.state = State::StreamFinished;
-        if self.crc != self.combined_crc.0 {
+        if self.crc != self.combined_crc.digest() {
             self.stream_crc_error = true;
             return Err(DataErr);
         }
@@ -678,15 +681,7 @@ struct SpecState {
 impl SpecState {
     fn init(tt: &[u32], block_size: u32, orig_ptr: u32, rand_mode: u32) -> Self {
         let t_pos = tt[(tt[orig_ptr as usize] >> 8) as usize];
-        let mut s = SpecState {
-            t_pos,
-            prev_byte: t_pos & 0xFF,
-            reps: 0,
-            crc: BZip2Crc::new(),
-            block_size,
-            rand_to_go: -1,
-            rand_index: 0,
-        };
+        let mut s = SpecState { t_pos, prev_byte: t_pos & 0xFF, reps: 0, crc: BZip2Crc::new(), block_size, rand_to_go: -1, rand_index: 0 };
         if rand_mode != 0 {
             s.rand_index = 1;
             s.rand_to_go = K_RAND_NUMS[0] as i32 - 2;
@@ -718,7 +713,6 @@ impl SpecState {
         if lim == 0 {
             return 0;
         }
-        let tt = &tt[..];
         let mut d = 0usize;
         let mut prev_byte = self.prev_byte;
         let mut reps = self.reps;
@@ -728,7 +722,7 @@ impl SpecState {
             reps -= 1;
             out[d] = prev_byte as u8;
             d += 1;
-            crc.update_byte(prev_byte);
+            crc.update_byte(prev_byte as u8);
             if d == lim {
                 break;
             }
@@ -753,7 +747,7 @@ impl SpecState {
                         prev_byte = b;
                         out[d] = b as u8;
                         d += 1;
-                        crc.update_byte(b);
+                        crc.update_byte(b as u8);
                         if d == lim || block_size == 0 {
                             break;
                         }
@@ -764,7 +758,7 @@ impl SpecState {
                         reps -= 1;
                         out[d] = prev_byte as u8;
                         d += 1;
-                        crc.update_byte(prev_byte);
+                        crc.update_byte(prev_byte as u8);
                         if d == lim {
                             break;
                         }
@@ -787,7 +781,7 @@ impl SpecState {
                         prev_byte = b;
                         out[d] = b as u8;
                         d += 1;
-                        crc.update_byte(b);
+                        crc.update_byte(b as u8);
                         if d == lim || block_size == 0 {
                             break;
                         }
@@ -798,7 +792,7 @@ impl SpecState {
                         reps -= 1;
                         out[d] = prev_byte as u8;
                         d += 1;
-                        crc.update_byte(prev_byte);
+                        crc.update_byte(prev_byte as u8);
                         if d == lim {
                             break;
                         }
@@ -837,16 +831,15 @@ struct Job {
 }
 
 struct JobDone {
-    blk: Box<BlockBuf>,
+    blk: Option<Box<BlockBuf>>,
     out: Vec<u8>,
     crc: u32,
 }
 
-fn run_job(mut job: Job) {
-    let props = job.props;
-    decode_block1(&mut job.blk, props.block_size);
-    let mut spec = SpecState::init(&job.blk.tt, props.block_size, props.orig_ptr, props.rand_mode);
-    let out = &mut job.out;
+/// Decodes a parsed block (inverse BWT + RLE) into `out`; returns the block CRC.
+fn decode_block_to_vec(blk: &mut BlockBuf, props: BlockProps, out: &mut Vec<u8>) -> u32 {
+    decode_block1(blk, props.block_size);
+    let mut spec = SpecState::init(&blk.tt, props.block_size, props.orig_ptr, props.rand_mode);
     out.clear();
     let mut len = 0usize;
     let mut cap = (props.block_size as usize + (props.block_size as usize >> 2)).max(1 << 16);
@@ -854,21 +847,46 @@ fn run_job(mut job: Job) {
         if out.len() < cap {
             out.resize(cap, 0);
         }
-        let n = spec.decode(&job.blk.tt, &mut out[len..]);
+        let n = spec.decode(&blk.tt, &mut out[len..]);
         len += n;
         if spec.finished() {
             break;
         }
-        cap = cap * 2;
+        cap *= 2;
     }
     out.truncate(len);
-    let crc = spec.crc.digest();
-    let _ = job.result.send(JobDone { blk: job.blk, out: job.out, crc });
+    spec.crc.digest()
+}
+
+fn run_job(mut job: Job) {
+    let crc = decode_block_to_vec(&mut job.blk, job.props, &mut job.out);
+    let _ = job.result.send(JobDone { blk: Some(job.blk), out: job.out, crc });
+}
+
+enum PendingData {
+    Rx(mpsc::Receiver<JobDone>),
+    Ready(JobDone),
+}
+
+/// Parser counters at the time a block is handed to the MT queue: the single-thread decoder
+/// stops at this point if the block fails, so they are restored when it does.
+#[derive(Clone, Copy)]
+struct Snap {
+    num_streams: u64,
+    num_blocks: u64,
+    finished_pack_size: u64,
+    in_consumed: u64,
+    num_bits: u32,
+    is_bz: bool,
+    minor_error: bool,
+    stream_crc_error: bool,
+    need_more_input: bool,
 }
 
 /// An in-flight block in MT mode.
 struct Pending {
-    rx: mpsc::Receiver<JobDone>,
+    data: PendingData,
+    snap: Snap,
     crc: u32,
     /// `nextRes` at the time the block was submitted (used if the output limit cuts it).
     next_res: HRes,
@@ -926,8 +944,10 @@ pub struct BZip2Decoder {
     block_finished: bool,
     block_crc_error: bool,
 
+    // blocks travel between the pool, the decoder and the MT jobs as Box<BlockBuf>
+    #[allow(clippy::vec_box)]
     free_blocks: Vec<Box<BlockBuf>>,
-    free_outs: Vec<Vec<u8>>,
+    free_outs: spec::OutPool,
 }
 
 impl Default for BZip2Decoder {
@@ -964,7 +984,7 @@ impl BZip2Decoder {
             block_finished: false,
             block_crc_error: false,
             free_blocks: Vec::new(),
-            free_outs: Vec::new(),
+            free_outs: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -974,6 +994,11 @@ impl BZip2Decoder {
     }
 
     /// Number of threads (ICompressSetCoderMt). `> 1` enables multithreaded block decoding.
+    ///
+    /// With `set_decode_all_streams(true)` and more than one thread, the decoder reads its input
+    /// ahead in large segments to parse blocks in parallel, so it may consume bytes of the input
+    /// after the end of the last stream (trailing data). `input_processed_size()`,
+    /// `finished_pack_size()` and `in_processed()` still report the exact stream positions.
     pub fn set_num_threads(&mut self, n: u32) {
         self.num_threads = n.max(1);
     }
@@ -1148,11 +1173,52 @@ impl BZip2Decoder {
         }
     }
 
-    /// Writes a finished MT block. Returns `None` to continue or the result to return.
+    fn snap(&self) -> Snap {
+        let b = &self.base;
+        Snap {
+            num_streams: b.num_streams,
+            num_blocks: b.num_blocks,
+            finished_pack_size: b.finished_pack_size,
+            in_consumed: self.in_consumed,
+            num_bits: b.num_bits,
+            is_bz: b.is_bz,
+            minor_error: b.minor_error,
+            stream_crc_error: b.stream_crc_error,
+            need_more_input: b.need_more_input,
+        }
+    }
+
+    fn restore(&mut self, s: Snap) {
+        let b = &mut self.base;
+        b.num_streams = s.num_streams;
+        b.num_blocks = s.num_blocks;
+        b.finished_pack_size = s.finished_pack_size;
+        self.in_consumed = s.in_consumed;
+        b.num_bits = s.num_bits;
+        b.is_bz = s.is_bz;
+        b.minor_error = s.minor_error;
+        b.stream_crc_error = s.stream_crc_error;
+        b.need_more_input = s.need_more_input;
+    }
+
+    /// Writes a finished MT block. Returns `None` to continue or the result to return (then the
+    /// parser counters are reset to where the single-thread decoder would have stopped).
     fn finish_pending(&mut self, p: Pending, out: &mut dyn Write) -> Option<HRes> {
-        let done = match p.rx.recv() {
-            Ok(d) => d,
-            Err(_) => return Some(Err(SzError::Other("bzip2 worker thread failed".into()))),
+        let snap = p.snap;
+        let r = self.finish_pending2(p, out);
+        if r.is_some() {
+            self.restore(snap);
+        }
+        r
+    }
+
+    fn finish_pending2(&mut self, p: Pending, out: &mut dyn Write) -> Option<HRes> {
+        let done = match p.data {
+            PendingData::Ready(d) => d,
+            PendingData::Rx(rx) => match rx.recv() {
+                Ok(d) => d,
+                Err(_) => return Some(Err(SzError::Other("bzip2 worker thread failed".into()))),
+            },
         };
         let mut n = done.out.len();
         let mut finished = true;
@@ -1166,8 +1232,14 @@ impl BZip2Decoder {
         let wr = if n != 0 { out.write_all(&done.out[..n]) } else { Ok(()) };
         self.out_pos_total += n as u64;
         self.out_written += n as u64;
-        self.free_blocks.push(done.blk);
-        self.free_outs.push(done.out);
+        if let Some(b) = done.blk {
+            self.free_blocks.push(b);
+        }
+        if let Ok(mut p) = self.free_outs.lock()
+            && p.len() < 64
+        {
+            p.push(done.out);
+        }
         if let Err(e) = wr {
             return Some(Err(e.into()));
         }
@@ -1194,57 +1266,114 @@ impl BZip2Decoder {
     }
 
     /// DecodeStreams.
-    fn decode_streams(
-        &mut self,
-        inp: &mut dyn BufRead,
-        out: &mut dyn Write,
-        progress: Option<&dyn CoderProgress>,
-    ) -> HRes {
-        if !self.start_read(inp)? {
-            return Ok(false);
+    fn decode_streams(&mut self, inp: &mut dyn BufRead, out: &mut dyn Write, progress: Option<&dyn CoderProgress>) -> HRes {
+        if self.num_threads <= 1 {
+            let mut plain = PlainIn(inp);
+            if !self.start_read(&mut plain)? {
+                return Ok(false);
+            }
+            return self.decode_loop(&mut plain, out, progress, None);
         }
-        let mt = self.num_threads > 1;
-        if !mt {
-            return self.decode_loop(inp, out, progress, None);
-        }
-        let num_workers = (self.num_threads - 1) as usize;
+        // whole-file mode: parse blocks in parallel (the decoder may read past the last stream)
+        let spec_mode = self.base.decode_all_streams;
+        let num_workers = if spec_mode { self.num_threads as usize } else { (self.num_threads - 1) as usize };
+        let pool = self.free_outs.clone();
+        let stop = Arc::new(AtomicBool::new(false));
         std::thread::scope(|scope| {
-            let (job_tx, job_rx) = mpsc::channel::<Job>();
-            let job_rx = std::sync::Arc::new(std::sync::Mutex::new(job_rx));
+            let (job_tx, job_rx) = mpsc::channel::<spec::WorkJob>();
+            let job_rx = Arc::new(Mutex::new(job_rx));
+            let (msg_tx, msg_rx) = mpsc::channel::<spec::WorkerMsg>();
             let mut spawned = 0usize;
             let mut spawn_workers = |n: usize| {
                 while spawned < n {
                     let rx = job_rx.clone();
-                    scope.spawn(move || loop {
-                        let job = {
-                            let g = rx.lock().unwrap();
-                            g.recv()
-                        };
-                        match job {
-                            Ok(j) => run_job(j),
-                            Err(_) => break,
-                        }
-                    });
+                    let msgs = spec_mode.then(|| msg_tx.clone());
+                    let (pool, stop) = (pool.clone(), stop.clone());
+                    scope.spawn(move || spec::worker_loop(rx, msgs, pool, stop));
                     spawned += 1;
                 }
             };
-            let mut ctx = MtCtx { job_tx: Some(job_tx), queue: VecDeque::new(), started: false, num_workers, spawn: &mut spawn_workers };
-            let r = self.decode_loop(inp, out, progress, Some(&mut ctx));
-            ctx.queue.clear();
-            ctx.job_tx = None; // workers exit
+            let r = if spec_mode {
+                spawn_workers(num_workers);
+                let mut minp = spec::MtInput::new(inp, num_workers, job_tx.clone(), msg_rx, pool.clone());
+                let mut ctx = MtCtx { job_tx: Some(job_tx), queue: VecDeque::new(), started: true, num_workers, spawn: &mut spawn_workers };
+                let r = match self.start_read(&mut minp) {
+                    Ok(true) => self.decode_loop(&mut minp, out, progress, Some(&mut ctx)),
+                    other => other,
+                };
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                ctx.queue.clear();
+                ctx.job_tx = None;
+                drop(minp); // workers exit when all job senders are gone
+                r
+            } else {
+                drop(msg_rx);
+                let mut plain = PlainIn(inp);
+                match self.start_read(&mut plain) {
+                    Ok(true) => {
+                        let mut ctx =
+                            MtCtx { job_tx: Some(job_tx), queue: VecDeque::new(), started: false, num_workers, spawn: &mut spawn_workers };
+                        let r = self.decode_loop(&mut plain, out, progress, Some(&mut ctx));
+                        ctx.queue.clear();
+                        ctx.job_tx = None; // workers exit
+                        r
+                    }
+                    other => other,
+                }
+            };
+            drop(msg_tx);
             r
         })
+    }
+
+    /// Takes the speculatively decoded block for the block whose signature the parser has just
+    /// read, if there is a valid one, and moves the input past it. Returns `Ok(None)` if the
+    /// block must be parsed sequentially.
+    fn adopt_spec(&mut self, inp: &mut dyn BlockSource, crc: u32) -> Result<Option<(BlockProps, JobDone)>> {
+        let start_bit = self.in_consumed * 8 - self.base.num_bits as u64;
+        if start_bit < 80 {
+            return Ok(None);
+        }
+        let Some(sd) = inp.take_spec(start_bit - 80) else { return Ok(None) };
+        let m = self.base.block_size_max;
+        // parsed with the largest block size: the same parse is valid for this stream iff
+        // the block fits its limit (otherwise the sequential parser reports the error)
+        if sd.props.block_size > m || sd.props.orig_ptr >= m || sd.stored_crc != crc || sd.end_bit <= start_bit {
+            return Ok(None);
+        }
+        let q = sd.end_bit.div_ceil(8);
+        let r = (sd.end_bit & 7) as u32;
+        if r != 0 {
+            inp.skip_to(q - 1);
+            let b = match fill(&mut *inp)?.first() {
+                Some(&b) => b,
+                None => return Err(SzError::Other("E_FAIL".into())),
+            };
+            inp.consume(1);
+            self.base.value = ((b as u32) << 24) << r;
+            self.base.num_bits = 8 - r;
+        } else {
+            inp.skip_to(q);
+            self.base.value = 0;
+            self.base.num_bits = 0;
+        }
+        self.in_consumed = q;
+        self.base.props = sd.props;
+        self.base.state = State::BlockSignature;
+        self.base.state2 = 0;
+        Ok(Some((sd.props, JobDone { blk: None, out: sd.out, crc: sd.crc })))
     }
 
     /// The main loop of DecodeStreams. With `mt == None` this is the single-thread code of
     /// 7-Zip; with `mt` blocks are handed to worker threads once a second block is seen.
     fn decode_loop(
         &mut self,
-        inp: &mut dyn BufRead,
+        inp: &mut dyn BlockSource,
         out: &mut dyn Write,
         progress: Option<&dyn CoderProgress>,
         mut mt: Option<&mut MtCtx>,
     ) -> HRes {
+        let mut ready: Option<JobDone> = None;
         let mut in_prev: u64 = 0;
         let mut out_prev: u64 = 0;
         let mut was_finished = false;
@@ -1318,6 +1447,17 @@ impl BZip2Decoder {
                 if self.base.state != State::BlockStart {
                     ret!(Err(SzError::Other("E_FAIL".into())));
                 }
+                if mt.is_some() {
+                    match self.adopt_spec(inp, crc) {
+                        Ok(Some((p, done))) => {
+                            props = p;
+                            ready = Some(done);
+                            continue;
+                        }
+                        Ok(None) => {}
+                        Err(e) => ret!(Err(e)),
+                    }
+                }
                 self.base.props.rand_mode = 1;
                 match self.read_block(inp) {
                     Ok(true) => {}
@@ -1348,12 +1488,19 @@ impl BZip2Decoder {
                         return r;
                     }
                 }
+                if let Some(done) = ready.take() {
+                    let snap = self.snap();
+                    ctx.queue.push_back(Pending { data: PendingData::Ready(done), snap, crc, next_res: clone_hres(&next_res) });
+                    props.block_size = 0;
+                    continue;
+                }
                 let blk = self.base.blk.take().expect("block buffer");
                 let (tx, rx) = mpsc::sync_channel(1);
-                let out_vec = self.free_outs.pop().unwrap_or_default();
+                let out_vec = self.free_outs.lock().ok().and_then(|mut p| p.pop()).unwrap_or_default();
                 let job = Job { blk, props, out: out_vec, result: tx };
-                ctx.job_tx.as_ref().unwrap().send(job).map_err(|_| SzError::Other("bzip2 worker failed".into()))?;
-                ctx.queue.push_back(Pending { rx, crc, next_res: clone_hres(&next_res) });
+                ctx.job_tx.as_ref().unwrap().send(spec::WorkJob::Bwt(job)).map_err(|_| SzError::Other("bzip2 worker failed".into()))?;
+                let snap = self.snap();
+                ctx.queue.push_back(Pending { data: PendingData::Rx(rx), snap, crc, next_res: clone_hres(&next_res) });
                 props.block_size = 0;
                 continue;
             }
@@ -1374,8 +1521,46 @@ impl BZip2Decoder {
     }
 }
 
+/// The decoder's input: a plain `BufRead`, or the read-ahead input of the parallel parser.
+trait BlockSource: BufRead {
+    /// Speculative result for the block whose signature starts at absolute bit `_pos`.
+    fn take_spec(&mut self, _pos: u64) -> Option<spec::SpecDone> {
+        None
+    }
+    /// Moves the input position forward to the absolute byte offset `_pos`.
+    fn skip_to(&mut self, _pos: u64) {}
+}
+
+struct PlainIn<'a>(&'a mut dyn BufRead);
+
+impl io::Read for PlainIn<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl BufRead for PlainIn<'_> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        self.0.fill_buf()
+    }
+    fn consume(&mut self, amt: usize) {
+        self.0.consume(amt)
+    }
+}
+
+impl BlockSource for PlainIn<'_> {}
+
+impl BlockSource for spec::MtInput<'_> {
+    fn take_spec(&mut self, pos: u64) -> Option<spec::SpecDone> {
+        spec::MtInput::take_spec(self, pos)
+    }
+    fn skip_to(&mut self, pos: u64) {
+        spec::MtInput::skip_to(self, pos)
+    }
+}
+
 struct MtCtx<'a> {
-    job_tx: Option<mpsc::Sender<Job>>,
+    job_tx: Option<mpsc::Sender<spec::WorkJob>>,
     queue: VecDeque<Pending>,
     started: bool,
     num_workers: usize,

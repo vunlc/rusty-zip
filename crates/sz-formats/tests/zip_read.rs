@@ -1,8 +1,8 @@
 //! Reading zip archives made by the reference 7zz.
 
 mod zip_common;
-use zip_common::*;
 use sz_core::{InArchive, OpResult, PropId, PropValue};
+use zip_common::*;
 
 fn check_method(args: &[&str], method_prefix: &str) {
     if !have_7zz() {

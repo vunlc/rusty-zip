@@ -1,9 +1,6 @@
 //! Port of 7z2606-src/CPP/7zip/Archive/Zip/ZipOut.{h,cpp}: COutArchive and CItemOut.
 
-use super::header::{
-    extra_id, method, ntfs_extra, signature, unix_time, DATA_DESCRIPTOR_SIZE32, DATA_DESCRIPTOR_SIZE64,
-    ECD64_MAIN_SIZE,
-};
+use super::header::{DATA_DESCRIPTOR_SIZE32, DATA_DESCRIPTOR_SIZE64, ECD64_MAIN_SIZE, extra_id, method, ntfs_extra, signature, unix_time};
 use super::item::{ExtraBlock, Item};
 use crate::common::crc::crc32;
 use std::io::SeekFrom;
@@ -313,8 +310,7 @@ impl<'a> OutArchive<'a> {
         self.write_32_val_spec(item.pack_size, is_pack64);
         self.write_32_val_spec(item.size, is_unpack64);
         self.write16(item.name.len() as u16);
-        let zip64_extra_size =
-            (if is_unpack64 { 8 } else { 0 }) + (if is_pack64 { 8 } else { 0 }) + (if is_position64 { 8 } else { 0 });
+        let zip64_extra_size = (if is_unpack64 { 8 } else { 0 }) + (if is_pack64 { 8 } else { 0 }) + (if is_position64 { 8 } else { 0 });
         let write_ntfs = item.write_ntfs_time;
         let central_extra_size = (if is_zip64 { 4 + zip64_extra_size } else { 0 })
             + (if write_ntfs { 4 + NTFS_EXTRA_SIZE } else { 0 })

@@ -15,14 +15,7 @@ fn make_iso(dir: &Path, name: &str, opts: &[&str], src: &Path) -> Option<PathBuf
         return None;
     }
     let out = dir.join(name);
-    let st = std::process::Command::new("hdiutil")
-        .arg("makehybrid")
-        .args(opts)
-        .arg("-o")
-        .arg(&out)
-        .arg(src)
-        .output()
-        .unwrap();
+    let st = std::process::Command::new("hdiutil").arg("makehybrid").args(opts).arg("-o").arg(&out).arg(src).output().unwrap();
     assert!(st.status.success(), "hdiutil: {}", String::from_utf8_lossy(&st.stderr));
     Some(out)
 }
@@ -130,6 +123,45 @@ fn iso_joliet_names_and_props() {
     assert_eq!(h.archive_property(PropId::ErrorFlags).unwrap(), PropValue::U32(0));
 }
 
+/// Names with invalid UTF-8 in a plain (non-Joliet) image: 7-Zip converts them with
+/// ConvertUTF8ToUnicode (bad bytes -> U+EF00 + byte) for both the listing and the names it
+/// writes; the 8-bit volume ids of the comment map bytes 1:1 to code points.
+#[test]
+fn iso_invalid_utf8_names() {
+    let tmp = tmpdir();
+    let src = tmp.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("INVNAMEA.TXT"), b"hello\n").unwrap();
+    std::fs::write(src.join("SURRNAME.TXT"), b"world\n").unwrap();
+    let Some(iso) = make_iso(tmp.path(), "plain.iso", &["-iso", "-publisher", "PUBX"], &src) else { return };
+    let mut d = std::fs::read(&iso).unwrap();
+    let patch = |d: &mut Vec<u8>, from: &[u8], to: &[u8]| {
+        let i = d.windows(from.len()).position(|w| w == from).unwrap_or_else(|| panic!("{from:?}"));
+        d[i..i + to.len()].copy_from_slice(to);
+    };
+    // bad lead byte, truncated 2-byte sequence, truncated 3-byte sequence
+    patch(&mut d, b"INVNAMEA.TXT", b"INV\xFF\xC3(\xE2A.TXT");
+    // encoded surrogate (escaped byte by byte)
+    patch(&mut d, b"SURRNAME.TXT", b"\xED\xA0\x80RNAME.TXT");
+    // Publisher id of the primary volume descriptor (sector 16, offset 318)
+    assert_eq!(&d[0x8000 + 318..0x8000 + 322], b"PUBX");
+    d[0x8000 + 321] = 0xE9;
+    let bad = tmp.path().join("bad.iso");
+    std::fs::write(&bad, &d).unwrap();
+
+    let h = open_iso(&bad);
+    let names: Vec<String> = (0..h.num_items()).map(|i| prop_str(h.as_ref(), i, PropId::Path).unwrap()).collect();
+    assert!(names.contains(&"INV\u{EFFF}\u{EFC3}(\u{EFE2}A.TXT".to_string()), "{names:?}");
+    assert!(names.contains(&"\u{EFED}\u{EFA0}\u{EF80}RNAME.TXT".to_string()), "{names:?}");
+    let c = h.archive_property(PropId::Comment).unwrap().as_str().unwrap().to_string();
+    assert!(c.contains("Publisher: PUB\u{E9}\n"), "{c}");
+    if have_7zz() {
+        assert_eq!(slt_comment(&bad, "Iso").as_deref(), Some(c.as_str()));
+        // listing, extracted names (x7.join(path) must exist), data and test mode
+        check_against_7zz(&bad, tmp.path());
+    }
+}
+
 #[test]
 fn iso_el_torito() {
     let tmp = tmpdir();
@@ -154,9 +186,7 @@ fn iso_el_torito() {
         let Some(iso) = make_iso(tmp.path(), name, &opts, &src) else { return };
         let mut h = open_iso(&iso);
         let n = h.num_items();
-        let boot_idx: Vec<u32> = (0..n)
-            .filter(|&i| prop_str(h.as_ref(), i, PropId::Path).unwrap().starts_with("[BOOT]/"))
-            .collect();
+        let boot_idx: Vec<u32> = (0..n).filter(|&i| prop_str(h.as_ref(), i, PropId::Path).unwrap().starts_with("[BOOT]/")).collect();
         assert_eq!(boot_idx.len(), 1, "{name}");
         if have_7zz() {
             let (_, items) = slt(&iso, &["-tIso"]);

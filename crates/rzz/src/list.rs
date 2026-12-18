@@ -1,20 +1,26 @@
 //! Port of 7z2606-src/CPP/7zip/UI/Console/List.cpp
 //!
-//! Not ported: raw properties (IArchiveGetRawProps: NT security / reparse data), which no
-//! RustyZip handler exposes.
+//! Port of ConvertNtSecureToString / ConvertNtReparseToString (UI/Common/PropIDUtils.cpp) and
+//! CReparseAttr::Parse / GetPath (Windows/FileLink.cpp), used for the raw properties.
+//!
+//! Property order comes from `InArchive::archive_prop_layout` / `item_prop_layout`
+//! (GetArchivePropertyInfo / GetPropertyInfo); user-defined values (`kpidUserDefined + n`) are
+//! looked up by name in `user_archive_props` / `user_item_props`. Raw properties
+//! (IArchiveGetRawProps) are `raw_prop_ids`, appended to the `-slt` item fields.
 
-use crate::console::{So, StdOutStream, G_STD_OUT};
+use crate::console::{G_STD_OUT, So, StdOutStream};
 use std::cmp::Ordering;
-use sz_core::{FileTime, PropId, PropValue, SzError};
+use sz_core::{FileTime, PropId, PropSlot, PropValue, SzError};
 use sz_ui_common::load_codecs::Codecs;
-use sz_ui_common::open_archive::{error_flags_strings, ArcErrorInfo, ArchiveLink, OpenOptions, OpenType};
+use sz_ui_common::open_archive::{ArcErrorInfo, ArchiveLink, OpenOptions, OpenType, error_flags_strings};
 use sz_ui_common::prop_id_utils::{
-    convert_property_to_short_string2, convert_property_to_string2, convert_utc_file_time_to_string2, get_attrib_string,
-    normalize_time, time_num_digits, TIMESTAMP_FLAGS_DISABLE_Z, TIMESTAMP_PRINT_LEVEL_NTFS, TIMESTAMP_PRINT_LEVEL_SEC,
+    TIMESTAMP_FLAGS_DISABLE_Z, TIMESTAMP_PRINT_LEVEL_NTFS, TIMESTAMP_PRINT_LEVEL_SEC, convert_property_to_short_string2,
+    convert_property_to_string2, convert_raw_prop_to_string, convert_utc_file_time_to_string2, get_attrib_string, normalize_time,
+    time_num_digits,
 };
 use sz_ui_common::set_properties::Property;
 use sz_ui_common::ui::OpenUi;
-use sz_ui_common::wildcard::{split_path_to_parts, CensorNode};
+use sz_ui_common::wildcard::{CensorNode, split_path_to_parts};
 
 /// kPropIdToName.
 pub fn prop_id_name(p: PropId) -> String {
@@ -33,8 +39,18 @@ enum Adj {
     Right,
 }
 
+/// What a field shows: a standard property, a user-defined one (kpidUserDefined + n, by name)
+/// or a raw property (CFieldInfo::IsRawProp).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FieldKind {
+    Std,
+    User(&'static str),
+    Raw,
+}
+
 struct FieldInfo {
     prop: PropId,
+    kind: FieldKind,
     name: String,
     title_adj: Adj,
     text_adj: Adj,
@@ -184,24 +200,49 @@ impl FieldPrinter {
         self.fields.clear();
         self.lines_string.clear();
         for (prop, name, ta, xa, ps, w) in STANDARD_FIELDS {
-            self.fields.push(FieldInfo { prop, name: name.into(), title_adj: ta, text_adj: xa, prefix_spaces: ps, width: w });
+            self.fields.push(FieldInfo {
+                prop,
+                kind: FieldKind::Std,
+                name: name.into(),
+                title_adj: ta,
+                text_adj: xa,
+                prefix_spaces: ps,
+                width: w,
+            });
             self.lines_string.extend(std::iter::repeat_n(' ', ps));
             self.lines_string.extend(std::iter::repeat_n('-', w));
         }
     }
 
-    fn add_main_props(&mut self, ids: &[PropId]) {
+    /// AddProp.
+    fn add_prop(&mut self, prop: PropId, kind: FieldKind) {
+        let name = match kind {
+            FieldKind::User(n) => n.to_string(),
+            _ => prop_id_name(prop),
+        };
+        self.fields.push(FieldInfo {
+            prop,
+            kind,
+            name: format!("{name} = "),
+            title_adj: Adj::Left,
+            text_adj: Adj::Left,
+            prefix_spaces: 0,
+            width: 0,
+        });
+    }
+
+    /// Clear + AddMainProps (GetPropertyInfo order) + AddRawProps.
+    fn add_main_and_raw_props(&mut self, layout: &[PropSlot], raw: &[PropId]) {
         self.fields.clear();
         self.lines_string.clear();
-        for &p in ids {
-            self.fields.push(FieldInfo {
-                prop: p,
-                name: format!("{} = ", prop_id_name(p)),
-                title_adj: Adj::Left,
-                text_adj: Adj::Left,
-                prefix_spaces: 0,
-                width: 0,
-            });
+        for slot in layout {
+            match *slot {
+                PropSlot::Std(p) => self.add_prop(p, FieldKind::Std),
+                PropSlot::User(n) => self.add_prop(PropId::NoProperty, FieldKind::User(n)),
+            }
+        }
+        for &p in raw {
+            self.add_prop(p, FieldKind::Raw);
         }
     }
 
@@ -216,6 +257,8 @@ impl FieldPrinter {
         let arc = link.top();
         let tech = self.tech_mode;
         let mut temp = String::new();
+        let user_vals =
+            if self.fields.iter().any(|f| matches!(f.kind, FieldKind::User(_))) { arc.archive.user_item_props(index) } else { Vec::new() };
         for f in &self.fields {
             if !tech {
                 temp.extend(std::iter::repeat_n(' ', f.prefix_spaces));
@@ -234,18 +277,37 @@ impl FieldPrinter {
                 continue;
             }
             let width = f.width;
-            let prop = match f.prop {
-                PropId::Size => {
-                    if st.size.def { PropValue::U64(st.size.val) } else { PropValue::Empty }
+            if f.kind == FieldKind::Raw {
+                // tech mode only (AddRawProps is called for -slt)
+                if let Ok(PropValue::Bytes(data)) = arc.archive.item_property(index, f.prop) {
+                    out.push_str(&convert_raw_prop_to_string(f.prop, &data));
                 }
-                PropId::PackSize => {
-                    if st.pack_size.def { PropValue::U64(st.pack_size.val) } else { PropValue::Empty }
-                }
-                PropId::MTime => match st.mtime.ft {
-                    Some(t) => PropValue::Time(t),
-                    None => PropValue::Empty,
+                out.push('\n');
+                continue;
+            }
+            let prop = match f.kind {
+                FieldKind::User(name) => user_value(&user_vals, name),
+                _ => match f.prop {
+                    PropId::Size => {
+                        if st.size.def {
+                            PropValue::U64(st.size.val)
+                        } else {
+                            PropValue::Empty
+                        }
+                    }
+                    PropId::PackSize => {
+                        if st.pack_size.def {
+                            PropValue::U64(st.pack_size.val)
+                        } else {
+                            PropValue::Empty
+                        }
+                    }
+                    PropId::MTime => match st.mtime.ft {
+                        Some(t) => PropValue::Time(t),
+                        None => PropValue::Empty,
+                    },
+                    p => arc.archive.item_property(index, p).unwrap_or(PropValue::Empty),
                 },
-                p => arc.archive.item_property(index, p).unwrap_or(PropValue::Empty),
             };
             if f.prop == PropId::Attrib && matches!(prop, PropValue::Empty | PropValue::U32(_)) {
                 let wa = if let PropValue::U32(v) = prop { v } else { 0 };
@@ -269,6 +331,14 @@ impl FieldPrinter {
                     if len < width {
                         temp.extend(std::iter::repeat_n(' ', width - len));
                     }
+                }
+            } else if let PropValue::Bytes(data) = &prop {
+                // raw property (IArchiveGetRawProps, e.g. kpidChecksum of hash archives)
+                let s = if data.len() > 64 { format!("data:{}", data.len()) } else { sz_ui_common::prop_id_utils::data_to_hex_lower(data) };
+                if tech {
+                    out.push_str(&s);
+                } else {
+                    adjust(&mut temp, f.text_adj, width, &s);
                 }
             } else if let PropValue::Str(s) = &prop {
                 let s = if is_prop_id_for_path_string(f.prop) { so.normalize_path(s) } else { so.normalize(s) };
@@ -328,6 +398,11 @@ impl FieldPrinter {
     }
 }
 
+/// Value of the user-defined property `name` (GetProperty(kpidUserDefined + n)).
+fn user_value(vals: &[(&'static str, PropValue)], name: &str) -> PropValue {
+    vals.iter().find(|(n, _)| *n == name).map(|(_, v)| v.clone()).unwrap_or_default()
+}
+
 /// UString_Replace_CRLF_to_LF + PrintPropVal_MultiLine.
 fn print_prop_val_multi_line(out: &mut String, so: &StdOutStream, val: &str) {
     if val.contains('\n') {
@@ -380,13 +455,20 @@ fn print_property_pair2(out: &mut String, so: &StdOutStream, prop: PropId, v: &P
     }
 }
 
+/// PrintPropertyPair2 for a user-defined property (`kpidUserDefined + n`, named by
+/// GetArchivePropertyInfo / GetPropertyInfo).
+fn print_user_property_pair2(out: &mut String, so: &StdOutStream, name: &str, v: &PropValue) {
+    let s = convert_property_to_string2(v, PropId::NoProperty, 9);
+    if !s.is_empty() {
+        out.push_str(name);
+        out.push_str(" = ");
+        print_prop_val_multi_line(out, so, &s);
+    }
+}
+
 /// PrintArcTypeError.
 fn print_arc_type_error(out: &mut String, type_name: &str, is_warning: bool) {
-    out.push_str(&format!(
-        "Open {}: Cannot open the file as [{}] archive\n",
-        if is_warning { "WARNING" } else { "ERROR" },
-        type_name
-    ));
+    out.push_str(&format!("Open {}: Cannot open the file as [{}] archive\n", if is_warning { "WARNING" } else { "ERROR" }, type_name));
 }
 
 /// GetOpenArcErrorMessage.
@@ -441,14 +523,24 @@ pub fn print_open_archive_props(out: &mut String, so: &StdOutStream, codecs: &Co
         if er.tail_size != 0 {
             out.push_str(&format!("{} = {}\n", prop_id_name(PropId::TailSize), er.tail_size));
         }
-        for &p in a.archive_prop_ids() {
-            print_property_pair2(out, so, p, &a.archive_property(p).unwrap_or(PropValue::Empty));
+        let layout = a.archive_prop_layout();
+        let user = if layout.iter().any(|s| matches!(s, PropSlot::User(_))) { a.user_archive_props() } else { Vec::new() };
+        for slot in layout {
+            match slot {
+                PropSlot::Std(p) => print_property_pair2(out, so, p, &a.archive_property(p).unwrap_or(PropValue::Empty)),
+                PropSlot::User(name) => print_user_property_pair2(out, so, name, &user_value(&user, name)),
+            }
         }
         if r != link.arcs.len() - 1 {
             out.push_str("----\n");
             let main_index = link.arcs[r + 1].subfile_index.unwrap_or(0);
-            for &p in a.item_prop_ids() {
-                print_property_pair2(out, so, p, &a.item_property(main_index, p).unwrap_or(PropValue::Empty));
+            let layout = a.item_prop_layout();
+            let user = if layout.iter().any(|s| matches!(s, PropSlot::User(_))) { a.user_item_props(main_index) } else { Vec::new() };
+            for slot in layout {
+                match slot {
+                    PropSlot::Std(p) => print_property_pair2(out, so, p, &a.item_property(main_index, p).unwrap_or(PropValue::Empty)),
+                    PropSlot::User(name) => print_user_property_pair2(out, so, name, &user_value(&user, name)),
+                }
             }
         }
     }
@@ -620,10 +712,11 @@ pub fn list_archives(
             num_volumes += link.volume_paths.len() as u64;
             total_arc_sizes += link.volumes_size;
             for v in &link.volume_paths {
-                if let Some(index) = find_file_name_in_sorted_vector(arc_paths_full, v) {
-                    if index > arc_index && index < skip_arcs.len() {
-                        skip_arcs[index] = true;
-                    }
+                if let Some(index) = find_file_name_in_sorted_vector(arc_paths_full, v)
+                    && index > arc_index
+                    && index < skip_arcs.len()
+                {
+                    skip_arcs[index] = true;
                 }
             }
         }
@@ -645,7 +738,7 @@ pub fn list_archives(
         fp.tech_mode = p.tech_mode;
         let arc = link.top();
         if p.tech_mode {
-            fp.add_main_props(arc.archive.item_prop_ids());
+            fp.add_main_and_raw_props(&arc.archive.item_prop_layout(), arc.archive.raw_prop_ids());
         }
         let mut stat2 = ListStat2::default();
         let num_items = arc.archive.num_items();
@@ -732,12 +825,12 @@ pub fn list_archives(
             out.push('\n');
             fp.print_sum2(&mut out, &stat2);
         }
-        if p.enable_headers {
-            if let Some(efi) = link.non_open_error_info.error_format_index {
-                out.push_str("----------\n");
-                print_prop_pair(&mut out, so, "Path", &link.non_open_arc_path, false, true);
-                print_arc_type_error(&mut out, p.codecs.formats[efi].name, false);
-            }
+        if p.enable_headers
+            && let Some(efi) = link.non_open_error_info.error_format_index
+        {
+            out.push_str("----------\n");
+            print_prop_pair(&mut out, so, "Path", &link.non_open_arc_path, false, true);
+            print_arc_type_error(&mut out, p.codecs.formats[efi].name, false);
         }
         stat2_total.update(&stat2);
         so.write_str(&out);
@@ -753,10 +846,10 @@ pub fn list_archives(
         out.push_str(&format!("Archives: {num_arcs}\nVolumes: {num_volumes}\nTotal archives size: {total_arc_sizes}\n"));
         so.write_str(&out);
     }
-    if num_errors == 1 {
-        if let Some(e) = last_error {
-            return Err(e);
-        }
+    if num_errors == 1
+        && let Some(e) = last_error
+    {
+        return Err(e);
     }
     Ok((num_errors, num_warnings))
 }

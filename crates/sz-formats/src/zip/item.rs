@@ -2,8 +2,7 @@
 //! CWzAesExtra, CStrongCryptoExtra, CLocalItem, CItem) and CItemEx from ZipIn.h.
 
 use super::header::{
-    amiga_attrib, extra_id, flags, host_os, method, ntfs_extra, unix_extra, unix_time, DATA_DESCRIPTOR_SIZE32,
-    DATA_DESCRIPTOR_SIZE64,
+    DATA_DESCRIPTOR_SIZE32, DATA_DESCRIPTOR_SIZE64, amiga_attrib, extra_id, flags, host_os, method, ntfs_extra, unix_extra, unix_time,
 };
 use crate::common::crc::crc32;
 use crate::common::item_name_utils;
@@ -77,7 +76,7 @@ impl ExtraSubBlock {
                         s.push('C');
                     }
                     let size = self.data.len() as u32 - 1;
-                    if size % 4 == 0 {
+                    if size.is_multiple_of(4) {
                         s.push(':');
                         s.push_str(&(size / 4).to_string());
                     }
@@ -215,10 +214,7 @@ impl WzAesExtra {
     pub fn to_sub_block(&self) -> ExtraSubBlock {
         let v = self.vendor_version;
         let m = self.method;
-        ExtraSubBlock {
-            id: extra_id::WZ_AES,
-            data: vec![v as u8, (v >> 8) as u8, b'A', b'E', self.strength, m as u8, (m >> 8) as u8],
-        }
+        ExtraSubBlock { id: extra_id::WZ_AES, data: vec![v as u8, (v >> 8) as u8, b'A', b'E', self.strength, m as u8, (m >> 8) as u8] }
     }
 }
 
@@ -252,12 +248,7 @@ impl StrongCryptoExtra {
             return None;
         }
         let p = &sb.data;
-        let e = StrongCryptoExtra {
-            format: get_u16(p, 0),
-            alg_id: get_u16(p, 2),
-            bit_len: get_u16(p, 4),
-            flags: get_u16(p, 6),
-        };
+        let e = StrongCryptoExtra { format: get_u16(p, 0), alg_id: get_u16(p, 2), bit_len: get_u16(p, 4), flags: get_u16(p, 6) };
         Some((e, e.format == 2))
     }
 
@@ -477,10 +468,10 @@ impl Item {
     }
 
     pub fn is_there_crc(&self) -> bool {
-        if self.method == method::WZ_AES {
-            if let Some(aes) = self.get_main_extra().get_wz_aes() {
-                return aes.need_crc();
-            }
+        if self.method == method::WZ_AES
+            && let Some(aes) = self.get_main_extra().get_wz_aes()
+        {
+            return aes.need_crc();
         }
         self.crc != 0 || !self.is_dir()
     }
@@ -491,10 +482,12 @@ impl Item {
             return true;
         }
         let h = self.get_host_os();
-        if self.size == 0 && self.pack_size == 0 && self.name.last() == Some(&b'\\') {
-            if matches!(h, host_os::FAT | host_os::NTFS | host_os::HPFS | host_os::VFAT) {
-                return true;
-            }
+        if self.size == 0
+            && self.pack_size == 0
+            && self.name.last() == Some(&b'\\')
+            && matches!(h, host_os::FAT | host_os::NTFS | host_os::HPFS | host_os::VFAT)
+        {
+            return true;
         }
         if !self.from_central {
             return false;
@@ -502,9 +495,7 @@ impl Item {
         let high = (self.external_attrib >> 16) & 0xFFFF;
         match h {
             host_os::AMIGA => (high & amiga_attrib::IFMT) == amiga_attrib::IFDIR,
-            host_os::FAT | host_os::NTFS | host_os::HPFS | host_os::VFAT => {
-                self.external_attrib & FILE_ATTRIBUTE_DIRECTORY != 0
-            }
+            host_os::FAT | host_os::NTFS | host_os::HPFS | host_os::VFAT => self.external_attrib & FILE_ATTRIBUTE_DIRECTORY != 0,
             host_os::UNIX => (high & MY_LIN_S_IFMT) == MY_LIN_S_IFDIR,
             _ => false,
         }
@@ -519,11 +510,9 @@ impl Item {
                     a = self.external_attrib;
                 }
             }
-            host_os::UNIX => {
-                if self.from_central {
-                    a = self.external_attrib & 0xFFFF_0000;
-                    a |= 0x8000; // posix mode marker
-                }
+            host_os::UNIX if self.from_central => {
+                a = self.external_attrib & 0xFFFF_0000;
+                a |= 0x8000; // posix mode marker
             }
             _ => {}
         }
@@ -553,12 +542,11 @@ impl Item {
         let mut is_utf8 = self.is_utf8();
         if !is_utf8 {
             let id = if is_comment { extra_id::IZ_UNICODE_COMMENT } else { extra_id::IZ_UNICODE_NAME };
-            if let Some(sb) = self.get_main_extra().sub_blocks.iter().find(|sb| sb.id == id) {
-                if sb.check_iz_unicode(s) {
-                    if let Ok(u) = std::str::from_utf8(&sb.data[5..]) {
-                        return u.to_string();
-                    }
-                }
+            if let Some(sb) = self.get_main_extra().sub_blocks.iter().find(|sb| sb.id == id)
+                && sb.check_iz_unicode(s)
+                && let Ok(u) = std::str::from_utf8(&sb.data[5..])
+            {
+                return u.to_string();
             }
             if use_specified_code_page {
                 is_utf8 = code_page == CP_UTF8;
@@ -567,20 +555,22 @@ impl Item {
             }
         }
         if is_utf8 {
-            return String::from_utf8_lossy(s).into_owned();
+            // ConvertUTF8ToUnicode: invalid bytes become U+EF00 + byte
+            return crate::common::utf_convert::utf8_to_unicode(s);
         }
         let cp = if use_specified_code_page { code_page } else { self.get_code_page() };
         codepage_to_string(s, real_code_page(cp))
     }
 }
 
-/// MultiByteToUnicodeString for archive-level strings: valid UTF-8 is decoded as UTF-8 (7-Zip
-/// for macOS), anything else with the given code page.
+/// MultiByteToUnicodeString(s, CP_ACP / CP_OEMCP) for archive-level strings. 7-Zip for macOS
+/// converts these with ConvertUTF8ToUnicode (invalid bytes become U+EF00 + byte; checked
+/// against 7zz for the archive comment); other code pages use the code page table.
 pub fn bytes_to_unicode(s: &[u8], cp: u32) -> String {
-    match std::str::from_utf8(s) {
-        Ok(u) => u.to_string(),
-        Err(_) => codepage_to_string(s, real_code_page(cp)),
+    if cp == CP_ACP || cp == CP_OEMCP || cp == CP_UTF8 {
+        return crate::common::utf_convert::utf8_to_unicode(s);
     }
+    codepage_to_string(s, real_code_page(cp))
 }
 
 /// Maps CP_OEMCP / CP_ACP to concrete code pages.

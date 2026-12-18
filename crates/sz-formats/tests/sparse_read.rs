@@ -2,7 +2,7 @@
 
 mod img_common;
 use img_common::*;
-use sz_core::{InArchive, OpResult, PropId, PropValue};
+use sz_core::{OpResult, PropId, PropValue};
 use sz_formats::sparse;
 
 const BS: usize = 4096;
@@ -63,14 +63,7 @@ fn expand(chunks: &[Ch]) -> Vec<u8> {
 fn sample() -> (Vec<Ch>, u32) {
     let raw1 = sz_testutil::gen_data(sz_testutil::DataKind::Random, 3 * BS, 1);
     let raw2 = sz_testutil::gen_data(sz_testutil::DataKind::Text, 5 * BS, 2);
-    let chunks = vec![
-        Ch::Raw(raw1),
-        Ch::Fill(2, 0x41414141),
-        Ch::DontCare(7),
-        Ch::Fill(3, 0x04030201),
-        Ch::Raw(raw2),
-        Ch::Crc(0x12345678),
-    ];
+    let chunks = vec![Ch::Raw(raw1), Ch::Fill(2, 0x41414141), Ch::DontCare(7), Ch::Fill(3, 0x04030201), Ch::Raw(raw2), Ch::Crc(0x12345678)];
     (chunks, 3 + 2 + 7 + 3 + 5)
 }
 
@@ -105,10 +98,7 @@ fn sparse_truncated() {
     // cut in the middle of the last RAW chunk's header region: header list ends early
     let cut = img.len() - 5 * BS - 16 - 10;
     let mut h = open_mem(sparse::arc_info().create, img[..cut].to_vec()).unwrap();
-    assert_eq!(
-        h.archive_property(PropId::ErrorFlags).unwrap(),
-        PropValue::U32(sz_core::error::error_flags::UNEXPECTED_END)
-    );
+    assert_eq!(h.archive_property(PropId::ErrorFlags).unwrap(), PropValue::U32(sz_core::error::error_flags::UNEXPECTED_END));
     let r = test_all(h.as_mut());
     assert_ne!(r[&0], OpResult::Ok);
     // not sparse
@@ -126,6 +116,39 @@ fn sparse_vs_7zz() {
     let p = dir.path().join("system.simg");
     std::fs::write(&p, &img).unwrap();
     let mut h = open_path(sparse::arc_info().create, &p).unwrap();
-    compare_listing(h.as_ref(), &p, "Sparse", &[]);
+    // `7zz l -slt` prints no Path for pathless image items, so the generic compare_listing
+    // (which requires one) isn't usable; compare the properties directly.
+    let slt = slt_7zz(&p, "Sparse");
+    assert_eq!(slt.items.len(), 1);
+    for &id in h.item_prop_ids() {
+        let ours = prop_to_string(id, &h.item_property(0, id).unwrap());
+        assert_eq!(&ours, slt.items[0].get(id.name()).unwrap_or(&String::new()), "{}", id.name());
+    }
+    for &id in h.archive_prop_ids() {
+        let ours = prop_to_string(id, &h.archive_property(id).unwrap());
+        assert_eq!(&ours, slt.arc.get(id.name()).unwrap_or(&String::new()), "{}", id.name());
+    }
+    let ours = prop_to_string(PropId::PhySize, &h.archive_property(PropId::PhySize).unwrap());
+    assert_eq!(ours, slt.arc["Physical Size"]);
     compare_extract(h.as_mut(), &p, "Sparse");
+}
+
+#[test]
+fn sparse_img_ext_mbr() {
+    let mut raw = vec![0u8; 3 * BS];
+    raw[0x1FE] = 0x55;
+    raw[0x1FF] = 0xAA;
+    let chunks = vec![Ch::Raw(raw), Ch::DontCare(5)];
+    let img = build(8, &chunks);
+    let mut h = open_mem(sparse::arc_info().create, img.clone()).unwrap();
+    assert_eq!(prop_str(h.as_ref(), 0, PropId::Extension).unwrap(), "mbr");
+    assert!(all_ok(&test_all(h.as_mut())));
+    if !have_7zz() {
+        return;
+    }
+    let dir = scratch("sparse-mbr");
+    let p = dir.path().join("disk.simg");
+    std::fs::write(&p, &img).unwrap();
+    let mut h = open_path(sparse::arc_info().create, &p).unwrap();
+    compare_extract(h.as_mut(), &p, "Sparse"); // 7zz names it disk.mbr
 }

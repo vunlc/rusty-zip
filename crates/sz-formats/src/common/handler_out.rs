@@ -1,11 +1,11 @@
 //! Port of 7z2606-src/CPP/7zip/Archive/Common/HandlerOut.{h,cpp} (and ParseProperties):
 //! common handler properties `mt`, `memuse`, `x`, `yx`, `crc`, `f`, method list `m0..m64`
-//! (CCommonMethodProps / CMultiMethodProps) and time options `tm`/`ta`/`tc`/`tp`
+//! (CCommonMethodProps / CMultiMethodProps / CSingleMethodProps) and time options `tm`/`ta`/`tc`/`tp`
 //! (CHandlerTimeOptions). Reusable by the 7z / tar / gz / xz handlers.
 
 use super::method_props::{
-    calc_from_val_percents, calc_from_val_percents_less100, parse_mt_prop2, parse_prop_to_u32, parse_u32_prefix,
-    parse_u64_prefix, prop_to_bool, OneMethodInfo,
+    OneMethodInfo, calc_from_val_percents, calc_from_val_percents_less100, parse_mt_prop2, parse_prop_to_u32, parse_u32_prefix,
+    parse_u64_prefix, prop_to_bool,
 };
 use super::sys;
 use sz_core::{CoderPropId, PropValue, Result, SzError};
@@ -133,8 +133,7 @@ impl CommonMethodProps {
             return Ok(true);
         }
         if let Some(rest) = lower.strip_prefix("memuse") {
-            let v = parse_size_string(rest, value, self.mem_avail)
-                .ok_or_else(|| SzError::InvalidArg(format!("memuse{rest}")))?;
+            let v = parse_size_string(rest, value, self.mem_avail).ok_or_else(|| SzError::InvalidArg(format!("memuse{rest}")))?;
             self.mem_usage_decompress = v;
             self.mem_usage_compress = v;
             self.mem_usage_was_set = true;
@@ -286,6 +285,65 @@ impl MultiMethodProps {
     }
 }
 
+/// CSingleMethodProps: one method's parameters + level + threads / memory.
+#[derive(Debug, Clone)]
+pub struct SingleMethodProps {
+    pub method: OneMethodInfo,
+    pub common: CommonMethodProps,
+    level: u32,
+}
+
+impl Default for SingleMethodProps {
+    fn default() -> Self {
+        SingleMethodProps { method: OneMethodInfo::default(), common: CommonMethodProps::default(), level: u32::MAX }
+    }
+}
+
+impl SingleMethodProps {
+    /// Init.
+    pub fn init(&mut self) {
+        *self = SingleMethodProps::default();
+    }
+
+    /// GetLevel: 5 if not set.
+    pub fn get_level(&self) -> u32 {
+        if self.level == u32::MAX { 5 } else { self.level }
+    }
+
+    /// SetProperty.
+    pub fn set_property(&mut self, name: &str, value: &PropValue) -> Result<()> {
+        let name = name.to_ascii_lowercase();
+        if name.is_empty() {
+            return Err(SzError::InvalidArg("empty property name".into()));
+        }
+        if let Some(rest) = name.strip_prefix('x') {
+            let mut a = 9;
+            parse_prop_to_u32(rest, value, &mut a)?;
+            self.level = a;
+            self.method.add_prop_level(a);
+            return Ok(());
+        }
+        if self.common.set_common_property(&name, value)? {
+            return Ok(());
+        }
+        self.method.parse_method_from_prop(&name, value)
+    }
+
+    /// SetProperties.
+    pub fn set_properties(&mut self, props: &[(String, PropValue)]) -> Result<()> {
+        self.init();
+        for (n, v) in props {
+            self.set_property(n, v)?;
+        }
+        Ok(())
+    }
+
+    /// Coder properties of the method (CMethodProps::SetCoderProps).
+    pub fn coder_props(&self) -> Vec<(CoderPropId, PropValue)> {
+        self.method.coder_props(None)
+    }
+}
+
 /// CBoolPair.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BoolPair {
@@ -348,6 +406,15 @@ impl HandlerTimeOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_props() {
+        let mut p = SingleMethodProps::default();
+        p.set_properties(&[("x".into(), PropValue::U32(7)), ("mt".into(), PropValue::U32(3))]).unwrap();
+        assert_eq!(p.get_level(), 7);
+        assert_eq!(p.common.num_threads, 3);
+        assert_eq!(p.coder_props(), vec![(CoderPropId::Level, PropValue::U32(7))]);
+    }
 
     #[test]
     fn size_string() {

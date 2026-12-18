@@ -154,16 +154,16 @@ fn decode_dib(d: &[u8], ico_mask: bool, mask_color: Option<[u8; 3]>, pix_off_ove
             };
             if ico_mask && (bpp != 32 || !any_alpha) {
                 let mrow = mask_off + src_y * mask_stride;
-                if let Some(&mb) = d.get(mrow + x / 8) {
-                    if (mb >> (7 - (x % 8))) & 1 != 0 {
-                        a = 0;
-                    }
-                }
-            }
-            if let Some(mc) = mask_color {
-                if rgb == mc {
+                if let Some(&mb) = d.get(mrow + x / 8)
+                    && (mb >> (7 - (x % 8))) & 1 != 0
+                {
                     a = 0;
                 }
+            }
+            if let Some(mc) = mask_color
+                && rgb == mc
+            {
+                a = 0;
             }
             img.pixels_mut()[y * w + x] = Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], a);
         }
@@ -213,9 +213,6 @@ pub fn decode_ico(data: &[u8], want: u32) -> Option<ColorImage> {
 pub struct Icons {
     pub toolbar_large: Vec<TextureHandle>,
     pub toolbar_small: Vec<TextureHandle>,
-    pub app16: TextureHandle,
-    pub app32: TextureHandle,
-    pub app48: TextureHandle,
     pub logo: TextureHandle,
     arc16: HashMap<usize, TextureHandle>,
     arc32: HashMap<usize, TextureHandle>,
@@ -242,9 +239,6 @@ impl Icons {
         Icons {
             toolbar_large,
             toolbar_small,
-            app16: tex(ctx, "fm16", decode_ico(FM_ICO, 16).unwrap_or_else(blank)),
-            app32: tex(ctx, "fm32", decode_ico(FM_ICO, 32).unwrap_or_else(blank)),
-            app48: tex(ctx, "fm48", decode_ico(FM_ICO, 48).unwrap_or_else(blank)),
             logo: tex(ctx, "logo", decode_ico(LOGO_ICO, 110).unwrap_or_else(blank)),
             arc16: HashMap::new(),
             arc32: HashMap::new(),
@@ -309,12 +303,7 @@ pub fn paint_folder(p: &Painter, r: Rect) {
     // front
     p.rect_filled(Rect::from_min_max(at(1.0, 6.0), at(15.0, 13.5)), 0.0, front);
     p.line_segment([at(1.0, 6.0), at(15.0, 6.0)], Stroke::new(s.max(1.0) * 0.6, Color32::from_rgb(0xFF, 0xE8, 0xA6)));
-    p.rect_stroke(
-        Rect::from_min_max(at(1.0, 3.0), at(15.0, 13.5)),
-        0.0,
-        Stroke::new(0.6, edge),
-        egui::StrokeKind::Inside,
-    );
+    p.rect_stroke(Rect::from_min_max(at(1.0, 3.0), at(15.0, 13.5)), 0.0, Stroke::new(0.6, edge), egui::StrokeKind::Inside);
 }
 
 /// Paints a white document with a folded corner.

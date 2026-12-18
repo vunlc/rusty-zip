@@ -1,79 +1,23 @@
-//! Helpers shared by the single-stream handlers (gz, bz2, xz, lzma, zstd, Z):
-//! * [`SingleMethodProps`] — port of CSingleMethodProps from
-//!   7z2606-src/CPP/7zip/Archive/Common/HandlerOut.{h,cpp} (missing from `crate::common`);
+//! ProgressUtils / DummyOutStream helpers shared by the single-stream handlers (gz, bz2, xz,
+//! lzma, zstd, Z) (CSingleMethodProps is in `crate::common::handler_out`):
 //! * [`PosReader`] — a `BufRead` over an [`InStream`] that counts consumed bytes
 //!   (GetInputProcessedSize of the decoders' input buffers);
 //! * [`SpillBuffer`] — decoded data kept in memory up to a limit, then in an unlinked
 //!   temporary file; used by `item_stream()` so a GUI can open `x.tar.gz` → `x.tar` (7-Zip does
 //!   this by extracting the stream to a temp file / sequential open, which sz-core lacks);
-//! * [`ExtractProgress`] — CLocalProgress for one item.
+//! * [`ExtractProgress`] — CLocalProgress for one item;
+//! * [`UpdateProgress`] — CLocalProgress as update code initialises it
+//!   (`lps->Init(updateCallback, true)`): SetRatioInfo + SetCompleted(inSize);
+//! * [`decode_for_open`] — the decode-to-[`SpillBuffer`] step of `item_stream_with`, with the
+//!   bytes reported to the open callback and cancellation (7-Zip's File Manager shows the
+//!   progress of extracting the item to a temp file at this point).
 
-use crate::common::handler_out::CommonMethodProps;
-use crate::common::method_props::{parse_prop_to_u32, OneMethodInfo};
 use std::fs::File;
 use std::io::{self, BufRead, Read, Seek, SeekFrom, Write};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use sz_core::stream::{FileInStream, MemInStream};
-use sz_core::{CoderPropId, CoderProgress, InStream, InStreamRef, Progress, PropValue, Result, SzError};
-
-/// CSingleMethodProps: one method's parameters + level + threads / memory.
-#[derive(Debug, Clone)]
-pub struct SingleMethodProps {
-    pub method: OneMethodInfo,
-    pub common: CommonMethodProps,
-    level: u32,
-}
-
-impl Default for SingleMethodProps {
-    fn default() -> Self {
-        SingleMethodProps { method: OneMethodInfo::default(), common: CommonMethodProps::default(), level: u32::MAX }
-    }
-}
-
-impl SingleMethodProps {
-    /// Init.
-    pub fn init(&mut self) {
-        *self = SingleMethodProps::default();
-    }
-
-    /// GetLevel: 5 if not set.
-    pub fn get_level(&self) -> u32 {
-        if self.level == u32::MAX { 5 } else { self.level }
-    }
-
-    /// SetProperty.
-    pub fn set_property(&mut self, name: &str, value: &PropValue) -> Result<()> {
-        let name = name.to_ascii_lowercase();
-        if name.is_empty() {
-            return Err(SzError::InvalidArg("empty property name".into()));
-        }
-        if let Some(rest) = name.strip_prefix('x') {
-            let mut a = 9;
-            parse_prop_to_u32(rest, value, &mut a)?;
-            self.level = a;
-            self.method.add_prop_level(a);
-            return Ok(());
-        }
-        if self.common.set_common_property(&name, value)? {
-            return Ok(());
-        }
-        self.method.parse_method_from_prop(&name, value)
-    }
-
-    /// SetProperties.
-    pub fn set_properties(&mut self, props: &[(String, PropValue)]) -> Result<()> {
-        self.init();
-        for (n, v) in props {
-            self.set_property(n, v)?;
-        }
-        Ok(())
-    }
-
-    /// Coder properties of the method (CMethodProps::SetCoderProps).
-    pub fn coder_props(&self) -> Vec<(CoderPropId, PropValue)> {
-        self.method.coder_props(None)
-    }
-}
+use sz_core::{CoderProgress, InStream, InStreamRef, OpenCallback, Progress, Result, SzError};
 
 /// Buffered reader over an [`InStream`] counting consumed bytes.
 pub struct PosReader {
@@ -213,6 +157,131 @@ impl Write for SpillBuffer {
     }
 }
 
+/// Output bytes between two open-progress reports of [`decode_for_open`].
+pub const OPEN_PROGRESS_STEP: u64 = 1 << 20;
+
+/// Shared state of [`decode_for_open`]: the decoder's `Progress` (it keeps the packed position
+/// the decoder reports and polls the callback for cancellation) and the first callback error.
+pub struct OpenDecodeState<'a> {
+    cb: &'a dyn OpenCallback,
+    /// The unpacked size is unknown: progress is the packed position against the packed size.
+    use_pack: bool,
+    pack: AtomicU64,
+    failed: AtomicBool,
+    err: Mutex<Option<SzError>>,
+}
+
+impl OpenDecodeState<'_> {
+    fn check(&self, r: Result<()>) -> Result<()> {
+        if let Err(e) = &r {
+            self.failed.store(true, Ordering::Relaxed);
+            let mut slot = self.err.lock().unwrap();
+            if slot.is_none() {
+                *slot = Some(match e {
+                    SzError::Aborted => SzError::Aborted,
+                    e => SzError::Other(e.to_string()),
+                });
+            }
+        }
+        r
+    }
+}
+
+impl Progress for OpenDecodeState<'_> {
+    fn set_completed(&self, completed: u64) -> Result<()> {
+        self.pack.store(completed, Ordering::Relaxed);
+        self.check(self.cb.check_break())
+    }
+    fn add_completed(&self, delta: u64) -> Result<()> {
+        self.pack.fetch_add(delta, Ordering::Relaxed);
+        self.check(self.cb.check_break())
+    }
+    fn check_break(&self) -> Result<()> {
+        self.check(self.cb.check_break())
+    }
+}
+
+impl CoderProgress for OpenDecodeState<'_> {
+    fn progress(&self, in_size: u64, _out_size: u64) -> Result<()> {
+        Progress::set_completed(self, in_size)
+    }
+}
+
+/// Output of [`decode_for_open`]: collects the decoded data and reports it every
+/// [`OPEN_PROGRESS_STEP`] bytes; a write fails once the callback has cancelled.
+pub struct OpenDecodeSink<'a> {
+    st: &'a OpenDecodeState<'a>,
+    buf: SpillBuffer,
+    pos: u64,
+    reported: u64,
+}
+
+impl OpenDecodeSink<'_> {
+    /// Counts `n` decoded bytes that are not kept (e.g. the folder data before a 7z item).
+    pub fn advance(&mut self, n: u64) -> io::Result<()> {
+        self.pos += n;
+        if self.st.failed.load(Ordering::Relaxed) {
+            return Err(io::Error::other("aborted"));
+        }
+        if self.pos - self.reported >= OPEN_PROGRESS_STEP {
+            self.reported = self.pos;
+            let v = if self.st.use_pack { self.st.pack.load(Ordering::Relaxed) } else { self.pos };
+            self.st.check(self.st.cb.open_set_completed(None, Some(v))).map_err(|_| io::Error::other("aborted"))?;
+        }
+        Ok(())
+    }
+}
+
+impl Write for OpenDecodeSink<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.st.failed.load(Ordering::Relaxed) {
+            return Err(io::Error::other("aborted"));
+        }
+        self.buf.write_all(data)?;
+        self.advance(data.len() as u64)?;
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Decodes an item into memory / an unlinked temp file for `InArchive::item_stream_with`.
+/// The open callback gets `open_set_total(None, unpack_size)` (or the packed size when the
+/// unpacked size is unknown) and `open_set_completed(None, bytes)` every [`OPEN_PROGRESS_STEP`]
+/// decoded bytes (the decoder's packed position in packed mode). An error from the callback
+/// stops the decoder and is returned (`Aborted`); the partial data (and its temp file) is
+/// dropped. `decode` writes to the sink and passes the `Progress` / `CoderProgress` to the decoder.
+pub fn decode_for_open<T>(
+    cb: &dyn OpenCallback,
+    unpack_size: Option<u64>,
+    pack_size: Option<u64>,
+    decode: impl FnOnce(&mut OpenDecodeSink<'_>, &OpenDecodeState<'_>) -> Result<T>,
+) -> Result<(T, InStreamRef)> {
+    let st = OpenDecodeState {
+        cb,
+        use_pack: unpack_size.is_none() && pack_size.is_some(),
+        pack: AtomicU64::new(0),
+        failed: AtomicBool::new(false),
+        err: Mutex::new(None),
+    };
+    if let Some(total) = unpack_size.or(pack_size) {
+        cb.open_set_total(None, Some(total));
+    }
+    let mut sink = OpenDecodeSink { st: &st, buf: SpillBuffer::new(SPILL_MEM_LIMIT), pos: 0, reported: 0 };
+    let r = decode(&mut sink, &st);
+    let (pos, buf) = (sink.pos, sink.buf);
+    let err = st.err.lock().unwrap().take();
+    if let Some(e) = err {
+        drop(buf);
+        return Err(e);
+    }
+    let t = r?;
+    let v = if st.use_pack { pack_size.unwrap_or(0) } else { pos };
+    cb.open_set_completed(None, Some(v))?;
+    Ok((t, buf.into_stream()?))
+}
+
 /// CLocalProgress for a single-item extraction or update: reports input bytes
 /// (`in_size_is_main`) or output bytes, offset by `base`.
 pub struct ExtractProgress<'a> {
@@ -224,15 +293,29 @@ pub struct ExtractProgress<'a> {
 
 impl CoderProgress for ExtractProgress<'_> {
     fn progress(&self, in_size: u64, out_size: u64) -> Result<()> {
-        if self.in_size_is_main {
-            self.cb.set_completed(self.in_base + in_size)
-        } else {
-            self.cb.set_completed(self.out_base + out_size)
-        }
+        if self.in_size_is_main { self.cb.set_completed(self.in_base + in_size) } else { self.cb.set_completed(self.out_base + out_size) }
     }
 }
 
-/// Copies the whole `stream` from `pos` to `out` (CopyStream), reporting progress.
+/// CLocalProgress initialised for update (`lps->Init(updateCallback, true)`, SendRatio and
+/// SendProgress): each coder report becomes SetRatioInfo(InSize + in, OutSize + out) followed
+/// by SetCompleted(in) (`_inSizeIsMain`). Coders report at block granularity.
+pub struct UpdateProgress<'a> {
+    pub cb: &'a dyn Progress,
+    pub in_base: u64,
+    pub out_base: u64,
+}
+
+impl CoderProgress for UpdateProgress<'_> {
+    fn progress(&self, in_size: u64, out_size: u64) -> Result<()> {
+        let (i, o) = (self.in_base + in_size, self.out_base + out_size);
+        self.cb.set_ratio_info(i, o)?;
+        self.cb.set_completed(i)
+    }
+}
+
+/// Copies the whole `stream` from `pos` to `out` (NCompress::CopyStream with the update's
+/// CLocalProgress: the copy coder reports SetRatioInfo(total, total) per 1 MiB chunk).
 pub fn copy_stream(stream: &dyn InStream, mut pos: u64, out: &mut dyn Write, cb: &dyn Progress) -> Result<u64> {
     let mut buf = vec![0u8; 1 << 20];
     let mut total = 0;
@@ -244,6 +327,7 @@ pub fn copy_stream(stream: &dyn InStream, mut pos: u64, out: &mut dyn Write, cb:
         out.write_all(&buf[..n])?;
         pos += n as u64;
         total += n as u64;
+        cb.set_ratio_info(total, total)?;
         cb.set_completed(total)?;
     }
     Ok(total)
@@ -302,13 +386,5 @@ mod tests {
         assert_eq!(b[0], 11);
         assert_eq!(r.processed(), 41);
         assert_eq!(r.position(), 51);
-    }
-    #[test]
-    fn single_props() {
-        let mut p = SingleMethodProps::default();
-        p.set_properties(&[("x".into(), PropValue::U32(7)), ("mt".into(), PropValue::U32(3))]).unwrap();
-        assert_eq!(p.get_level(), 7);
-        assert_eq!(p.common.num_threads, 3);
-        assert_eq!(p.coder_props(), vec![(CoderPropId::Level, PropValue::U32(7))]);
     }
 }

@@ -1,13 +1,11 @@
 //! Port of 7z2606-src/CPP/7zip/Archive/VhdxHandler.cpp (Hyper-V VHDX disk images: fixed, dynamic
 //! and differencing images with parent chains; the log is detected but, as in 7-Zip, not replayed).
 
-use crate::mbr::handler_cont::{get_img_ext, img_extract, ImgRead, ImgStream, ImgStreamFlags};
+use crate::mbr::handler_cont::{ImgRead, ImgStream, ImgStreamFlags, get_img_ext, img_extract};
 use std::io;
 use std::sync::Arc;
 use sz_core::util::{get_u16, get_u32, get_u64, set_u32};
-use sz_core::{
-    ArcInfo, ExtractCallback, InArchive, InStreamRef, OpenCallback, PropId, PropValue, Result, SzError,
-};
+use sz_core::{ArcInfo, ExtractCallback, InArchive, InStreamRef, OpenCallback, PropId, PropSlot, PropValue, Result, SzError};
 
 // ---------------------------------------------------------------------------------------------
 // CRC-32C (Castagnoli), reversed poly 0x82F63B78.
@@ -149,8 +147,7 @@ impl Header {
 }
 
 const BAT_GUID: [u8; 16] = [0x66, 0x77, 0xC2, 0x2D, 0x23, 0xF6, 0x00, 0x42, 0x9D, 0x64, 0x11, 0x5E, 0x9B, 0xFD, 0x4A, 0x08];
-const METADATA_REGION_GUID: [u8; 16] =
-    [0x06, 0xA2, 0x7C, 0x8B, 0x90, 0x47, 0x9A, 0x4B, 0xB8, 0xFE, 0x57, 0x5F, 0x05, 0x0F, 0x88, 0x6E];
+const METADATA_REGION_GUID: [u8; 16] = [0x06, 0xA2, 0x7C, 0x8B, 0x90, 0x47, 0x9A, 0x4B, 0xB8, 0xFE, 0x57, 0x5F, 0x05, 0x0F, 0x88, 0x6E];
 
 #[derive(Clone, Copy, Default)]
 struct RegionEntry {
@@ -281,25 +278,19 @@ fn get_log_size(size: u32) -> u32 {
 const METADATA_SIG: &[u8; 8] = b"metadata";
 const NUM_META_ENTRIES_MAX: u32 = (1 << 11) - 1;
 
-const FILE_PARAMETERS: [u8; 16] =
-    [0x37, 0x67, 0xa1, 0xca, 0x36, 0xfa, 0x43, 0x4d, 0xb3, 0xb6, 0x33, 0xf0, 0xaa, 0x44, 0xe7, 0x6b];
-const VIRTUAL_DISK_SIZE: [u8; 16] =
-    [0x24, 0x42, 0xa5, 0x2f, 0x1b, 0xcd, 0x76, 0x48, 0xb2, 0x11, 0x5d, 0xbe, 0xd8, 0x3b, 0xf4, 0xb8];
-const VIRTUAL_DISK_ID: [u8; 16] =
-    [0xab, 0x12, 0xca, 0xbe, 0xe6, 0xb2, 0x23, 0x45, 0x93, 0xef, 0xc3, 0x09, 0xe0, 0x00, 0xc7, 0x46];
-const LOGICAL_SECTOR_SIZE: [u8; 16] =
-    [0x1d, 0xbf, 0x41, 0x81, 0x6f, 0xa9, 0x09, 0x47, 0xba, 0x47, 0xf2, 0x33, 0xa8, 0xfa, 0xab, 0x5f];
-const PHYSICAL_SECTOR_SIZE: [u8; 16] =
-    [0xc7, 0x48, 0xa3, 0xcd, 0x5d, 0x44, 0x71, 0x44, 0x9c, 0xc9, 0xe9, 0x88, 0x52, 0x51, 0xc5, 0x56];
-const PARENT_LOCATOR: [u8; 16] =
-    [0x2d, 0x5f, 0xd3, 0xa8, 0x0b, 0xb3, 0x4d, 0x45, 0xab, 0xf7, 0xd3, 0xd8, 0x48, 0x34, 0xab, 0x0c];
+const FILE_PARAMETERS: [u8; 16] = [0x37, 0x67, 0xa1, 0xca, 0x36, 0xfa, 0x43, 0x4d, 0xb3, 0xb6, 0x33, 0xf0, 0xaa, 0x44, 0xe7, 0x6b];
+const VIRTUAL_DISK_SIZE: [u8; 16] = [0x24, 0x42, 0xa5, 0x2f, 0x1b, 0xcd, 0x76, 0x48, 0xb2, 0x11, 0x5d, 0xbe, 0xd8, 0x3b, 0xf4, 0xb8];
+const VIRTUAL_DISK_ID: [u8; 16] = [0xab, 0x12, 0xca, 0xbe, 0xe6, 0xb2, 0x23, 0x45, 0x93, 0xef, 0xc3, 0x09, 0xe0, 0x00, 0xc7, 0x46];
+const LOGICAL_SECTOR_SIZE: [u8; 16] = [0x1d, 0xbf, 0x41, 0x81, 0x6f, 0xa9, 0x09, 0x47, 0xba, 0x47, 0xf2, 0x33, 0xa8, 0xfa, 0xab, 0x5f];
+const PHYSICAL_SECTOR_SIZE: [u8; 16] = [0xc7, 0x48, 0xa3, 0xcd, 0x5d, 0x44, 0x71, 0x44, 0x9c, 0xc9, 0xe9, 0x88, 0x52, 0x51, 0xc5, 0x56];
+const PARENT_LOCATOR: [u8; 16] = [0x2d, 0x5f, 0xd3, 0xa8, 0x0b, 0xb3, 0x4d, 0x45, 0xab, 0xf7, 0xd3, 0xd8, 0x48, 0x34, 0xab, 0x0c];
 
 /// GetString16: UTF-16LE without NUL characters.
 fn get_string16(p: &[u8]) -> Option<String> {
     if p.len() & 1 != 0 {
         return None;
     }
-    let units: Vec<u16> = p.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let units: Vec<u16> = p.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
     if units.contains(&0) {
         return None;
     }
@@ -576,9 +567,7 @@ impl VhdxImage {
     }
 
     fn read_exact(&self, pos: u64, buf: &mut [u8]) -> Result<()> {
-        self.stream.read_exact_at(pos, buf).map_err(|e| {
-            if e.kind() == io::ErrorKind::UnexpectedEof { s_false() } else { SzError::Io(e) }
-        })
+        self.stream.read_exact_at(pos, buf).map_err(|e| if e.kind() == io::ErrorKind::UnexpectedEof { s_false() } else { SzError::Io(e) })
     }
 
     fn parse_bat(&mut self) -> bool {
@@ -821,7 +810,7 @@ impl VhdxImage {
             }
             let mut temp = vec![0u8; e.len as usize];
             self.read_exact(e.offset, &mut temp)?;
-            self.bat = temp.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
+            self.bat = temp.as_chunks::<8>().0.iter().map(|c| u64::from_le_bytes(*c)).collect();
             if !self.parse_bat() {
                 return Err(s_false());
             }
@@ -856,11 +845,7 @@ impl VhdxImage {
     }
 
     fn child_info(&self) -> ChildInfo {
-        ChildInfo {
-            parent_guid: self.parent_guid,
-            file_write_guid: self.header.guids[HEADER_GUID_FILE_WRITE],
-            phy_size: self.phy_size,
-        }
+        ChildInfo { parent_guid: self.parent_guid, file_write_guid: self.header.guids[HEADER_GUID_FILE_WRITE], phy_size: self.phy_size }
     }
 
     /// CHandler::Open2. `children[0]` is the direct child (`_child`), then its child, etc.
@@ -887,11 +872,7 @@ impl VhdxImage {
             }
         }
 
-        if !img.meta.is_has_parent()
-            || !img.meta.locator_defined
-            || img.parent_guid.is_none()
-            || img.parent_names.is_empty()
-        {
+        if !img.meta.is_has_parent() || !img.meta.locator_defined || img.parent_guid.is_none() || img.parent_names.is_empty() {
             return Ok(img);
         }
         img.parent_name_used = img.parent_names[0].clone();
@@ -944,7 +925,7 @@ impl VhdxImage {
                 // BitMaps are read only if the parent was opened.
                 let total_bytes = (self.num_used_bitmaps as u64) << BITMAP_SIZE_LOG;
                 if total_bytes != 0 {
-                    cb.set_total(total_bytes);
+                    cb.open_set_total(None, Some(total_bytes));
                 }
                 let mut num_bytes = 0u64;
                 let mut i = self.chunk_ratio;
@@ -952,7 +933,7 @@ impl VhdxImage {
                     let v = self.bat[i];
                     let mut buf = Vec::new();
                     if bat_state(v) == SB_BLOCK_PRESENT {
-                        cb.set_completed(num_bytes)?;
+                        cb.open_set_completed(None, Some(num_bytes))?;
                         num_bytes += BITMAP_SIZE as u64;
                         buf = vec![0u8; BITMAP_SIZE];
                         self.read_exact(bat_offset(v), &mut buf)?;
@@ -1156,6 +1137,19 @@ impl ImgRead for VhdxStream {
 
 const ITEM_PROPS: &[PropId] = &[PropId::Size, PropId::PackSize];
 
+/// kArcProps in 7-Zip's order, with the user-defined (kpidUserDefined + n) entries.
+const ARC_LAYOUT: &[PropSlot] = &[
+    PropSlot::Std(PropId::ClusterSize),
+    PropSlot::Std(PropId::SectorSize),
+    PropSlot::Std(PropId::Method),
+    PropSlot::Std(PropId::NumVolumes),
+    PropSlot::Std(PropId::TotalPhySize),
+    PropSlot::User("Parent"),
+    PropSlot::Std(PropId::CreatorApp),
+    PropSlot::Std(PropId::Comment),
+    PropSlot::Std(PropId::Id),
+];
+
 /// kArcProps without the handler-defined "Parent" property (kpidUserDefined has no `PropId`;
 /// the parent chain is also shown in the Comment).
 const ARC_PROPS: &[PropId] = &[
@@ -1323,6 +1317,14 @@ impl InArchive for VhdxHandler {
 
     fn archive_prop_ids(&self) -> &[PropId] {
         ARC_PROPS
+    }
+
+    fn user_archive_props(&self) -> Vec<(&'static str, PropValue)> {
+        vec![("Parent", self.parent_property().into())]
+    }
+
+    fn archive_prop_layout(&self) -> Vec<PropSlot> {
+        ARC_LAYOUT.to_vec()
     }
 
     fn extract(&mut self, indices: Option<&[u32]>, test: bool, cb: &dyn ExtractCallback) -> Result<()> {

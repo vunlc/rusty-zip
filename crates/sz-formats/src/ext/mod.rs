@@ -3,7 +3,7 @@
 
 pub mod handler;
 
-pub use handler::{is_arc_ext, is_arc_ext_phy_size, ExtHandler};
+pub use handler::{ExtHandler, is_arc_ext, is_arc_ext_phy_size};
 
 use sz_core::{ArcInfo, InArchive};
 

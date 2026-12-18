@@ -8,8 +8,7 @@ use sz_testutil::{DataKind, gen_data};
 
 fn encode(data: &[u8], level: u32, threads: u32) -> Vec<u8> {
     let mut e = BZip2Encoder::new();
-    e.set_props(&[(CoderPropId::Level, PropValue::U32(level)), (CoderPropId::NumThreads, PropValue::U32(threads))])
-        .unwrap();
+    e.set_props(&[(CoderPropId::Level, PropValue::U32(level)), (CoderPropId::NumThreads, PropValue::U32(threads))]).unwrap();
     encode_to_vec(&mut e, data).unwrap()
 }
 
@@ -70,11 +69,7 @@ fn byte_identical_to_7zz_mt_and_props() {
     // explicit dictionary size / passes: -md=300k -mpass=3
     let ref_out = ref_bzip2(&data[..1_000_000], &["-md=300000b", "-mpass=3", "-mmt=1"], "props").unwrap();
     let mut e = BZip2Encoder::new();
-    e.set_props(&[
-        (CoderPropId::DictionarySize, PropValue::U32(300_000)),
-        (CoderPropId::NumPasses, PropValue::U32(3)),
-    ])
-    .unwrap();
+    e.set_props(&[(CoderPropId::DictionarySize, PropValue::U32(300_000)), (CoderPropId::NumPasses, PropValue::U32(3))]).unwrap();
     assert_eq!(e.block_size_mult(), 3);
     assert_eq!(e.num_passes(), 3);
     assert!(encode_to_vec(&mut e, &data[..1_000_000]).unwrap() == ref_out);
@@ -95,10 +90,11 @@ fn roundtrip_and_7zz_decodes() {
                 let out = decode_to_vec(&mut d, &packed, None).unwrap();
                 assert!(out == *data, "{name} level {level}");
             }
-            if data.len() < 100_000 && level == 6 {
-                if let Some((ok, out)) = ref_unbzip2(&packed, &format!("rt{name}")) {
-                    assert!(ok && out == *data, "7zz failed to decode our {name}");
-                }
+            if data.len() < 100_000
+                && level == 6
+                && let Some((ok, out)) = ref_unbzip2(&packed, &format!("rt{name}"))
+            {
+                assert!(ok && out == *data, "7zz failed to decode our {name}");
             }
         }
     }
@@ -113,8 +109,7 @@ fn props_defaults_and_errors() {
         e.set_props(&[(CoderPropId::Level, PropValue::U32(lvl))]).unwrap();
         assert_eq!((e.block_size_mult(), e.num_passes()), (mult, passes), "level {lvl}");
     }
-    e.set_props(&[(CoderPropId::NumPasses, PropValue::U32(50)), (CoderPropId::DictionarySize, PropValue::U32(1))])
-        .unwrap();
+    e.set_props(&[(CoderPropId::NumPasses, PropValue::U32(50)), (CoderPropId::DictionarySize, PropValue::U32(1))]).unwrap();
     assert_eq!((e.block_size_mult(), e.num_passes()), (1, 10));
     assert!(e.set_props(&[(CoderPropId::Order, PropValue::U32(1))]).is_err());
     assert!(e.set_props(&[(CoderPropId::Level, PropValue::U64(1))]).is_err());

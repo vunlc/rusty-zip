@@ -14,18 +14,19 @@ mod callbacks;
 mod console;
 mod list;
 
-use callbacks::{print_hash_stat, ConsoleBase, ErrorPathCodes, ExtractCallbackConsole, ExtractScanConsole, HashCallbackConsole, UpdateCallbackConsole};
-use console::{stream_for, So, G_STD_ERR, G_STD_OUT};
+use callbacks::{
+    ConsoleBase, ErrorPathCodes, ExtractCallbackConsole, ExtractScanConsole, HashCallbackConsole, UpdateCallbackConsole, print_hash_stat,
+};
+use console::{G_STD_ERR, G_STD_OUT, So, stream_for};
 use std::sync::atomic::Ordering;
 use sz_core::SzError;
 use sz_ui_common::archive_cmdline::{ArcCmdLineError, ArcCmdLineOptions, ArcCmdLineParser, CommandType, OUT_STREAM_DISABLED};
-use sz_ui_common::bench::{run_benchmark, BenchLine, BenchOptions, BenchUi};
 use sz_ui_common::enum_dir_items::enumerate_dir_items_and_sort;
 use sz_ui_common::error_msg::sz_error_text;
 use sz_ui_common::extract::{extract_archives, take_last_hash_bundle};
 use sz_ui_common::load_codecs::Codecs;
 use sz_ui_common::open_archive::parse_open_types;
-use sz_ui_common::update::{update_archive, UpdateErrorInfo};
+use sz_ui_common::update::{UpdateErrorInfo, update_archive};
 use sz_ui_common::wildcard::CensorPathMode;
 
 /// NExitCode.
@@ -206,13 +207,14 @@ fn warnings_check(
     }
     let num_errors = failed_files.paths.len();
     if num_errors == 0 {
-        if show_headers && scan_errors.paths.is_empty() {
-            if let Some(so) = so {
-                if let Some(se) = se {
-                    se.flush();
-                }
-                so.write_str("Everything is Ok\n");
+        if show_headers
+            && scan_errors.paths.is_empty()
+            && let Some(so) = so
+        {
+            if let Some(se) = se {
+                se.flush();
             }
+            so.write_str("Everything is Ok\n");
         }
     } else {
         if let Some(se) = se {
@@ -230,70 +232,31 @@ fn warnings_check(
     exit
 }
 
-/// BenchCon: prints the hash benchmark table.
-struct BenchPrinter {
+/// BenchCon: CPrintBenchCallback writing to stdout (Console/BenchCon.cpp).
+struct BenchConPrinter {
     so: &'static console::StdOutStream,
-    sum: std::sync::Mutex<(u64, u64, u64)>,
 }
 
-impl BenchUi for BenchPrinter {
+impl sz_ui_common::bench_print::BenchPrintCallback for BenchConPrinter {
+    fn print(&self, s: &str) {
+        self.so.write_str(s);
+        self.so.flush();
+    }
     fn check_break(&self) -> sz_core::Result<()> {
         console::check_break2()
     }
-    fn method_start(&self, method: &str, num_threads: u32) -> sz_core::Result<()> {
-        self.so.write_str(&format!(
-            "\n m={} mt{num_threads}\n\nTHRD {:>12}\n     Usage       BW\nSize     %     MB/s\n",
-            method.to_ascii_lowercase(),
-            num_threads
-        ));
-        *self.sum.lock().unwrap() = (0, 0, 0);
-        Ok(())
-    }
-    fn line(&self, l: &BenchLine) -> sz_core::Result<()> {
-        self.so.write_str(&format!("{:>2}:{:>7}{:>9}\n", l.size_log, l.usage_percent, l.speed_mb_s));
-        self.so.flush();
-        let mut s = self.sum.lock().unwrap();
-        s.0 += l.usage_percent;
-        s.1 += l.speed_mb_s;
-        s.2 += 1;
-        Ok(())
-    }
 }
 
-fn bench_con(codecs: &Codecs, options: &ArcCmdLineOptions, so: &'static console::StdOutStream) -> Result<(), SzError> {
-    let mut bo = BenchOptions { num_iterations: options.num_iterations, ..Default::default() };
-    for p in &options.properties {
-        let name = p.name.to_ascii_lowercase();
-        if let Some(v) = name.strip_prefix("mmt") {
-            let v = if v.is_empty() { p.value.as_str() } else { v };
-            bo.num_threads = v.parse().unwrap_or(1);
-        } else if name == "mm" {
-            bo.method = p.value.clone();
-        } else if let Some(v) = name.strip_prefix("md") {
-            let v = if v.is_empty() { p.value.as_str() } else { v };
-            if let Ok(n) = v.parse::<u32>() {
-                bo.dict_log = n.clamp(10, 30);
-            } else if let Some(sz) = sz_ui_common::open_archive::parse_complex_size(v) {
-                bo.dict_log = (63 - sz.max(1024).leading_zeros()).clamp(10, 30);
-            }
-        } else {
-            return Err(SzError::InvalidArg(p.name.clone()));
-        }
-    }
-    let printer = BenchPrinter { so, sum: std::sync::Mutex::new((0, 0, 0)) };
-    let lines = run_benchmark(codecs, &bo, &printer)?;
-    let s = printer.sum.lock().unwrap();
-    if !lines.is_empty() && s.2 != 0 {
-        so.write_str(&format!("Avg:{:>7}{:>9}\n", s.0 / s.2, s.1 / s.2));
-    }
-    Ok(())
+/// BenchCon(): `Bench(EXTERNAL_CODECS_LOC_VARS printCallback, NULL, props, numIterations, true)`.
+fn bench_con(options: &ArcCmdLineOptions, so: &'static console::StdOutStream) -> Result<(), SzError> {
+    let printer = BenchConPrinter { so };
+    sz_ui_common::bench_print::bench(&options.properties, options.num_iterations, true, &printer)
 }
 
 /// The `i` command.
 fn print_info(codecs: &Codecs, so: &console::StdOutStream) {
     let mut s = String::from("\nFormats:\n");
     const ARC_FLAGS: &[u8] = b"KSNFMGOPBELHXCc+a+m+r+";
-    const ARC_TIME_FLAGS: &[u8] = b"wudn";
     for ai in &codecs.formats {
         s.push_str("   ");
         s.push(if ai.can_update { 'C' } else { ' ' });
@@ -301,16 +264,23 @@ fn print_info(codecs: &Codecs, so: &console::StdOutStream) {
             s.push(if ai.flags & (1 << b) != 0 { c as char } else { '.' });
         }
         s.push(' ');
-        if ai.time_flags != 0 {
-            for (b, &c) in ARC_TIME_FLAGS.iter().enumerate() {
-                s.push(if ai.time_flags & (1 << b) != 0 { c as char } else { '.' });
-            }
-            s.push(' ');
-        }
+        // 7-Zip loads TimeFlags only for formats from external codec libraries
+        // (LoadCodecs.cpp), so the built-in formats of 7zz never print this column.
         s.push(' ');
         s.push_str(&format!("{:<8}", ai.name));
         s.push(' ');
-        s.push_str(&format!("{:<13}", ai.ext));
+        let mut exts = String::new();
+        for t in 0..ai.extensions().count() {
+            if t != 0 {
+                exts.push(' ');
+            }
+            let (ext, add) = sz_ui_common::load_codecs::ext_info(ai, t);
+            exts.push_str(ext);
+            if !add.is_empty() {
+                exts.push_str(&format!(" ({add})"));
+            }
+        }
+        s.push_str(&format!("{exts:<13}"));
         s.push(' ');
         if ai.signature_offset != 0 {
             s.push_str(&format!("offset={} ", ai.signature_offset));
@@ -326,6 +296,20 @@ fn print_info(codecs: &Codecs, so: &console::StdOutStream) {
         s.push('\n');
     }
     s.push_str("\nCodecs:\n");
+    for c in sz_codecs::all_codecs() {
+        // PrintLibIndex(-1), NumStreams, E/D/F, PrintHexId (right-aligned to 8), name
+        s.push_str("   ");
+        if c.num_streams == 1 {
+            s.push(' ');
+        } else {
+            s.push_str(&c.num_streams.to_string());
+        }
+        s.push(if sz_codecs::has_direction(c, true) { 'E' } else { ' ' });
+        s.push(if sz_codecs::has_direction(c, false) { 'D' } else { ' ' });
+        let is_filter = matches!(c.factory, sz_codecs::CoderFactory::Filter { .. });
+        s.push(if is_filter { 'F' } else { ' ' });
+        s.push_str(&format!(" {:>8X} {}\n", c.id, c.name));
+    }
     s.push_str("\nHashers:\n");
     for h in &codecs.hashers {
         s.push_str(&format!("   {:>4} {:>8X} {}\n", h.digest_size, h.id, h.name));
@@ -355,12 +339,12 @@ fn main2(args: Vec<String>, start: std::time::Instant) -> Result<i32, MainError>
         show_copyright_and_help(std_stream, true);
         return Ok(0);
     }
-    if options.enable_headers {
-        if let Some(so) = std_stream {
-            show_copyright_and_help(Some(so), false);
-            if !parser.parse1_log.is_empty() {
-                so.write_str(&parser.parse1_log);
-            }
+    if options.enable_headers
+        && let Some(so) = std_stream
+    {
+        show_copyright_and_help(Some(so), false);
+        if !parser.parse1_log.is_empty() {
+            so.write_str(&parser.parse1_log);
         }
     }
     parser.parse2(&mut options)?;
@@ -376,8 +360,7 @@ fn main2(args: Vec<String>, start: std::time::Instant) -> Result<i32, MainError>
     if codecs.formats.is_empty() && (is_extract_group || ct == CommandType::List || options.command.is_from_update_group()) {
         return Err(MainError::Message("7-Zip cannot find the code that works with archives.".into()));
     }
-    let types = parse_open_types(&codecs, &options.arc_type)
-        .ok_or_else(|| MainError::Message("Unsupported archive type".into()))?;
+    let types = parse_open_types(&codecs, &options.arc_type).ok_or_else(|| MainError::Message("Unsupported archive type".into()))?;
     let mut excluded_formats: Vec<usize> = Vec::new();
     for t in &options.excluded_arc_types {
         match codecs.find_formats_for_archive_types(std::slice::from_ref(t)) {
@@ -399,7 +382,7 @@ fn main2(args: Vec<String>, start: std::time::Instant) -> Result<i32, MainError>
         print_info(&codecs, std_stream.unwrap_or(&G_STD_OUT));
     } else if ct == CommandType::Benchmark {
         let so = std_stream.unwrap_or(&G_STD_OUT);
-        hresult_main = bench_con(&codecs, &options, so);
+        hresult_main = bench_con(&options, so);
     } else if is_extract_group || ct == CommandType::List {
         let mut arc_paths_sorted = Vec::new();
         let mut arc_paths_full_sorted = Vec::new();
@@ -416,10 +399,10 @@ fn main2(args: Vec<String>, start: std::time::Instant) -> Result<i32, MainError>
                     Some(console_width),
                 ),
             };
-            if options.enable_headers {
-                if let Some(so) = std_stream {
-                    so.write_str("Scanning the drive for archives:\n");
-                }
+            if options.enable_headers
+                && let Some(so) = std_stream
+            {
+                so.write_str("Scanning the drive for archives:\n");
             }
             scan.start_scanning();
             let r = enumerate_dir_items_and_sort(&options.arc_censor, CensorPathMode::RelatPath, "", &scan);
@@ -431,6 +414,10 @@ fn main2(args: Vec<String>, start: std::time::Instant) -> Result<i32, MainError>
                     }
                     arc_paths_sorted = sp;
                     arc_paths_full_sorted = sf;
+                }
+                // throw CMessagePathException(kCannotFindArchive): a command line error (exit 7)
+                Err(SzError::Other(m)) if m == "Cannot find archive" => {
+                    return Err(MainError::CmdLine(sz_ui_common::archive_cmdline::ArcCmdLineError::new(&m, "")));
                 }
                 Err(e) => hresult_main = Err(e),
             }
@@ -519,11 +506,9 @@ fn main2(args: Vec<String>, start: std::time::Instant) -> Result<i32, MainError>
                         s.push_str(&format!("Alternate Streams Size: {}\n", stat.alt_streams_unpack_size));
                     }
                     s.push_str(&format!("Size:       {}\nCompressed: {}\n", stat.unpack_size, stat.pack_size));
-                    if use_hash {
-                        if let Some(hb) = take_last_hash_bundle() {
-                            s.push('\n');
-                            print_hash_stat(&mut s, &hb);
-                        }
+                    if use_hash && let Some(hb) = take_last_hash_bundle() {
+                        s.push('\n');
+                        print_hash_stat(&mut s, &hb);
                     }
                 }
                 if let Some(so) = so {
@@ -585,7 +570,7 @@ fn main2(args: Vec<String>, start: std::time::Instant) -> Result<i32, MainError>
         let mut uo = options.update_options.clone();
         uo.password = if password_is_defined { Some(options.password.clone()) } else { None };
         if uo.sfx_mode && uo.sfx_module.is_empty() {
-            uo.sfx_module = "7zCon.sfx".into();
+            uo.sfx_module = sz_ui_common::update::DEFAULT_SFX_MODULE.into();
         }
         callback.std_out_mode = uo.std_out_mode;
         let mut error_info = UpdateErrorInfo::default();
@@ -616,17 +601,12 @@ fn main2(args: Vec<String>, start: std::time::Instant) -> Result<i32, MainError>
         return Err(MainError::ExitCode(exit_code::USER_ERROR, "Incorrect command line".into()));
     }
 
-    if options.show_time {
-        if let Some(so) = std_stream {
-            let el = start.elapsed();
-            let pct = 100;
-            so.write_str(&format!(
-                "\nGlobal  Time ={:>6}.{:03} ={:>5}%\n",
-                el.as_secs(),
-                el.subsec_millis(),
-                pct
-            ));
-        }
+    if options.show_time
+        && let Some(so) = std_stream
+    {
+        let el = start.elapsed();
+        let pct = 100;
+        so.write_str(&format!("\nGlobal  Time ={:>6}.{:03} ={:>5}%\n", el.as_secs(), el.subsec_millis(), pct));
     }
     hresult_main?;
     Ok(ret_code)
@@ -649,7 +629,13 @@ fn print_error(message: &str) {
 fn main() {
     let start = std::time::Instant::now();
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
-    let code = match main2(args, start) {
+    // NConsoleClose::CCtrlHandlerSetter ctrlHandlerSetter;
+    let ctrl_handler_setter = console::CtrlHandlerSetter::new();
+    let res = match &ctrl_handler_setter {
+        Ok(_) => main2(args, start),
+        Err(m) => Err(MainError::Message((*m).to_string())),
+    };
+    let code = match res {
         Ok(c) => c,
         Err(MainError::CmdLine(e)) => {
             print_error("Command Line Error:");

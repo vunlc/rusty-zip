@@ -115,7 +115,7 @@ fn encrypted_data_and_headers() {
     assert!(cb.results.lock().unwrap().values().any(|r| r.0 != OpResult::Ok && r.1));
     // encrypted headers
     let arc = make(tmp.path(), &src, "eh.7z", &["-psecret", "-mhe=on", "-mx=1"]);
-    assert!(matches!(open_7z(&arc, None), Err(_)));
+    assert!(open_7z(&arc, None).is_err());
     assert!(matches!(open_7z(&arc, Some("bad")), Err(sz_core::SzError::WrongPassword)));
     let mut h = open_7z(&arc, Some("secret")).unwrap();
     let got = extract_all(&mut h, Some("secret"), false);
@@ -190,5 +190,64 @@ fn partial_extract_from_solid() {
         let name = prop_str(&h, i, PropId::Path);
         assert_eq!(data.get(&i).unwrap(), files.get(&name).unwrap(), "{name}");
         assert_eq!(cb.results.lock().unwrap().get(&i).unwrap().0, OpResult::Ok);
+    }
+}
+
+/// item_stream: a .tar stored inside a .7z is opened through the stream (no temp file),
+/// for a Copy folder, a non-solid LZMA2 folder and a solid folder shared with other files.
+#[test]
+fn nested_tar_via_item_stream() {
+    if !have_7zz() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let (src, files) = corpus_dir(tmp.path());
+    let tar = tmp.path().join("inner.tar");
+    sz_testutil::run_7zz(&["a", "-ttar", tar.to_str().unwrap(), "-bd", "."], Some(&src));
+    let tar_bytes = std::fs::read(&tar).unwrap();
+    // A second directory: the tar plus other files (for the solid case).
+    let outer = tmp.path().join("outer");
+    std::fs::create_dir_all(&outer).unwrap();
+    std::fs::write(outer.join("a_first.bin"), sz_testutil::gen_data(sz_testutil::DataKind::Text, 100_000, 1)).unwrap();
+    std::fs::copy(&tar, outer.join("inner.tar")).unwrap();
+    std::fs::write(outer.join("z_last.txt"), b"tail").unwrap();
+    for (name, args) in [
+        ("copy.7z", &["-mx=0"][..]),
+        ("nonsolid.7z", &["-ms=off", "-mx=1"][..]),
+        ("solid.7z", &["-ms=on", "-mx=5", "-mf=BCJ"][..]),
+        ("bcj2.7z", &["-ms=on", "-mf=BCJ2"][..]),
+    ] {
+        let arc = make(tmp.path(), &outer, name, args);
+        let mut h = open_7z(&arc, None).unwrap();
+        let idx = (0..h.num_items()).find(|&i| prop_str(&h, i, PropId::Path) == "inner.tar").unwrap();
+        let st = h.item_stream(idx).unwrap().expect("item_stream");
+        assert_eq!(st.size().unwrap(), tar_bytes.len() as u64, "{name}");
+        let mut got = vec![0u8; tar_bytes.len()];
+        st.read_exact_at(0, &mut got).unwrap();
+        assert!(got == tar_bytes, "{name}: stream data differs");
+        // Open the nested tar from the stream and extract it.
+        let mut t = sz_formats::tar::TarHandler::new();
+        t.open(st, None, &OpenCb { path: arc.clone(), password: None }).unwrap();
+        let cb = MemExtract::new(None, false);
+        t.extract(None, false, &cb).unwrap();
+        let data = cb.data.lock().unwrap();
+        let mut n = 0;
+        for i in 0..t.num_items() {
+            let p = match t.item_property(i, PropId::Path).unwrap() {
+                PropValue::Str(s) => s,
+                _ => continue,
+            };
+            if let Some(v) = files.get(&p) {
+                assert_eq!(data.get(&i).unwrap(), v, "{name}: {p}");
+                n += 1;
+            }
+        }
+        assert_eq!(n, files.len(), "{name}");
+        // Directories have no stream; other items of the solid folder still work.
+        let first = (0..h.num_items()).find(|&i| prop_str(&h, i, PropId::Path) == "a_first.bin").unwrap();
+        let s1 = h.item_stream(first).unwrap().unwrap();
+        let mut b = vec![0u8; 100_000];
+        s1.read_exact_at(0, &mut b).unwrap();
+        assert!(b == sz_testutil::gen_data(sz_testutil::DataKind::Text, 100_000, 1), "{name}");
     }
 }

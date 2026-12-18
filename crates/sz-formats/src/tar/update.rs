@@ -1,17 +1,18 @@
 //! Port of 7z2606-src/CPP/7zip/Archive/Tar/TarUpdate.{h,cpp} and TarHandlerOut.cpp
 //! (IOutArchive::UpdateItems, GetFileTimeType).
 //!
-//! sz-core's `UpdateItem` carries mode, times (with precision), user / group names and the
-//! symlink target; it has no uid / gid, device numbers or hard-link target, so those fields are
-//! written as 7-Zip does when the client doesn't report them (0 / absent).
+//! sz-core's `UpdateItem` carries the properties 7-Zip reads with GetProperty (mode, times,
+//! user / group names and ids, device numbers, symlink and hard-link targets). The values the
+//! original re-reads from the opened file stream (IStreamGetProp) are the same `stat` data the
+//! client used to fill `UpdateItem`, so they aren't read again.
 
 use super::handler::TarHandler;
 use super::input::ErrorType;
 use super::item::header::link_flag as lf;
-use super::item::{lin, Item, PaxTime, PaxTimes, TimeOptions};
+use super::item::{Item, PaxTime, PaxTimes, TimeOptions, lin};
 use super::out::TarOutArchive;
 use std::io::{Read, SeekFrom, Write};
-use sz_core::time::{prec, FileTime, TICKS_PER_SEC, UNIX_EPOCH_TICKS};
+use sz_core::time::{FileTime, TICKS_PER_SEC, UNIX_EPOCH_TICKS, prec};
 use sz_core::util::string_to_codepage;
 use sz_core::{OpResult, OutArchive, PropValue, Result, SzError, UpdateCallback, UpdateItem, WriteSeek};
 
@@ -27,6 +28,10 @@ struct TarUpdateItem {
     is_dir: bool,
     uid: u32,
     gid: u32,
+    device_major: u32,
+    device_minor: u32,
+    device_major_defined: bool,
+    device_minor_defined: bool,
     name: Vec<u8>,
     user: Vec<u8>,
     group: Vec<u8>,
@@ -56,10 +61,23 @@ fn to_astring(s: &str, code_page: u32) -> Vec<u8> {
     if code_page == super::handler::CP_UTF8 {
         s.as_bytes().to_vec()
     } else {
-        string_to_codepage(s, code_page).unwrap_or_else(|| {
-            s.chars().map(|c| if (c as u32) < 0x100 { c as u8 } else { b'?' }).collect()
-        })
+        string_to_codepage(s, code_page).unwrap_or_else(|| s.chars().map(|c| if (c as u32) < 0x100 { c as u8 } else { b'?' }).collect())
     }
+}
+
+/// GetUser (TarHandlerOut.cpp): an id clears the name; a name without an id sets the id to 0.
+fn get_user(name: Option<&str>, id: Option<u32>, code_page: u32) -> (Vec<u8>, u32) {
+    let mut res = (Vec::new(), 0u32);
+    if let Some(id) = id {
+        res.1 = id;
+    }
+    if let Some(s) = name {
+        res.0 = to_astring(s, code_page);
+        if id.is_none() {
+            res.1 = 0;
+        }
+    }
+    res
 }
 
 /// Copies `n` bytes from `input` to `out`, reporting progress; returns bytes copied.
@@ -81,6 +99,7 @@ fn copy_n(input: &mut dyn Read, out: &mut dyn Write, buf: &mut [u8], mut on_prog
 
 impl TarHandler {
     /// UpdateArchive (TarUpdate.cpp).
+    #[allow(clippy::too_many_arguments)] // mirrors UpdateArchive()'s parameters
     fn update_archive(
         &self,
         out_stream: &mut dyn WriteSeek,
@@ -110,6 +129,8 @@ impl TarHandler {
         out.time_options = time_options;
 
         for ui in update_items {
+            // lps->InSize = lps->OutSize = complexity; lps->SetCur()
+            cb.set_ratio_info(complexity, complexity)?;
             cb.set_completed(complexity)?;
             let mut item: Item;
             if ui.new_props {
@@ -120,6 +141,10 @@ impl TarHandler {
                 item.group = ui.group.clone();
                 item.uid = ui.uid;
                 item.gid = ui.gid;
+                item.device_major = ui.device_major;
+                item.device_minor = ui.device_minor;
+                item.device_major_defined = ui.device_major_defined;
+                item.device_minor_defined = ui.device_minor_defined;
                 if ui.is_dir {
                     item.link_flag = lf::DIRECTORY;
                     item.pack_size = 0;
@@ -167,6 +192,17 @@ impl TarHandler {
                         }
                         Some(s) => file_in = Some(s),
                     }
+                    if file_in.is_some() {
+                        // we must request kpidHardLink after updateCallback->GetStream()
+                        let hard_link = client.hard_link.as_deref().map(|h| to_astring(h, code_page)).unwrap_or_default();
+                        if !hard_link.is_empty() {
+                            item.link_flag = lf::HARD_LINK;
+                            item.link_name = hard_link;
+                            item.pack_size = 0;
+                            item.size = 0;
+                            file_in = None;
+                        }
+                    }
                 }
                 if ui.new_props {
                     item.mtime = item.pax_times.mtime.get_sec();
@@ -177,7 +213,11 @@ impl TarHandler {
                     if let Some(mut fin) = file_in.take() {
                         let data_pos = out.pos;
                         let base = complexity;
-                        let total = copy_n(fin.as_mut(), out.stream(), &mut buf, |n| cb.set_completed(base + n))?;
+                        let total = copy_n(fin.as_mut(), out.stream(), &mut buf, |n| {
+                            // copyCoder.Code(..., lps): SetRatioInfo(n, n) per 1 MiB chunk
+                            cb.set_ratio_info(base + n, base + n)?;
+                            cb.set_completed(base + n)
+                        })?;
                         out.pos += total;
                         out.write_after_data_residual(total)?;
                         if total != item.pack_size {
@@ -241,7 +281,9 @@ impl TarHandler {
                         if n < want {
                             return Err(SzError::Other("E_FAIL: unexpected end of source archive".into()));
                         }
-                        cb.set_completed(complexity + (size - rem))?;
+                        let done = complexity + (size - rem);
+                        cb.set_ratio_info(done, done)?;
+                        cb.set_completed(done)?;
                     }
                     out.pos += size;
                     complexity += size;
@@ -306,9 +348,7 @@ impl OutArchive for TarHandler {
                 ui.is_dir = u.is_dir;
                 ui.mode = match u.posix_attrib {
                     Some(m) => m,
-                    None => {
-                        lin::S_IRWXO | lin::S_IRWXG | lin::S_IRWXU | if ui.is_dir { lin::S_IFDIR } else { lin::S_IFREG }
-                    }
+                    None => lin::S_IRWXO | lin::S_IRWXG | lin::S_IRWXU | if ui.is_dir { lin::S_IFDIR } else { lin::S_IFREG },
                 };
                 if to.write_mtime.val {
                     ui.pax_times.mtime = prop_to_pax_time(u.mtime);
@@ -323,13 +363,19 @@ impl OutArchive for TarHandler {
                 if ui.is_dir && !ui.name.is_empty() && ui.name.last() != Some(&b'/') {
                     ui.name.push(b'/');
                 }
-                // GetUser: no ids from the client
-                if let Some(s) = &u.user {
-                    ui.user = to_astring(s, code_page);
+                if self.posix_mode {
+                    // GetDevice(kpidDeviceMajor / kpidDeviceMinor)
+                    if let Some(v) = u.dev_major {
+                        ui.device_major = v;
+                        ui.device_major_defined = true;
+                    }
+                    if let Some(v) = u.dev_minor {
+                        ui.device_minor = v;
+                        ui.device_minor_defined = true;
+                    }
                 }
-                if let Some(s) = &u.group {
-                    ui.group = to_astring(s, code_page);
-                }
+                (ui.user, ui.uid) = get_user(u.user.as_deref(), u.user_id, code_page);
+                (ui.group, ui.gid) = get_user(u.group.as_deref(), u.group_id, code_page);
             } else if let Some(idx) = u.index_in_archive {
                 ui.is_dir = self.items[idx as usize].is_dir();
             }

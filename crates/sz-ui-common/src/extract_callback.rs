@@ -13,14 +13,14 @@
 //! * when `keep_broken` is false (default), a file whose extraction failed (CRC / data error)
 //!   is deleted. 7-Zip keeps such files; `rzz -kb` restores that behaviour.
 
-use crate::extracting_file_path::{correct_fs_path, get_correct_fs_file_name, make_path_from_parts};
+use crate::extracting_file_path::{correct_alt_stream_name, correct_fs_path, get_correct_fs_file_name, make_path_from_parts};
 use crate::hash_calc::{HashBundle, ItemHasher};
 use crate::open_archive::{Arc, ReadArcItem};
 use crate::ui::{ExtractUi, OverwriteAnswer, OverwriteFileInfo};
-use crate::wildcard::{compare_file_names, split_path_to_parts, CensorNode};
+use crate::wildcard::{CensorNode, compare_file_names, split_path_to_parts};
 use std::collections::HashMap;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -75,6 +75,8 @@ pub struct ExtractNtOptions {
     pub sym_links: bool,
     pub hard_links: bool,
     pub alt_streams: bool,
+    /// `-snc`: '_' instead of ':' between the file name and the alt stream name.
+    pub replace_colon_for_alt_stream: bool,
     /// `-snld` level; 7-Zip default is 5. Values >= 20 disable all link checks.
     pub sym_links_dangerous_level: u32,
     pub pre_allocate_out_file: bool,
@@ -88,6 +90,7 @@ impl Default for ExtractNtOptions {
             sym_links: true,
             hard_links: true,
             alt_streams: true,
+            replace_colon_for_alt_stream: false,
             sym_links_dangerous_level: 5,
             pre_allocate_out_file: false,
             keep_broken: false,
@@ -161,9 +164,58 @@ pub fn is_safe_path(path: &str) -> bool {
     !li.is_absolute && li.low_level >= 0 && li.final_level > 0
 }
 
-/// CensorNode_CheckPath (alt streams are not used on macOS).
+/// CensorNode_CheckPath2 / CensorNode_CheckPath: an alt stream is also matched as
+/// "name:stream".
 pub fn censor_node_check_path(node: &CensorNode, item: &ReadArcItem) -> bool {
-    node.check_path_vect(&item.path_parts, !item.main_is_dir).unwrap_or(false)
+    let mut found = false;
+    let mut include = false;
+    if let Some(inc) = node.check_path_vect(&item.path_parts, !item.main_is_dir) {
+        include = inc;
+        if !inc || !item.is_alt_stream {
+            return inc;
+        }
+        found = true;
+    }
+    if !item.is_alt_stream {
+        return false;
+    }
+    let mut parts2 = item.path_parts.clone();
+    if parts2.is_empty() {
+        parts2.push(String::new());
+    }
+    let back = parts2.last_mut().unwrap();
+    back.push(':');
+    back.push_str(&item.alt_stream_name);
+    if let Some(inc2) = node.check_path_vect(&parts2, true) {
+        return inc2;
+    }
+    found && include
+}
+
+/// CArchiveExtractCallback::CorrectPathParts (removePartsForAltStreams is false in the console
+/// and in Extract.cpp).
+fn correct_path_parts(item: &mut ReadArcItem, path_mode: PathMode, keep_and_replace_empty_dir_prefixes: bool, replace_colon: bool) {
+    let parts = &mut item.path_parts;
+    if !item.is_alt_stream || !parts.is_empty() || path_mode != PathMode::NoPathsAlt {
+        correct_fs_path(path_mode == PathMode::AbsPaths, keep_and_replace_empty_dir_prefixes, parts, item.main_is_dir);
+    }
+    if item.is_alt_stream {
+        let mut s = item.alt_stream_name.clone();
+        correct_alt_stream_name(&mut s);
+        let mut need_colon = true;
+        if parts.is_empty() {
+            parts.push(String::new());
+            if path_mode == PathMode::NoPathsAlt {
+                s = get_correct_fs_file_name(&s);
+                need_colon = false;
+            }
+        }
+        let name = parts.last_mut().unwrap();
+        if need_colon {
+            name.push(if replace_colon { '_' } else { ':' });
+        }
+        name.push_str(&s);
+    }
 }
 
 /// AutoRenamePath: "name.ext" -> "name_N.ext" with the smallest free N (binary search like
@@ -188,11 +240,7 @@ pub fn auto_rename_path(path: &str) -> Option<String> {
         }
     }
     let p = make(right);
-    if exists(&p) {
-        None
-    } else {
-        Some(p)
-    }
+    if exists(&p) { None } else { Some(p) }
 }
 
 /// CLinkInfo.
@@ -201,6 +249,13 @@ pub struct LinkInfo {
     pub is_hard_link: bool,
     pub is_relative: bool,
     pub link_path: String,
+    /// k_LinkType_WSL (from a WSL reparse point).
+    pub is_wsl: bool,
+    /// k_LinkType_Junction (from a mount-point reparse point).
+    pub is_junction: bool,
+    /// The path is a Windows path (from reparse data or a "\\??\\" prefix): its root prefixes
+    /// are removed by GetRootPrefixSize_WINDOWS.
+    pub is_windows_path: bool,
 }
 
 impl LinkInfo {
@@ -213,14 +268,28 @@ impl LinkInfo {
         if s.is_empty() {
             return None;
         }
-        Some(LinkInfo { is_hard_link: false, is_relative: !s.starts_with('/'), link_path: s.to_string() })
+        Some(LinkInfo { is_hard_link: false, is_relative: !s.starts_with('/'), link_path: s.to_string(), ..Default::default() })
     }
 
     /// Remove_AbsPathPrefixes.
     fn remove_abs_path_prefixes(&mut self) {
-        while self.link_path.starts_with('/') {
+        while !self.link_path.is_empty() {
+            let mut n = 0;
+            if !self.is_wsl {
+                n = if self.is_windows_path {
+                    get_root_prefix_size_windows(self.link_path.as_bytes())
+                } else {
+                    usize::from(self.link_path.starts_with('/'))
+                };
+            }
+            if n == 0 {
+                if !self.link_path.starts_with('/') {
+                    break;
+                }
+                n = 1;
+            }
             self.is_relative = false;
-            self.link_path.remove(0);
+            self.link_path.replace_range(..n, "");
         }
     }
 
@@ -252,6 +321,53 @@ impl LinkInfo {
     }
 }
 
+/// IsDrivePath ("c:/", only '/' is a separator outside Windows).
+fn is_drive_path(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/'
+}
+
+/// NName::GetRootPrefixSize_WINDOWS (FileName.cpp) with '/' as the separator: device paths
+/// "//./", super paths "//?/c:/" "//?/UNC/server/share/", drive paths "c:/", network paths
+/// "//server/share/" and "/".
+fn get_root_prefix_size_windows(s: &[u8]) -> usize {
+    let at = |i: usize| s.get(i).copied().unwrap_or(0);
+    let is_sep = |c: u8| c == b'/';
+    let find_separ = |from: usize| s.get(from..).and_then(|t| t.iter().position(|&c| is_sep(c)));
+    // GetRootPrefixSize_Of_NetworkPath: "server/share/"
+    let network = |from: usize| -> usize {
+        let Some(pos) = find_separ(from) else { return 0 };
+        let Some(pos2) = find_separ(from + pos + 1) else { return 0 };
+        pos + pos2 + 2
+    };
+    if is_sep(at(0)) && is_sep(at(1)) && at(2) == b'.' && is_sep(at(3)) {
+        return 4; // kDevicePathPrefixSize
+    }
+    if is_sep(at(0)) && is_sep(at(1)) && at(2) == b'?' && is_sep(at(3)) {
+        // GetRootPrefixSize_Of_SuperPath
+        if at(4) | 0x20 == b'u' && at(5) | 0x20 == b'n' && at(6) | 0x20 == b'c' && is_sep(at(7)) {
+            let size = network(8);
+            return if size == 0 { 0 } else { 8 + size };
+        }
+        return match find_separ(4) {
+            Some(pos) => 4 + pos + 1,
+            None => 0,
+        };
+    }
+    // GetRootPrefixSize_Of_SimplePath
+    if at(0).is_ascii_alphabetic() && at(1) == b':' && is_sep(at(2)) {
+        return 3;
+    }
+    if !is_sep(at(0)) {
+        return 0;
+    }
+    if at(1) == 0 || !is_sep(at(1)) {
+        return 1;
+    }
+    let size = network(2);
+    if size == 0 { 0 } else { 2 + size }
+}
+
 /// CProcessedFileInfo.
 #[derive(Debug, Clone, Default)]
 pub struct ProcessedFileInfo {
@@ -281,6 +397,24 @@ pub struct PreItem {
     pub is_anti: bool,
     pub position: Option<u64>,
     pub link: LinkInfo,
+    /// Archive_Get_HardLinkNode: `(StreamId, INode)` when the archive reports kpidINode
+    /// (Ask_INode) and the item has an iNode.
+    pub hard_link_node: Option<HardLinkNode>,
+}
+
+/// CHardLinkNode: items with equal `(stream_id, inode)` are hard links to one file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct HardLinkNode {
+    pub stream_id: u64,
+    pub inode: u64,
+}
+
+/// CHardLinks: sorted ids of the iNodes shared by 2+ items and the disk path of the first
+/// extracted item of each.
+#[derive(Debug, Default)]
+struct HardLinks {
+    ids: Vec<HardLinkNode>,
+    links: Vec<String>,
 }
 
 /// Reads the per-item properties of `indices` (or all items).
@@ -303,8 +437,22 @@ pub fn read_pre_items(arc: &Arc, indices: Option<&[u32]>) -> Result<HashMap<u32,
             _ => Err(SzError::Other("E_FAIL".into())),
         }
     };
+    // Ask_INode (kpidINode archive property)
+    let ask_inode = matches!(a.archive_property(PropId::INode), Ok(PropValue::Bool(true)));
     for &i in list {
         let item = arc.get_item(i, false)?;
+        let hard_link_node = if ask_inode {
+            // Archive_Get_HardLinkNode
+            match a.item_property(i, PropId::INode)?.as_u64() {
+                Some(inode) => {
+                    let stream_id = a.item_property(i, PropId::StreamId)?.as_u64().unwrap_or(u64::MAX);
+                    Some(HardLinkNode { stream_id, inode })
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
         let mut fi = ProcessedFileInfo::default();
         match a.item_property(i, PropId::PosixAttrib)? {
             PropValue::U32(v) => fi.set_from_posix_attrib(v),
@@ -327,10 +475,40 @@ pub fn read_pre_items(arc: &Arc, indices: Option<&[u32]>) -> Result<HashMap<u32,
         // ReadLink
         let mut link = LinkInfo::default();
         if let PropValue::Str(s) = a.item_property(i, PropId::HardLink)? {
-            link = LinkInfo { is_hard_link: true, is_relative: false, link_path: s };
+            link = LinkInfo { is_hard_link: true, is_relative: false, link_path: s, ..Default::default() };
         }
         if let PropValue::Str(s) = a.item_property(i, PropId::SymLink)? {
-            link = LinkInfo { is_hard_link: false, is_relative: true, link_path: s };
+            link = LinkInfo { is_hard_link: false, is_relative: true, link_path: s, ..Default::default() };
+        }
+        if !link.link_path.is_empty() {
+            // rar5 returns absolute kpidSymLink paths with a "\??\" prefix ("/??/" here)
+            if link.link_path.starts_with("/??/") {
+                link.is_relative = false;
+                link.link_path.replace_range(1..2, "/");
+                link.is_windows_path = true;
+                if link.link_path.len() >= 8 && link.link_path[..8].eq_ignore_ascii_case("//?/UNC/") {
+                    // "\\?\UNC\path" -> "\\path"
+                    link.link_path.replace_range(..6, "");
+                    link.link_path.replace_range(..1, "/");
+                } else if is_drive_path(&link.link_path[4..]) {
+                    link.link_path.replace_range(..4, "");
+                }
+            }
+        } else if a.raw_prop_ids().contains(&PropId::NtReparse)
+            && let PropValue::Bytes(data) = a.item_property(i, PropId::NtReparse)?
+            && !data.is_empty()
+        {
+            // Parse_from_WindowsReparseData (a parse failure is ignored)
+            if let Some(r) = crate::prop_id_utils::parse_reparse_link(&data) {
+                link = LinkInfo {
+                    is_hard_link: false,
+                    is_relative: r.is_relative,
+                    link_path: r.path,
+                    is_wsl: r.is_wsl,
+                    is_junction: r.is_junction,
+                    is_windows_path: !r.is_wsl,
+                };
+            }
         }
         map.insert(
             i,
@@ -342,6 +520,7 @@ pub fn read_pre_items(arc: &Arc, indices: Option<&[u32]>) -> Result<HashMap<u32,
                 is_anti: matches!(a.item_property(i, PropId::IsAnti)?, PropValue::Bool(true)),
                 position,
                 link,
+                hard_link_node,
             },
         );
     }
@@ -462,7 +641,6 @@ struct DirPathTime {
 struct PostLink {
     item_path: String,
     item_path_parts: Vec<String>,
-    #[allow(dead_code)] // link timestamps need lutimes(), which std lacks
     fi: ProcessedFileInfo,
     full_processed_path_from: String,
     link: LinkInfo,
@@ -474,6 +652,8 @@ pub struct ExtractCounters {
     pub num_folders: u64,
     pub num_files: u64,
     pub unpack_size: u64,
+    pub num_alt_streams: u64,
+    pub alt_streams_unpack_size: u64,
 }
 
 /// Parameters of one archive extraction (CArchiveExtractCallback::Init / InitForMulti).
@@ -496,6 +676,9 @@ pub struct ExtractCallbackParams<'p> {
     pub pack_processed_before: u64,
     /// Total of the progress bar in multi-archive mode.
     pub multi_total: u64,
+    /// Hash archive (format with the HASH_HANDLER flag): DirPathPrefix_for_HashFiles, the
+    /// folder of the files whose hashes are checked.
+    pub hash_dir_prefix: Option<String>,
 }
 
 /// CArchiveExtractCallback.
@@ -511,12 +694,17 @@ pub struct ArchiveExtractCallback<'a> {
     states: Mutex<HashMap<u32, ItemState>>,
     extracted_folders: Mutex<Vec<DirPathTime>>,
     post_links: Mutex<Vec<PostLink>>,
+    hard_links: Mutex<HardLinks>,
+    /// Bytes read from the external file of each hash archive item (GetStream2 streams).
+    external_read: Mutex<HashMap<u32, StdArc<AtomicU64>>>,
     password: Mutex<Option<String>>,
     progress_total: AtomicU64,
     completed: AtomicU64,
     out_completed: AtomicU64,
     num_folders: AtomicU64,
     num_files: AtomicU64,
+    num_alt_streams: AtomicU64,
+    alt_streams_unpack_size: AtomicU64,
     unpack_size: AtomicU64,
     aborted: AtomicBool,
 }
@@ -625,9 +813,8 @@ impl<'a> ArchiveExtractCallback<'a> {
         overwrite_mode: &'a Mutex<OverwriteMode>,
     ) -> Self {
         let dir_path_prefix = normalize_dir_prefix(&params.dir_path);
-        let full = std::path::absolute(&params.dir_path)
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| params.dir_path.clone());
+        let full =
+            std::path::absolute(&params.dir_path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| params.dir_path.clone());
         let dir_path_prefix_full = normalize_dir_prefix(&full);
         let password = params.password.clone();
         let pack_size = params.pack_size;
@@ -642,22 +829,78 @@ impl<'a> ArchiveExtractCallback<'a> {
             states: Mutex::new(HashMap::new()),
             extracted_folders: Mutex::new(Vec::new()),
             post_links: Mutex::new(Vec::new()),
+            hard_links: Mutex::new(HardLinks::default()),
+            external_read: Mutex::new(HashMap::new()),
             password: Mutex::new(password),
             progress_total: AtomicU64::new(pack_size),
             completed: AtomicU64::new(0),
             out_completed: AtomicU64::new(0),
             num_folders: AtomicU64::new(0),
             num_files: AtomicU64::new(0),
+            num_alt_streams: AtomicU64::new(0),
+            alt_streams_unpack_size: AtomicU64::new(0),
             unpack_size: AtomicU64::new(0),
             aborted: AtomicBool::new(false),
             p: params,
         }
     }
 
+    /// PrepareHardLinks: collects the iNodes that 2+ of the items to extract share (only for
+    /// handlers with kpidINode: cpio, xar, ext, ntfs, wim, apfs). The extraction then writes the
+    /// first such item and links the others to it. `indices = None` means all items.
+    /// Extract.cpp calls it unless std-in / test mode, and only with `-snh` (default on).
+    pub fn prepare_hard_links(&self, indices: Option<&[u32]>) {
+        let mut hl = self.hard_links.lock().unwrap();
+        *hl = HardLinks::default();
+        let mut ids: Vec<HardLinkNode> = Vec::new();
+        let mut push = |pre: &PreItem| {
+            if let Some(h) = pre.hard_link_node
+                && !pre.item.is_alt_stream
+                && !pre.item.is_dir
+            {
+                ids.push(h);
+            }
+        };
+        match indices {
+            Some(list) => list.iter().filter_map(|i| self.items.get(i)).for_each(&mut push),
+            None => self.items.values().for_each(&mut push),
+        }
+        ids.sort_unstable();
+        // we keep only items that have 2 or more items
+        let mut k = 0usize;
+        let mut num_same = 1u32;
+        for i in 1..ids.len() {
+            if ids[i] != ids[i - 1] {
+                num_same = 1;
+            } else {
+                num_same += 1;
+                if num_same == 2 {
+                    ids[k] = ids[i - 1];
+                    k += 1;
+                }
+            }
+        }
+        ids.truncate(k);
+        hl.links = vec![String::new(); ids.len()];
+        hl.ids = ids;
+    }
+
+    /// Hash_GetFullFilePath: the disk file a hash archive item refers to.
+    fn hash_full_file_path(&self, index: u32) -> Option<String> {
+        let prefix = self.p.hash_dir_prefix.as_ref()?;
+        let pre = self.items.get(&index)?;
+        let mut item = pre.item.clone();
+        correct_path_parts(&mut item, self.p.path_mode, self.p.keep_and_replace_empty_dir_prefixes, self.p.nt.replace_colon_for_alt_stream);
+        let processed = make_path_from_parts(&item.path_parts);
+        Some(if self.p.path_mode != PathMode::AbsPaths || !is_abs(&processed) { format!("{prefix}{processed}") } else { processed })
+    }
+
     pub fn counters(&self) -> ExtractCounters {
         ExtractCounters {
             num_folders: self.num_folders.load(Ordering::Relaxed),
             num_files: self.num_files.load(Ordering::Relaxed),
+            num_alt_streams: self.num_alt_streams.load(Ordering::Relaxed),
+            alt_streams_unpack_size: self.alt_streams_unpack_size.load(Ordering::Relaxed),
             unpack_size: self.unpack_size.load(Ordering::Relaxed),
         }
     }
@@ -694,11 +937,7 @@ impl<'a> ArchiveExtractCallback<'a> {
     /// CreateComplexDirectory.
     fn create_complex_directory(&self, st: &mut ItemState, dir_parts: &[String], is_final: bool) -> String {
         let is_abs_path = dir_parts.first().is_some_and(|s| s.is_empty());
-        let mut full = if self.p.path_mode == PathMode::AbsPaths && is_abs_path {
-            String::new()
-        } else {
-            self.dir_path_prefix.clone()
-        };
+        let mut full = if self.p.path_mode == PathMode::AbsPaths && is_abs_path { String::new() } else { self.dir_path_prefix.clone() };
         for (i, s) in dir_parts.iter().enumerate() {
             if i != 0 {
                 full.push('/');
@@ -714,18 +953,17 @@ impl<'a> ArchiveExtractCallback<'a> {
             let exists_dir = || fs::metadata(&full).map(|m| m.is_dir()).unwrap_or(false);
             if !is_final_dir || !exists_dir() {
                 let mut mode = umask_mask();
-                if is_final_dir {
-                    if let Some(a) = st.fi.attrib {
-                        if a & attrib::UNIX_EXTENSION != 0 {
-                            mode = a >> 16;
-                            if mode & S_IFMT == S_IFDIR {
-                                mode |= 0o700;
-                            } else {
-                                mode = umask_mask();
-                            }
-                            mode &= umask_mask();
-                        }
+                if is_final_dir
+                    && let Some(a) = st.fi.attrib
+                    && a & attrib::UNIX_EXTENSION != 0
+                {
+                    mode = a >> 16;
+                    if mode & S_IFMT == S_IFDIR {
+                        mode |= 0o700;
+                    } else {
+                        mode = umask_mask();
                     }
+                    mode &= umask_mask();
                 }
                 let res = fs::DirBuilder::new().mode(mode).create(&full);
                 let ok = res.is_ok();
@@ -778,11 +1016,8 @@ impl<'a> ArchiveExtractCallback<'a> {
             return Ok(true);
         }
         if mode == OverwriteMode::Ask {
-            let existing = OverwriteFileInfo {
-                path: full.clone(),
-                size: Some(md.len()),
-                mtime: md.modified().ok().map(FileTime::from_system),
-            };
+            let existing =
+                OverwriteFileInfo { path: full.clone(), size: Some(md.len()), mtime: md.modified().ok().map(FileTime::from_system) };
             let new = OverwriteFileInfo { path: st.item.path.clone(), size, mtime: st.fi.mtime };
             let answer = self.ui.ask_overwrite(&existing, &new)?;
             let mut om = self.overwrite_mode.lock().unwrap();
@@ -823,11 +1058,11 @@ impl<'a> ArchiveExtractCallback<'a> {
                         self.send_message_error_with_error(&e, CANT_DELETE_OUTPUT_DIR, full)?;
                         return Ok(true);
                     }
-                } else if let Err(e) = fs::remove_file(&*full) {
-                    if e.kind() != io::ErrorKind::NotFound {
-                        self.send_message_error_with_error(&e, CANT_DELETE_OUTPUT_FILE, full)?;
-                        return Ok(true);
-                    }
+                } else if let Err(e) = fs::remove_file(&*full)
+                    && e.kind() != io::ErrorKind::NotFound
+                {
+                    self.send_message_error_with_error(&e, CANT_DELETE_OUTPUT_FILE, full)?;
+                    return Ok(true);
                 }
             }
         }
@@ -877,19 +1112,19 @@ impl<'a> ArchiveExtractCallback<'a> {
         }
     }
 
-    /// GetExtractStream. Returns `None` when nothing must be written (needExit).
-    fn get_extract_stream(&self, index: u32, st: &mut ItemState, pre: &PreItem) -> Result<Option<OutTarget>> {
+    /// GetExtractStream. Returns `None` when the item must be skipped (needExit), `Some(None)`
+    /// when no file is written but the (hash) stream is still used (links, directories).
+    fn get_extract_stream(&self, index: u32, st: &mut ItemState, pre: &PreItem) -> Result<Option<Option<OutTarget>>> {
         let _guard = self.fs_lock.lock().unwrap();
         let mut link = pre.link.clone();
         if !link.link_path.is_empty() {
             link.normalize_to_relative_safe(&self.p.remove_path_parts);
         }
-        // CorrectPathParts
-        correct_fs_path(
-            self.p.path_mode == PathMode::AbsPaths,
+        correct_path_parts(
+            &mut st.item,
+            self.p.path_mode,
             self.p.keep_and_replace_empty_dir_prefixes,
-            &mut st.item.path_parts,
-            st.item.main_is_dir,
+            self.p.nt.replace_colon_for_alt_stream,
         );
         let processed_path = make_path_from_parts(&st.item.path_parts);
         if !pre.is_anti {
@@ -911,7 +1146,7 @@ impl<'a> ArchiveExtractCallback<'a> {
                 }
                 // v26.04: the (hash) stream is used for directory items too
                 st.file_created = false;
-                return Ok(Some(OutTarget::Null));
+                return Ok(Some(None));
             }
         } else if self.check_exist_file(st, &mut full, pre.size)? {
             return Ok(None);
@@ -922,7 +1157,28 @@ impl<'a> ArchiveExtractCallback<'a> {
         }
         if !link.link_path.is_empty() {
             self.set_link(st, &full, &link)?;
-            return Ok(None);
+            return Ok(Some(None));
+        }
+        if !st.item.is_alt_stream
+            && !st.item.is_dir
+            && let Some(h) = pre.hard_link_node
+        {
+            let mut hl = self.hard_links.lock().unwrap();
+            if let Ok(link_index) = hl.ids.binary_search(&h) {
+                let existing = &mut hl.links[link_index];
+                if existing.is_empty() {
+                    *existing = full.clone();
+                } else {
+                    let exist_path = existing.clone();
+                    drop(hl);
+                    if !self.create_hard_link2(&full, &exist_path)? {
+                        return Ok(None);
+                    }
+                    self.set_attrib(st, &st.disk_file_path);
+                    // the (hash) stream is used, but no file is written
+                    return Ok(Some(None));
+                }
+            }
         }
 
         // ---------- CREATE WRITE FILE ----------
@@ -956,7 +1212,7 @@ impl<'a> ArchiveExtractCallback<'a> {
             if sz != 0 && sz < LINK_DATA_SIZE_LIMIT && st.fi.is_linux_sym_link() {
                 st.is_symlink_in_data = true;
                 drop(file);
-                return Ok(Some(OutTarget::Mem(Vec::with_capacity(sz as usize))));
+                return Ok(Some(Some(OutTarget::Mem(Vec::with_capacity(sz as usize)))));
             }
             if self.p.nt.pre_allocate_out_file && sz > (1 << 12) {
                 let _ = file.set_len(sz);
@@ -966,7 +1222,7 @@ impl<'a> ArchiveExtractCallback<'a> {
             Some(s) if s < (1 << 18) => (s as usize).max(1 << 12),
             _ => 1 << 18,
         };
-        Ok(Some(OutTarget::File(io::BufWriter::with_capacity(cap, file))))
+        Ok(Some(Some(OutTarget::File(io::BufWriter::with_capacity(cap, file)))))
     }
 
     /// SetAttrib (only in extract mode, not for failed items).
@@ -974,11 +1230,11 @@ impl<'a> ArchiveExtractCallback<'a> {
         if st.item_failure || path.is_empty() || self.p.std_out_mode || !st.extract_mode {
             return;
         }
-        if let Some(a) = st.fi.attrib {
-            if !set_file_attrib_posix_high_detect(path, a) {
-                let e = io::Error::last_os_error();
-                let _ = self.send_message_error_with_error(&e, "Cannot set file attribute", path);
-            }
+        if let Some(a) = st.fi.attrib
+            && !set_file_attrib_posix_high_detect(path, a)
+        {
+            let e = io::Error::last_os_error();
+            let _ = self.send_message_error_with_error(&e, "Cannot set file attribute", path);
         }
     }
 
@@ -1009,12 +1265,11 @@ impl<'a> ArchiveExtractCallback<'a> {
         }
         if let Some(file) = slot.file.take() {
             st.cur_size = Some(slot.processed);
-            if self.p.nt.pre_allocate_out_file {
-                if let Ok(md) = file.metadata() {
-                    if md.len() > slot.processed {
-                        let _ = file.set_len(slot.processed);
-                    }
-                }
+            if self.p.nt.pre_allocate_out_file
+                && let Ok(md) = file.metadata()
+                && md.len() > slot.processed
+            {
+                let _ = file.set_len(slot.processed);
             }
             let (atime, mtime) = self.times(&st.fi);
             if atime.is_some() || mtime.is_some() {
@@ -1051,8 +1306,10 @@ impl<'a> ArchiveExtractCallback<'a> {
         for l in &links {
             match self.set_link2(l) {
                 Ok(true) => {
-                    // timestamps of links: std has no lutimes(); 7-Zip sets them with
-                    // utimensat(AT_SYMLINK_NOFOLLOW). Hard links share the target's times.
+                    // SetLinkFileTime_to_FS: utimensat(AT_SYMLINK_NOFOLLOW) on the link itself
+                    // (for hard links that is the shared iNode). Errors are ignored like in 7-Zip.
+                    let (atime, mtime) = self.times(&l.fi);
+                    let _ = crate::sys::set_link_file_time(&l.full_processed_path_from, atime, mtime);
                 }
                 Ok(false) => {}
                 Err(e) => {
@@ -1076,10 +1333,10 @@ impl<'a> ArchiveExtractCallback<'a> {
         let mut path2 = path.to_string();
         for p in v {
             path2.push_str(p);
-            if let Ok(md) = fs::symlink_metadata(&path2) {
-                if md.file_type().is_symlink() {
-                    return false;
-                }
+            if let Ok(md) = fs::symlink_metadata(&path2)
+                && md.file_type().is_symlink()
+            {
+                return false;
             }
             path2.push('/');
         }
@@ -1102,6 +1359,22 @@ impl<'a> ArchiveExtractCallback<'a> {
         path.push_str(relative_prefix);
         let v = split_path_to_parts(&pl.link.link_path);
         Self::check_link_path_in_fs_for_path_parts(&path, &v)
+    }
+
+    /// CreateHardLink2. Returns whether the link was created.
+    fn create_hard_link2(&self, new_file_path: &str, exist_file_path: &str) -> Result<bool> {
+        if self.p.nt.sym_links_dangerous_level <= DANG_LEVEL_MAX_FOR_LINK_OVER_LINK
+            && let Ok(md) = fs::symlink_metadata(exist_file_path)
+            && md.file_type().is_symlink()
+        {
+            self.send_message_error2(None, HARD_LINK_TO_SYM_LINK_IGNORED, new_file_path, exist_file_path)?;
+            return Ok(false);
+        }
+        if let Err(e) = fs::hard_link(exist_file_path, new_file_path) {
+            self.send_message_error2(Some(&e), CANT_CREATE_HARD_LINK, new_file_path, exist_file_path)?;
+            return Ok(false);
+        }
+        Ok(true)
     }
 
     /// SetLink2. Returns whether a link was created.
@@ -1157,19 +1430,7 @@ impl<'a> ArchiveExtractCallback<'a> {
         }
         if link.is_hard_link {
             self.delete_link_file_always_or_remove_empty_dir(from, true)?;
-            if self.p.nt.sym_links_dangerous_level <= DANG_LEVEL_MAX_FOR_LINK_OVER_LINK {
-                if let Ok(md) = fs::symlink_metadata(&target) {
-                    if md.file_type().is_symlink() {
-                        self.send_message_error2(None, HARD_LINK_TO_SYM_LINK_IGNORED, from, &target)?;
-                        return Ok(false);
-                    }
-                }
-            }
-            if let Err(e) = fs::hard_link(&target, from) {
-                self.send_message_error2(Some(&e), CANT_CREATE_HARD_LINK, from, &target)?;
-                return Ok(false);
-            }
-            return Ok(true);
+            return self.create_hard_link2(from, &target);
         }
         self.delete_link_file_always_or_remove_empty_dir(from, true)?;
         if let Err(e) = std::os::unix::fs::symlink(&target, from) {
@@ -1223,6 +1484,20 @@ impl Progress for ArchiveExtractCallback<'_> {
     }
 }
 
+/// The GetStream2 stream: counts the bytes read (the handler's Size_from_Disk).
+struct CountingReader {
+    inner: fs::File,
+    n: StdArc<AtomicU64>,
+}
+
+impl Read for CountingReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let r = self.inner.read(buf)?;
+        self.n.fetch_add(r as u64, Ordering::Relaxed);
+        Ok(r)
+    }
+}
+
 impl ExtractCallback for ArchiveExtractCallback<'_> {
     fn get_stream(&self, index: u32, ask_mode: AskMode) -> Result<Option<Box<dyn Write + Send>>> {
         self.ui.check_break()?;
@@ -1230,23 +1505,18 @@ impl ExtractCallback for ArchiveExtractCallback<'_> {
             Some(p) => p.clone(),
             None => return Err(SzError::Other(format!("unexpected item index {index}"))),
         };
-        let mut st = ItemState {
-            item: pre.item.clone(),
-            fi: pre.fi.clone(),
-            encrypted: pre.encrypted,
-            cur_size: pre.size,
-            ..Default::default()
-        };
+        let mut st =
+            ItemState { item: pre.item.clone(), fi: pre.fi.clone(), encrypted: pre.encrypted, cur_size: pre.size, ..Default::default() };
         st.extract_mode = ask_mode == AskMode::Extract && !self.p.test_mode;
         let is_split = pre.position.is_some();
         let result = (|| -> Result<Option<Box<dyn Write + Send>>> {
             if !self.p.nt.alt_streams && st.item.is_alt_stream {
                 return Ok(None);
             }
-            if let Some(c) = self.p.wildcard_censor {
-                if !censor_node_check_path(c, &st.item) {
-                    return Ok(None);
-                }
+            if let Some(c) = self.p.wildcard_censor
+                && !censor_node_check_path(c, &st.item)
+            {
+                return Ok(None);
             }
             let parts = &mut st.item.path_parts;
             if parts.is_empty() && st.item.is_dir {
@@ -1263,10 +1533,8 @@ impl ExtractCallback for ArchiveExtractCallback<'_> {
                                 bad_prefix = true;
                             }
                             if !bad_prefix {
-                                bad_prefix = rp
-                                    .iter()
-                                    .zip(parts.iter())
-                                    .any(|(a, b)| compare_file_names(a, b) != std::cmp::Ordering::Equal);
+                                bad_prefix =
+                                    rp.iter().zip(parts.iter()).any(|(a, b)| compare_file_names(a, b) != std::cmp::Ordering::Equal);
                             }
                         }
                         if bad_prefix {
@@ -1279,8 +1547,15 @@ impl ExtractCallback for ArchiveExtractCallback<'_> {
                         }
                     }
                 }
-                PathMode::NoPaths | PathMode::NoPathsAlt => {
+                PathMode::NoPaths => {
                     if !parts.is_empty() {
+                        num_remove = parts.len() - 1;
+                    }
+                }
+                PathMode::NoPathsAlt => {
+                    if st.item.is_alt_stream {
+                        num_remove = parts.len();
+                    } else if !parts.is_empty() {
                         num_remove = parts.len() - 1;
                     }
                 }
@@ -1300,9 +1575,9 @@ impl ExtractCallback for ArchiveExtractCallback<'_> {
                         return Ok(None);
                     }
                     match self.get_extract_stream(index, &mut st, &pre) {
-                        Ok(Some(t)) => target = Some(t),
-                        // directories, anti items, links, skipped files: no stream, but the
-                        // operation is still reported (and counted) like in 7-Zip.
+                        Ok(Some(t)) => target = t,
+                        // anti items, skipped files: no stream, but the operation is still
+                        // reported (and counted) by the handlers like in 7-Zip.
                         Ok(None) => return Ok(None),
                         Err(e) => {
                             st.skipped = true;
@@ -1339,6 +1614,30 @@ impl ExtractCallback for ArchiveExtractCallback<'_> {
         result
     }
 
+    /// IArchiveGetDiskProperty::GetDiskProperty(kpidSize) / GetStream2(kHashRead).
+    fn external_file(&self, index: u32, open: bool) -> Result<sz_core::ExternalFile> {
+        let Some(full) = self.hash_full_file_path(index) else {
+            return Err(SzError::Unsupported("external files (IArchiveUpdateCallbackFile)".into()));
+        };
+        if !open {
+            // fi.Find_FollowLink(fullProcessedPath) && !fi.IsDir()
+            return Ok((fs::metadata(&full).ok().filter(|m| !m.is_dir()).map(|m| m.len()), None));
+        }
+        match fs::File::open(&full) {
+            Ok(f) => {
+                let size = f.metadata().ok().map(|m| m.len());
+                let n = StdArc::new(AtomicU64::new(0));
+                self.external_read.lock().unwrap().insert(index, n.clone());
+                Ok((size, Some(Box::new(CountingReader { inner: f, n }))))
+            }
+            Err(e) => {
+                // SendMessageError_with_LastError(kCantOpenInFile, fullProcessedPath)
+                self.send_message_error_with_error(&e, "Cannot open input file", &full)?;
+                Ok((None, None))
+            }
+        }
+    }
+
     fn prepare(&self, index: u32, ask_mode: AskMode) -> Result<()> {
         let states = self.states.lock().unwrap();
         let Some(st) = states.get(&index) else { return Ok(()) };
@@ -1346,6 +1645,10 @@ impl ExtractCallback for ArchiveExtractCallback<'_> {
         let path = st.item.path.clone();
         let is_dir = st.item.is_dir;
         drop(states);
+        if self.p.hash_dir_prefix.is_some() {
+            // NAskMode::kReadExternal
+            return self.ui.prepare_read_external(&path, is_dir);
+        }
         let pos = self.items.get(&index).and_then(|p| p.position);
         self.ui.prepare_operation(&path, is_dir, mode, pos)
     }
@@ -1357,22 +1660,22 @@ impl ExtractCallback for ArchiveExtractCallback<'_> {
         let enc = encrypted || st.encrypted;
         // hash: Final
         let mut slot_hasher = None;
-        if st.hash_used {
-            if let Some(slot) = &st.slot {
-                let mut s = slot.lock().unwrap();
-                slot_hasher = s.hasher.take();
-                st.cur_size = Some(s.processed);
-            }
+        if st.hash_used
+            && let Some(slot) = &st.slot
+        {
+            let mut s = slot.lock().unwrap();
+            slot_hasher = s.hasher.take();
+            st.cur_size = Some(s.processed);
         }
-        if st.hash_used {
-            if let Some(hb) = self.p.hash_methods {
-                let mut hb = hb.lock().unwrap();
-                match slot_hasher {
-                    Some(h) => hb.final_item(h, st.item.is_dir, st.item.is_alt_stream, &st.item.path),
-                    None => {
-                        let h = hb.new_item_hasher();
-                        hb.final_item(h, st.item.is_dir, st.item.is_alt_stream, &st.item.path)
-                    }
+        if st.hash_used
+            && let Some(hb) = self.p.hash_methods
+        {
+            let mut hb = hb.lock().unwrap();
+            match slot_hasher {
+                Some(h) => hb.final_item(h, st.item.is_dir, st.item.is_alt_stream, &st.item.path),
+                None => {
+                    let h = hb.new_item_hasher();
+                    hb.final_item(h, st.item.is_dir, st.item.is_alt_stream, &st.item.path)
                 }
             }
         }
@@ -1381,16 +1684,24 @@ impl ExtractCallback for ArchiveExtractCallback<'_> {
             let _ = fs::remove_file(&st.disk_file_path);
         }
         close_res?;
+        if st.cur_size.is_none() && self.p.hash_dir_prefix.is_some() {
+            // GetUnpackSize(): kpidSize of a hash item is the size read from disk (Size_from_Disk)
+            st.cur_size = self.external_read.lock().unwrap().remove(&index).map(|n| n.load(Ordering::Relaxed));
+        }
         if st.cur_size.is_none() {
             st.cur_size = self.items.get(&index).and_then(|p| p.size);
         }
         if let Some(sz) = st.cur_size {
-            if !st.item.is_alt_stream {
+            if st.item.is_alt_stream {
+                self.alt_streams_unpack_size.fetch_add(sz, Ordering::Relaxed);
+            } else {
                 self.unpack_size.fetch_add(sz, Ordering::Relaxed);
             }
         }
         if st.item.is_dir {
             self.num_folders.fetch_add(1, Ordering::Relaxed);
+        } else if st.item.is_alt_stream {
+            self.num_alt_streams.fetch_add(1, Ordering::Relaxed);
         } else {
             self.num_files.fetch_add(1, Ordering::Relaxed);
         }
@@ -1446,10 +1757,10 @@ mod tests {
 
     #[test]
     fn link_normalize() {
-        let mut l = LinkInfo { is_hard_link: false, is_relative: false, link_path: "///etc//passwd".into() };
+        let mut l = LinkInfo { is_hard_link: false, is_relative: false, link_path: "///etc//passwd".into(), ..Default::default() };
         l.normalize_to_relative_safe(&[]);
         assert_eq!(l.link_path, "etc/passwd");
-        let mut l = LinkInfo { is_hard_link: true, is_relative: false, link_path: "top/a/b".into() };
+        let mut l = LinkInfo { is_hard_link: true, is_relative: false, link_path: "top/a/b".into(), ..Default::default() };
         l.normalize_to_relative_safe(&["top".to_string()]);
         assert_eq!(l.link_path, "a/b");
     }
@@ -1471,6 +1782,113 @@ mod tests {
     fn full_path() {
         assert_eq!(get_full_path("/out/", "a/../b"), "/out/b");
         assert_eq!(get_full_path("/out/", "../../x"), "/x");
+    }
+
+    /// REPARSE_DATA_BUFFER: mount point (`flags` None) or symlink.
+    fn reparse(tag: u32, flags: Option<u32>, subs: &str, print: &str) -> Vec<u8> {
+        let u = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        let (s, p) = (u(subs), u(print));
+        let mut body = Vec::new();
+        for v in [0, s.len(), s.len(), p.len()] {
+            body.extend_from_slice(&(v as u16).to_le_bytes());
+        }
+        if let Some(f) = flags {
+            body.extend_from_slice(&f.to_le_bytes());
+        }
+        body.extend_from_slice(&s);
+        body.extend_from_slice(&p);
+        let mut r = tag.to_le_bytes().to_vec();
+        r.extend_from_slice(&(body.len() as u16).to_le_bytes());
+        r.extend_from_slice(&[0, 0]);
+        r.extend_from_slice(&body);
+        r
+    }
+
+    fn link_from_reparse(data: &[u8]) -> LinkInfo {
+        let r = crate::prop_id_utils::parse_reparse_link(data).unwrap();
+        let mut l = LinkInfo {
+            is_relative: r.is_relative,
+            link_path: r.path,
+            is_wsl: r.is_wsl,
+            is_junction: r.is_junction,
+            is_windows_path: !r.is_wsl,
+            ..Default::default()
+        };
+        l.normalize_to_relative_safe(&[]);
+        l
+    }
+
+    #[test]
+    fn windows_root_prefixes() {
+        for (s, n) in [
+            ("//?/C:/Users/Public", 7),
+            ("//?/UNC/srv/share/x", 18),
+            ("//./COM1", 4),
+            ("C:/x", 3),
+            ("C:x", 0),
+            ("//server/share/x", 15),
+            ("//server", 0),
+            ("/a", 1),
+            ("a/b", 0),
+        ] {
+            assert_eq!(get_root_prefix_size_windows(s.as_bytes()), n, "{s}");
+        }
+    }
+
+    #[test]
+    fn links_from_nt_reparse_data() {
+        // junction to "\??\C:\Users\Public": relative to the root of the output folder
+        let l = link_from_reparse(&reparse(0xA000_0003, None, "\\??\\C:\\Users\\Public", "C:\\Users\\Public"));
+        assert!(l.is_junction && !l.is_relative);
+        assert_eq!(l.link_path, "Users/Public");
+        // absolute symlink (flags 0)
+        let l = link_from_reparse(&reparse(0xA000_000C, Some(0), "\\??\\C:\\abs dir\\file.txt", "C:\\abs dir\\file.txt"));
+        assert!(!l.is_junction && !l.is_relative);
+        assert_eq!(l.link_path, "abs dir/file.txt");
+        // relative symlink (SYMLINK_FLAG_RELATIVE)
+        let l = link_from_reparse(&reparse(0xA000_000C, Some(1), "..\\big.bin", "..\\big.bin"));
+        assert!(l.is_relative);
+        assert_eq!(l.link_path, "../big.bin");
+        // UNC target
+        let l = link_from_reparse(&reparse(0xA000_000C, Some(0), "\\??\\UNC\\srv\\share\\f", "\\\\srv\\share\\f"));
+        assert_eq!(l.link_path, "f");
+        // WSL symlink: UTF-8 name (invalid bytes escaped as ConvertUTF8ToUnicode does)
+        let mut wsl = 0xA000_001Du32.to_le_bytes().to_vec();
+        let name = b"dir/t\xFFx";
+        wsl.extend_from_slice(&((4 + name.len()) as u16).to_le_bytes());
+        wsl.extend_from_slice(&[0, 0]);
+        wsl.extend_from_slice(&2u32.to_le_bytes());
+        wsl.extend_from_slice(name);
+        let l = link_from_reparse(&wsl);
+        assert!(l.is_wsl && l.is_relative);
+        assert!(l.link_path.starts_with("dir/t") && l.link_path.ends_with('x') && !l.link_path.contains('\u{FFFD}'), "{:?}", l.link_path);
+        // not a link
+        assert!(crate::prop_id_utils::parse_reparse_link(&[1, 2, 3]).is_none());
+    }
+
+    #[test]
+    fn alt_stream_path_parts() {
+        let item = |parts: &[&str], name: &str| ReadArcItem {
+            path_parts: parts.iter().map(|s| s.to_string()).collect(),
+            alt_stream_name: name.into(),
+            is_alt_stream: true,
+            ..Default::default()
+        };
+        let mut i = item(&["sub", "ads.txt"], "stream1:$DATA");
+        correct_path_parts(&mut i, PathMode::FullPaths, false, false);
+        assert_eq!(i.path_parts, ["sub", "ads.txt:stream1"]);
+        // a stream of the root folder (CArc::GetItem: MainIsDir = true)
+        let mut i = item(&[], "rootads");
+        i.main_is_dir = true;
+        correct_path_parts(&mut i, PathMode::FullPaths, false, false);
+        assert_eq!(i.path_parts, [":rootads"]);
+        let mut i = item(&["f"], "a/b");
+        correct_path_parts(&mut i, PathMode::FullPaths, false, true);
+        assert_eq!(i.path_parts, ["f_a_b"]);
+        let mut i = item(&[], "s");
+        i.main_is_dir = true;
+        correct_path_parts(&mut i, PathMode::NoPathsAlt, false, false);
+        assert_eq!(i.path_parts, ["s"]);
     }
 
     #[test]

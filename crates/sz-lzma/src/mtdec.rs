@@ -8,7 +8,7 @@
 //! handed back in submission order.
 
 use std::collections::VecDeque;
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 
 type Job<T> = Box<dyn FnOnce() -> T + Send + 'static>;
 

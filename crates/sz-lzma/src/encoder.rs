@@ -6,8 +6,8 @@
 //! `ICompressSetCoderPropertiesOpt` property: it is applied as `LzmaEnc_SetDataSize` /
 //! `Lzma2Enc_SetDataSize` (the C `SetCoderProperties` ignores it).
 
-use crate::lzma2_enc::{Lzma2Enc, Lzma2EncProps};
 use crate::lzma_enc::{LzmaEnc, LzmaEncProps};
+use crate::lzma2_enc::{Lzma2Enc, Lzma2EncProps};
 use std::io::{Read, Write};
 use sz_core::codec::CoderProps;
 use sz_core::{CoderProgress, CoderPropId, Encoder, PropValue, Result, SzError};
@@ -89,15 +89,15 @@ pub fn set_lzma_prop(id: CoderPropId, prop: &PropValue, ep: &mut LzmaEncProps) -
         ep.reduce_size = *v;
         return Ok(());
     }
-    if id == CoderPropId::DictionarySize {
-        if let PropValue::U64(v) = prop {
-            let v = *v;
-            if v > (1u64 << 32) {
-                return Err(invalid("dictionary size"));
-            }
-            ep.dict_size = if v == 1u64 << 32 { u32::MAX } else { v as u32 };
-            return Ok(());
+    if id == CoderPropId::DictionarySize
+        && let PropValue::U64(v) = prop
+    {
+        let v = *v;
+        if v > (1u64 << 32) {
+            return Err(invalid("dictionary size"));
         }
+        ep.dict_size = if v == 1u64 << 32 { u32::MAX } else { v as u32 };
+        return Ok(());
     }
     let PropValue::U32(v) = prop else { return Err(invalid("type")) };
     let v = *v;
@@ -126,10 +126,10 @@ pub fn set_lzma_prop(id: CoderPropId, prop: &PropValue, ep: &mut LzmaEncProps) -
 fn expected_data_size(props: &CoderProps) -> Option<u64> {
     let mut r = None;
     for (id, v) in props {
-        if *id == CoderPropId::ExpectedDataSize {
-            if let PropValue::U64(x) = v {
-                r = Some(*x);
-            }
+        if *id == CoderPropId::ExpectedDataSize
+            && let PropValue::U64(x) = v
+        {
+            r = Some(*x);
         }
     }
     r
@@ -161,15 +161,23 @@ impl LzmaEncoder {
     pub fn in_processed(&self) -> u64 {
         self.in_processed
     }
+    /// `IsWriteEndMark` (the ZIP handler sets general-purpose flag bit 1 from it).
+    pub fn is_write_end_mark(&self) -> bool {
+        self.enc.is_write_end_mark()
+    }
     /// The 5 property bytes (`WriteCoderProperties`).
     pub fn props_bytes(&self) -> [u8; 5] {
         self.enc.write_properties()
     }
     /// Encodes an in-memory buffer (`LzmaEnc_MemEncode`: direct input, no copying into the
-    /// match finder window).
+    /// match finder window). The expected data size (`LzmaEnc_SetDataSize`, which MemEncode
+    /// sets to `input.len()`) is restored afterwards, so a later `encode` on this object gives
+    /// the same output as on a fresh encoder with the same properties.
     pub fn encode_mem(&mut self, input: &[u8], output: &mut dyn Write, progress: Option<&dyn CoderProgress>) -> Result<()> {
         let eos = self.enc.is_write_end_mark();
+        let expected = self.enc.data_size();
         let r = self.enc.mem_encode(input, output, eos, progress);
+        self.enc.set_data_size(expected);
         self.in_processed = input.len() as u64;
         r
     }

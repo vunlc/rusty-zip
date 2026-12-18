@@ -147,13 +147,7 @@ impl LzhDecoder {
         self.decoder_c.build(&lens, BuildMode::Full)
     }
 
-    fn code_real(
-        &mut self,
-        bs: &mut BitmDecoder,
-        win: &mut OutWindow,
-        mut rem: u32,
-        progress: Option<&dyn CoderProgress>,
-    ) -> Result<bool> {
+    fn code_real(&mut self, bs: &mut BitmDecoder, win: &mut OutWindow, mut rem: u32, progress: Option<&dyn CoderProgress>) -> Result<bool> {
         let mut block_size: u32 = 0;
         while rem != 0 {
             if block_size == 0 {

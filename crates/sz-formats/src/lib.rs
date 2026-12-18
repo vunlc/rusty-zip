@@ -67,7 +67,72 @@ pub mod zstd;
 /// All registered formats.
 pub fn all_formats() -> &'static [ArcInfo] {
     static FORMATS: OnceLock<Vec<ArcInfo>> = OnceLock::new();
-    FORMATS.get_or_init(|| vec![zip::arc_info()])
+    FORMATS.get_or_init(|| {
+        // Order follows `7zz i` (docs/7zz-formats.md): it decides signature-detection priority.
+        // AVB and LVM are not in the reference 7zz build (commented out in Arc_gcc.mak); they go last.
+        let mut v = vec![
+            sevenz::arc_info(),
+            apfs::arc_info(),
+            apm::arc_info(),
+            ar::arc_info(),
+            arj::arc_info(),
+            base64::arc_info(),
+            pe::coff_arc_info(),
+            cab::arc_info(),
+            chm::arc_info(),
+            com::arc_info(),
+            cpio::arc_info(),
+            cramfs::arc_info(),
+            dmg::arc_info(),
+            elf::arc_info(),
+            ext::arc_info(),
+            fat::arc_info(),
+            flv::arc_info(),
+            gpt::arc_info(),
+            hfs::arc_info(),
+            chm::hxs_arc_info(),
+            ihex::arc_info(),
+            iso::arc_info(),
+            lp::arc_info(),
+            lzh::arc_info(),
+            mbr::arc_info(),
+            macho::arc_info(),
+            mslz::arc_info(),
+            mub::arc_info(),
+            ntfs::arc_info(),
+        ];
+        v.push(nsis::arc_info());
+        v.push(pe::pe_arc_info());
+        v.push(ppmd_arc::arc_info());
+        v.push(qcow::arc_info());
+        v.extend(rar::arc_infos());
+        v.push(rpm::arc_info());
+        v.push(swf::arc_info_swf());
+        v.push(swf::arc_info_swfc());
+        v.push(sparse::arc_info());
+        v.push(split::arc_info());
+        v.push(squashfs::arc_info());
+        v.push(pe::te_arc_info());
+        v.extend(uefi::arc_infos());
+        v.push(udf::arc_info());
+        v.push(vdi::arc_info());
+        v.push(vhd::arc_info());
+        v.push(vhdx::arc_info());
+        v.push(vmdk::arc_info());
+        v.push(xar::arc_info());
+        v.push(z::arc_info());
+        v.push(bz2::arc_info());
+        v.push(gz::arc_info());
+        v.extend(lzma::arc_infos());
+        v.push(tar::arc_info());
+        v.push(wim::arc_info());
+        v.push(xz::arc_info());
+        v.push(zip::arc_info());
+        v.push(zstd::arc_info());
+        v.push(avb::arc_info());
+        v.push(lvm::arc_info());
+        v
+    })
 }
 
 /// Finds a format by `-t` name (case-insensitive).

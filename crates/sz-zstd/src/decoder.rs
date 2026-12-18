@@ -218,12 +218,12 @@ impl ZstdDecoder {
                     input.consume(state.in_pos);
                     break 'outer;
                 }
-                if let Some(p) = progress {
-                    if self.in_processed - in_prev >= (1 << 27) || state.out_processed - out_prev >= (1 << 28) {
-                        in_prev = self.in_processed;
-                        out_prev = state.out_processed;
-                        p.progress(in_prev, out_prev)?;
-                    }
+                if let Some(p) = progress
+                    && (self.in_processed - in_prev >= (1 << 27) || state.out_processed - out_prev >= (1 << 28))
+                {
+                    in_prev = self.in_processed;
+                    out_prev = state.out_processed;
+                    p.progress(in_prev, out_prev)?;
                 }
                 if state.in_pos == buf.len() && !read_finished {
                     break;
@@ -244,9 +244,7 @@ impl ZstdDecoder {
             sres = Ok(());
         }
         sres.map_err(map_error)?;
-        if self.finish_mode
-            && (res_info.is_non_finished_frame
-                || out_size.is_some_and(|s| s != written || written != state.out_processed))
+        if self.finish_mode && (res_info.is_non_finished_frame || out_size.is_some_and(|s| s != written || written != state.out_processed))
         {
             return Err(SzError::Data(String::new()));
         }

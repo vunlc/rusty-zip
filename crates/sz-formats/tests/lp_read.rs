@@ -191,7 +191,10 @@ fn lp_vs_7zz() {
         let p = dir.path().join("super.img");
         std::fs::write(&p, &img).unwrap();
         let mut h = open_path(lp::arc_info().create, &p).unwrap();
-        compare_listing(h.as_ref(), &p, "LP", &[]);
+        // 7zz's multi-line printer drops the trailing LF of Comment: compare it separately.
+        let slt = compare_listing(h.as_ref(), &p, "LP", &["Comment"]);
+        let c = prop_str_arc(h.as_ref(), PropId::Comment);
+        assert_eq!(c.trim_end_matches('\n'), slt.arc["Comment"]);
         compare_extract(h.as_mut(), &p, "LP");
         let r = test_all(h.as_mut());
         assert!(r.values().all(|&v| v == OpResult::Ok));

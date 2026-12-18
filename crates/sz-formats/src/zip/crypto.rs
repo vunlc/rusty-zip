@@ -69,8 +69,7 @@ pub fn wz_aes_decoder(strength: u8, password: &[u8], salt: &[u8], verifier: &[u8
     let mut d = WzAesDecoder::with_mode(strength as u32)?;
     // CryptoSetPassword: E_INVALIDARG for passwords longer than 99 bytes
     d.try_set_password(password)?;
-    let pv: [u8; WZ_AES_PWD_VERIF_SIZE] =
-        verifier.try_into().map_err(|_| SzError::Data("WinZip AES header".into()))?;
+    let pv: [u8; WZ_AES_PWD_VERIF_SIZE] = verifier.try_into().map_err(|_| SzError::Data("WinZip AES header".into()))?;
     if !d.read_header(salt, &pv)? {
         return Ok(None);
     }

@@ -9,8 +9,8 @@
 //! * in test mode the data of plain items is not read: tar has no checksum, so 7-Zip's test
 //!   result only depends on whether the data is present, which is checked from the stream size.
 
-use super::input::{is_buf_non_zero, ErrorType, HeaderReader, TarArchive};
-use super::item::{add_opt_spaced, EncodingCharacts, ItemEx, PaxTime};
+use super::input::{ErrorType, HeaderReader, TarArchive, is_buf_non_zero};
+use super::item::{EncodingCharacts, ItemEx, PaxTime, add_opt_spaced};
 use crate::common::handler_out::HandlerTimeOptions;
 use crate::common::item_name_utils::replace_to_os_slashes_remove_tail_slash;
 use crate::common::method_props::parse_prop_to_u32;
@@ -20,11 +20,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use sz_core::error::error_flags;
 use sz_core::stream::{MemInStream, SubInStream};
-use sz_core::time::{prec, FileTime, TICKS_PER_SEC, UNIX_EPOCH_TICKS};
-use sz_core::util::codepage_to_string;
+use sz_core::time::{FileTime, TICKS_PER_SEC, UNIX_EPOCH_TICKS, prec};
 use sz_core::{
-    AskMode, ExtractCallback, InArchive, InStream, InStreamRef, OpResult, OpenCallback, OutArchive, PropId, PropValue,
-    Result, SzError,
+    AskMode, ExtractCallback, InArchive, InStream, InStreamRef, OpResult, OpenCallback, OutArchive, PropId, PropValue, Result, SzError,
 };
 
 /// CP_UTF8.
@@ -134,9 +132,12 @@ fn latin1(s: &[u8]) -> String {
     s.iter().map(|&c| c as char).collect()
 }
 
-/// Converts a tar byte string to text using the code page.
-pub(crate) fn tar_string_to_unicode(s: &[u8], cp: u32) -> String {
-    if cp == CP_UTF8 { String::from_utf8_lossy(s).into_owned() } else { codepage_to_string(s, cp) }
+/// CHandler::TarStringToUnicode: ConvertUTF8ToUnicode for CP_UTF8, else
+/// MultiByteToUnicodeString2(cp). On macOS g_ForceToUTF8 is set (UTF-8 locale), so
+/// MultiByteToUnicodeString2 also does ConvertUTF8ToUnicode whatever the code page is: invalid
+/// bytes become U+EF00 + byte in both cases (checked against 7zz with `-mcp=1252` / `-mcp=437`).
+pub(crate) fn tar_string_to_unicode(s: &[u8], _cp: u32) -> String {
+    crate::common::utf_convert::utf8_to_unicode(s)
 }
 
 impl TarHandler {
@@ -292,13 +293,11 @@ impl TarHandler {
                 add_opt_spaced(&mut s, &self.encoding_characts.get_characts_string());
                 return PropValue::Str(s);
             }
-            PropId::Comment => {
-                if self.arc.pax_global_defined {
-                    let mut s = Vec::new();
-                    self.arc.pax_global.print_to_string(&mut s);
-                    if !s.is_empty() {
-                        return PropValue::Str(latin1(&s));
-                    }
+            PropId::Comment if self.arc.pax_global_defined => {
+                let mut s = Vec::new();
+                self.arc.pax_global.print_to_string(&mut s);
+                if !s.is_empty() {
+                    return PropValue::Str(latin1(&s));
                 }
             }
             _ => {}
@@ -337,9 +336,7 @@ impl TarHandler {
             PropId::GroupId => PropValue::U32(item.gid),
             PropId::DeviceMajor if item.device_major_defined => PropValue::U32(item.device_major),
             PropId::DeviceMinor if item.device_minor_defined => PropValue::U32(item.device_minor),
-            PropId::SymLink if item.is_sym_link() && !item.link_name.is_empty() => {
-                PropValue::Str(self.to_unicode(&item.link_name, false))
-            }
+            PropId::SymLink if item.is_sym_link() && !item.link_name.is_empty() => PropValue::Str(self.to_unicode(&item.link_name, false)),
             PropId::HardLink if item.is_hard_link() && !item.link_name.is_empty() => {
                 PropValue::Str(self.to_unicode(&item.link_name, false))
             }

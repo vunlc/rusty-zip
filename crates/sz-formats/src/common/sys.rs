@@ -22,15 +22,7 @@ pub fn ram_size() -> Option<u64> {
         let mut val: u64 = 0;
         let mut len = std::mem::size_of::<u64>();
         // SAFETY: name is NUL terminated; oldp points to a u64 of `len` bytes.
-        let r = unsafe {
-            sysctlbyname(
-                c"hw.memsize".as_ptr(),
-                (&mut val as *mut u64).cast(),
-                &mut len,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
+        let r = unsafe { sysctlbyname(c"hw.memsize".as_ptr(), (&mut val as *mut u64).cast(), &mut len, std::ptr::null_mut(), 0) };
         if r == 0 && val != 0 { Some(val) } else { None }
     }
     #[cfg(not(target_os = "macos"))]

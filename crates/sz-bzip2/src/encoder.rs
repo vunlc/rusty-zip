@@ -267,12 +267,7 @@ struct ThreadInfo {
 impl ThreadInfo {
     fn new(num_passes: u32) -> Box<Self> {
         Box::new(ThreadInfo {
-            out: MsbfTemp {
-                buf: vec![0u8; BLOCK_MAX * 2 + BLOCK_MAX / 10 + (20 << 10)],
-                pos: 0,
-                bit_pos: 8,
-                cur_byte: 0,
-            },
+            out: MsbfTemp { buf: vec![0u8; BLOCK_MAX * 2 + BLOCK_MAX / 10 + (20 << 10)], pos: 0, bit_pos: 8, cur_byte: 0 },
             mtf_array: vec![0u8; BLOCK_MAX * 2 + 2],
             block_sorter_index: vec![0u32; block_sort_buf_size(BLOCK_MAX)],
             optimize_num_tables: num_passes > 1,
@@ -391,13 +386,12 @@ impl ThreadInfo {
         let start_cur_byte = self.out.cur_byte;
         let mut nt = K_NUM_TABLES_MIN;
         while nt <= K_NUM_TABLES_MAX + 1 {
-            let num_tables: u32;
-            if self.optimize_num_tables {
+            let num_tables: u32 = if self.optimize_num_tables {
                 self.out.set_pos(start_pos);
                 self.out.set_cur_state(start_pos & 7, start_cur_byte);
-                num_tables = if nt <= K_NUM_TABLES_MAX { nt } else { best_num_tables };
+                if nt <= K_NUM_TABLES_MAX { nt } else { best_num_tables }
             } else {
-                num_tables = if num_symbols < 200 {
+                if num_symbols < 200 {
                     2
                 } else if num_symbols < 600 {
                     3
@@ -407,12 +401,12 @@ impl ThreadInfo {
                     5
                 } else {
                     6
-                };
-            }
+                }
+            };
             let nt_us = num_tables as usize;
 
             self.out.write_bits(num_tables, K_NUM_TABLES_BITS);
-            let num_selectors = (num_symbols + K_GROUP_SIZE - 1) / K_GROUP_SIZE;
+            let num_selectors = num_symbols.div_ceil(K_GROUP_SIZE);
             self.out.write_bits(num_selectors, K_NUM_SELECTORS_BITS);
 
             {
@@ -592,7 +586,7 @@ impl ThreadInfo {
         let mut i = 0usize;
         let mut b = block[i] as u32;
         i += 1;
-        crc.update_byte(b);
+        crc.update_byte(b as u8);
         'outer: loop {
             let prev = b;
             for _ in 0..3 {
@@ -601,7 +595,7 @@ impl ThreadInfo {
                 }
                 b = block[i] as u32;
                 i += 1;
-                crc.update_byte(b);
+                crc.update_byte(b as u8);
                 if prev != b {
                     continue 'outer;
                 }
@@ -612,14 +606,14 @@ impl ThreadInfo {
             b = block[i] as u32;
             i += 1;
             for _ in 0..b {
-                crc.update_byte(prev);
+                crc.update_byte(prev as u8);
             }
             if i >= lim {
                 break;
             }
             b = block[i] as u32;
             i += 1;
-            crc.update_byte(b);
+            crc.update_byte(b as u8);
         }
         let crc_res = crc.digest();
         for sh in [24, 16, 8, 0] {
@@ -873,16 +867,11 @@ impl BZip2Encoder {
         Ok(())
     }
 
-    fn code_real(
-        &mut self,
-        input: &mut dyn Read,
-        output: &mut dyn Write,
-        progress: Option<&dyn CoderProgress>,
-    ) -> Result<()> {
+    fn code_real(&mut self, input: &mut dyn Read, output: &mut dyn Write, progress: Option<&dyn CoderProgress>) -> Result<()> {
         self.num_blocks = 0;
         let mut inp = InBuffer::new(input);
         let mut out = BitmEncoder::new(output);
-        let mut combined = CombinedCrc(0);
+        let mut combined = CombinedCrc::new();
 
         out.write_byte(K_AR_SIG0 as u32)?;
         out.write_byte(K_AR_SIG1 as u32)?;
@@ -911,7 +900,7 @@ impl BZip2Encoder {
             out.write_byte(b as u32)?;
         }
         for sh in [24, 16, 8, 0] {
-            out.write_byte((combined.0 >> sh) & 0xFF)?;
+            out.write_byte((combined.digest() >> sh) & 0xFF)?;
         }
         out.flush()?;
         Ok(())
@@ -979,9 +968,7 @@ impl BZip2Encoder {
                     spawned += 1;
                 }
                 let (tx, rx) = mpsc::sync_channel(1);
-                job_tx
-                    .send(EncJob { block, result: tx })
-                    .map_err(|_| SzError::Other("bzip2 encoder thread failed".into()))?;
+                job_tx.send(EncJob { block, result: tx }).map_err(|_| SzError::Other("bzip2 encoder thread failed".into()))?;
                 queue.push_back((rx, inp.processed_size()));
                 while queue.len() > num_workers {
                     finish_one(&mut queue, &mut free_blocks, &mut free_data, out)?;

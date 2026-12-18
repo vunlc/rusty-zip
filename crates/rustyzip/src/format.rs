@@ -55,23 +55,37 @@ pub fn is_right_aligned(p: PropId, sample: &PropValue) -> bool {
     }
 }
 
-/// ConvertUtcFileTimeToString2 (local time) at the given level.
+/// g_Timestamp_Show_UTC (PropVariantConv.cpp): View > time popup > "UTC". Not persisted.
+static SHOW_UTC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn show_utc() -> bool {
+    SHOW_UTC.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_show_utc(v: bool) {
+    SHOW_UTC.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// ConvertUtcFileTimeToString2 at the given level: local time, or UTC with a 'Z' suffix
+/// when "UTC" is checked.
 pub fn time_to_string(t: &FileTime, level: i32) -> String {
-    let (y, mo, d, h, mi, s) = t.to_local_parts();
+    let utc = show_utc();
+    let (y, mo, d, h, mi, s) = if utc { t.to_utc_parts() } else { t.to_local_parts() };
     let mut out = format!("{y:04}-{mo:02}-{d:02}");
-    if level == TS_LEVEL_DAY {
-        return out;
+    if level != TS_LEVEL_DAY {
+        out.push_str(&format!(" {h:02}:{mi:02}"));
     }
-    out.push_str(&format!(" {h:02}:{mi:02}"));
-    if level == TS_LEVEL_MIN {
-        return out;
+    if level > TS_LEVEL_MIN {
+        out.push_str(&format!(":{s:02}"));
     }
-    out.push_str(&format!(":{s:02}"));
     if level > 0 {
         let frac = (t.ticks % sz_core::time::TICKS_PER_SEC) * 100 + t.ns100 as u64;
         let digits = format!("{frac:09}");
         out.push('.');
         out.push_str(&digits[..(level as usize).min(9)]);
+    }
+    if utc {
+        out.push('Z');
     }
     out
 }
@@ -186,16 +200,9 @@ pub fn prop_to_display(p: PropId, v: &PropValue, ts_level: i32) -> String {
         },
         PropValue::I64(x) => x.to_string(),
         PropValue::Bool(b) => if *b { "+" } else { "-" }.to_string(),
-        PropValue::Bytes(b) => {
-            if b.len() > 64 {
-                format!("data:{}", b.len())
-            } else {
-                let upper = b.len() <= 8 && matches!(p, PropId::Crc | PropId::Checksum);
-                b.iter()
-                    .map(|x| if upper { format!("{x:02X}") } else { format!("{x:02x}") })
-                    .collect()
-            }
-        }
+        // Raw properties (IArchiveGetRawProps): hex / "data:N", NT security and reparse decoded
+        // (PropIDUtils.cpp ConvertRawProp...).
+        PropValue::Bytes(b) => sz_ui_common::prop_id_utils::convert_raw_prop_to_string(p, b).replace(['\n', '\r'], " "),
     }
 }
 
@@ -203,6 +210,7 @@ pub fn prop_to_display(p: PropId, v: &PropValue, ts_level: i32) -> String {
 pub fn prop_to_full_string(p: PropId, v: &PropValue) -> String {
     match v {
         PropValue::Time(t) => prop_time_to_string(t, TS_LEVEL_NS),
+        PropValue::Bytes(b) => sz_ui_common::prop_id_utils::convert_raw_prop_to_string(p, b),
         PropValue::U32(_) | PropValue::U64(_) if is_size_prop(p) => {
             // Properties dialog prints plain numbers.
             v.as_u64().unwrap_or(0).to_string()
@@ -214,11 +222,7 @@ pub fn prop_to_full_string(p: PropId, v: &PropValue) -> String {
 /// Upper-cases one char like MyCharUpper (simple case mapping).
 #[inline]
 fn char_upper(c: char) -> char {
-    if c.is_ascii() {
-        c.to_ascii_uppercase()
-    } else {
-        c.to_uppercase().next().unwrap_or(c)
-    }
+    if c.is_ascii() { c.to_ascii_uppercase() } else { c.to_uppercase().next().unwrap_or(c) }
 }
 
 /// CompareFileNames_ForFolderList: case-insensitive, digit runs compared numerically.

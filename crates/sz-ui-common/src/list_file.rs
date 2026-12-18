@@ -38,7 +38,9 @@ pub fn read_names_from_list_file(path: &Path, code_page: u32) -> Result<Vec<Stri
             return Err(ListFileError::Incorrect);
         }
         let units: Vec<u16> = data
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| if code_page == CP_UTF16LE { u16::from_le_bytes([c[0], c[1]]) } else { u16::from_be_bytes([c[0], c[1]]) })
             .collect();
         if units.contains(&0) {
@@ -56,7 +58,16 @@ pub fn read_names_from_list_file(path: &Path, code_page: u32) -> Result<Vec<Stri
                 Err(_) => return Err(ListFileError::Incorrect),
             }
         } else {
-            sz_core::util::codepage_to_string(&data, if code_page == CP_OEMCP { 437 } else if code_page == CP_ACP { 1252 } else { code_page })
+            sz_core::util::codepage_to_string(
+                &data,
+                if code_page == CP_OEMCP {
+                    437
+                } else if code_page == CP_ACP {
+                    1252
+                } else {
+                    code_page
+                },
+            )
         }
     };
     let mut strings = Vec::new();

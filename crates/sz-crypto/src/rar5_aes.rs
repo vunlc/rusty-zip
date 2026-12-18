@@ -154,11 +154,7 @@ impl Rar5AesDecoder {
                 self.can_check = p[..RAR5_PSW_CHECK_SIZE32 * 4].iter().any(|&b| b != 0);
             }
         }
-        if self.key.num_iterations_log <= K_NUM_ITERATIONS_LOG_MAX {
-            Ok(())
-        } else {
-            Err(uns())
-        }
+        if self.key.num_iterations_log <= K_NUM_ITERATIONS_LOG_MAX { Ok(()) } else { Err(uns()) }
     }
 
     /// `CDecoder::SetPassword` (UTF-8 bytes for RAR5).
@@ -176,13 +172,14 @@ impl Rar5AesDecoder {
         if self.key.need_calc {
             {
                 let g = G_KEY.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(gk) = g.as_ref() {
-                    if !gk.need_calc && self.key.is_key_equal_to(gk) {
-                        self.key.key32 = gk.key32;
-                        self.key.hash_key32 = gk.hash_key32;
-                        self.key.check_calced32 = gk.check_calced32;
-                        self.key.need_calc = false;
-                    }
+                if let Some(gk) = g.as_ref()
+                    && !gk.need_calc
+                    && self.key.is_key_equal_to(gk)
+                {
+                    self.key.key32 = gk.key32;
+                    self.key.hash_key32 = gk.hash_key32;
+                    self.key.check_calced32 = gk.check_calced32;
+                    self.key.need_calc = false;
                 }
             }
             if self.key.need_calc {

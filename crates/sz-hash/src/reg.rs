@@ -7,17 +7,17 @@
 //! 7-Zip's `HashHexToString` prints digests of <= 8 bytes as that little-endian number in
 //! upper-case hex (so "123456789" shows `CBF43926`), longer digests as lower-case hex bytes.
 
-use sz_core::codec::Hasher;
 use sz_core::HashInfo;
+use sz_core::codec::Hasher;
 
 use crate::blake2sp::Blake2sp;
 use crate::bzip2_crc::Cksum;
-use crate::crc32::{crc_update, CRC_INIT_VAL};
+use crate::crc32::{CRC_INIT_VAL, crc_update};
 use crate::crc64::crc64_update;
 use crate::md5::Md5;
 use crate::sha1::Sha1;
+use crate::sha3::{Sha3, sha3_block_size_from_digest_size};
 use crate::sha256::Sha256;
-use crate::sha3::{sha3_block_size_from_digest_size, Sha3};
 use crate::sha512::Sha512;
 use crate::xxh64::Xxh64;
 

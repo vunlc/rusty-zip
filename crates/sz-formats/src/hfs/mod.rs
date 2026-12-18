@@ -4,7 +4,7 @@
 pub mod decmpfs;
 pub mod handler;
 
-pub use handler::{is_arc_hfs, HfsHandler};
+pub use handler::{HfsHandler, is_arc_hfs};
 
 use sz_core::registry::arc_flags;
 use sz_core::{ArcInfo, InArchive};

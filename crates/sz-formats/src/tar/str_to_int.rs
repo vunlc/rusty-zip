@@ -1,4 +1,4 @@
-//! Port of the parts of 7z2606-src/CPP/Common/StringToInt.cpp used by the tar / cpio / ar
+//! Port of 7z2606-src/CPP/Common/StringToInt.cpp: the parts used by the tar / cpio / ar
 //! handlers (byte-string variants). Each function returns `(value, end)` where `end` is the
 //! index of the first unparsed byte; on overflow the value is 0 and `end` is 0 (like 7-Zip,
 //! which leaves `*end = s`).

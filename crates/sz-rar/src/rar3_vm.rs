@@ -213,11 +213,7 @@ impl Vm {
             self.mem[g..g + global_size as usize].copy_from_slice(&init_state.global_data[..global_size as usize]);
         }
         // StaticData is always empty without the generic VM.
-        let res = if prg.standard_filter_index >= 0 {
-            self.execute_standard_filter(prg.standard_filter_index as usize)
-        } else {
-            false
-        };
+        let res = if prg.standard_filter_index >= 0 { self.execute_standard_filter(prg.standard_filter_index as usize) } else { false };
         let mut new_block_pos = self.fixed_global(global_offset::BLOCK_POS) & K_SPACE_MASK;
         let mut new_block_size = self.fixed_global(global_offset::BLOCK_SIZE) & K_SPACE_MASK;
         if new_block_pos + new_block_size >= K_SPACE_SIZE {
@@ -251,7 +247,7 @@ impl Vm {
                 delta_decode(&mut self.mem, data_size, num_channels);
             }
             StdFilter::Rgb => {
-                if data_size >= K_GLOBAL_OFFSET / 2 || data_size < 3 {
+                if !(3..K_GLOBAL_OFFSET / 2).contains(&data_size) {
                     return false;
                 }
                 let width = self.r[0];
@@ -369,9 +365,8 @@ fn rgb_decode(mem: &mut [u8], data_size: u32, width: u32, pos_r: u32) {
         let mut prev_byte = 0u8;
         let mut i = cur_channel;
         while i < ds {
-            let predicted: u32;
-            if i < width {
-                predicted = prev_byte as u32;
+            let predicted: u32 = if i < width {
+                prev_byte as u32
             } else {
                 let upper_left_byte = dest[i - width] as u32;
                 let upper_byte = dest[i - width + 3] as u32;
@@ -379,14 +374,14 @@ fn rgb_decode(mem: &mut [u8], data_size: u32, width: u32, pos_r: u32) {
                 let pa = (pred.wrapping_sub(prev_byte as u32) as i32).unsigned_abs();
                 let pb = (pred.wrapping_sub(upper_byte) as i32).unsigned_abs();
                 let pc = (pred.wrapping_sub(upper_left_byte) as i32).unsigned_abs();
-                predicted = if pa <= pb && pa <= pc {
+                if pa <= pb && pa <= pc {
                     prev_byte as u32
                 } else if pb <= pc {
                     upper_byte
                 } else {
                     upper_left_byte
-                };
-            }
+                }
+            };
             prev_byte = (predicted as u8).wrapping_sub(src[s]);
             s += 1;
             dest[i] = prev_byte;
@@ -414,7 +409,8 @@ fn audio_decode(mem: &mut [u8], data_size: u32, num_channels: u32) {
         let mut prev_byte: u32 = 0;
         let mut prev_delta: u32 = 0;
         let mut dif = [0u32; 7];
-        let (mut d1, mut d2, mut d3): (i32, i32, i32) = (0, 0, 0);
+        let (mut d1, mut d2): (i32, i32) = (0, 0);
+        let mut d3: i32;
         let (mut k1, mut k2, mut k3): (i32, i32, i32) = (0, 0, 0);
         let mut i = cur_channel;
         let mut byte_count: u32 = 0;
@@ -478,16 +474,14 @@ mod tests {
         let data = [0b1011_0011u8, 0b0101_0101];
         let mut d = MemBitDecoder::new(&data);
         assert_eq!(d.read_bits(3), 0b101);
-        assert_eq!(d.read_bits(7), 0b1_0011_01);
+        assert_eq!(d.read_bits(7), 0b100_1101);
         assert_eq!(d.read_bits(10), 0b01_0101 << 4);
     }
 
     #[test]
     fn delta_filter() {
         let mut vm = Vm::new();
-        let mut prg = Program::default();
-        prg.standard_filter_index = 3; // DELTA
-        prg.is_supported = true;
+        let prg = Program { standard_filter_index: 3, is_supported: true }; // DELTA
         let mut st = ProgramInitState::default();
         st.init_r[0] = 1;
         st.init_r[4] = 4;

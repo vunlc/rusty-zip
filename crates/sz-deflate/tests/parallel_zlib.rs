@@ -6,10 +6,8 @@ use common::*;
 use sz_core::codec::{decode_to_vec, encode_to_vec};
 use sz_core::{CoderPropId, Decoder, Encoder, PropValue, SzError};
 use sz_deflate::zlib::adler32_update;
-use sz_deflate::{
-    compress_chunk, compress_parallel, DeflateDecoder, DeflateEncoder, DeflateProps, ZlibDecoder, ZlibEncoder,
-};
-use sz_testutil::{gen_data, DataKind};
+use sz_deflate::{DeflateDecoder, DeflateEncoder, DeflateProps, ZlibDecoder, ZlibEncoder, compress_chunk, compress_parallel};
+use sz_testutil::{DataKind, gen_data};
 
 fn par(data: &[u8], level: u32, threads: usize, chunk: usize) -> (Vec<u8>, sz_deflate::ParallelDeflateResult) {
     let mut out = Vec::new();

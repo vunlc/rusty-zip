@@ -7,7 +7,7 @@ use std::path::Path;
 use sz_core::codec::{decode_to_vec, encode_to_vec};
 use sz_core::{CoderPropId, Decoder, Encoder, PropValue};
 use sz_ppmd::*;
-use sz_testutil::{gen_data, reference_7zz, run_7zz, DataKind};
+use sz_testutil::{DataKind, gen_data, reference_7zz, run_7zz};
 
 fn tmpdir(tag: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("sz-ppmd-{tag}-{}", std::process::id()));
@@ -120,11 +120,8 @@ fn ppmd7_levels_byte_identical_with_7zz() {
         let arc = make_archive(&dir, "lvl", &data, &["a", "-t7z", "-m0=PPMd", &mx, "-mhc=off", "-mmt=1", "-bd", "-bso0"]);
         let (packed, props) = parse_7z(&arc);
         let mut enc = Ppmd7Encoder::new();
-        enc.set_props(&[
-            (CoderPropId::Level, PropValue::U32(level)),
-            (CoderPropId::ReduceSize, PropValue::U64(data.len() as u64)),
-        ])
-        .unwrap();
+        enc.set_props(&[(CoderPropId::Level, PropValue::U32(level)), (CoderPropId::ReduceSize, PropValue::U64(data.len() as u64))])
+            .unwrap();
         assert_eq!(enc.props(), props, "props mismatch level {level}");
         let ours = encode_to_vec(&mut enc, &data).unwrap();
         assert!(ours == packed, "byte mismatch level {level}");
@@ -144,10 +141,7 @@ fn zip_ppmd_byte_identical_with_7zz() {
         (vec![], vec![]),
         (
             vec!["-mmem=1m", "-mo=16"],
-            vec![
-                (CoderPropId::UsedMemorySize, PropValue::U32(1 << 20)),
-                (CoderPropId::Order, PropValue::U32(16)),
-            ],
+            vec![(CoderPropId::UsedMemorySize, PropValue::U32(1 << 20)), (CoderPropId::Order, PropValue::U32(16))],
         ),
         (vec!["-mmem=1m", "-mo=3"], vec![(CoderPropId::UsedMemorySize, PropValue::U32(1 << 20)), (CoderPropId::Order, PropValue::U32(3))]),
     ];

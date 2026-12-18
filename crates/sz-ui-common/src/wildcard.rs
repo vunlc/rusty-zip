@@ -254,11 +254,8 @@ impl CensorItem {
             let mut ok = true;
             for (i, p) in self.path_parts.iter().enumerate() {
                 let name = &path_parts[i + d as usize];
-                let m = if self.wildcard_matching {
-                    does_wildcard_match_name(p, name)
-                } else {
-                    compare_file_names(p, name) == Ordering::Equal
-                };
+                let m =
+                    if self.wildcard_matching { does_wildcard_match_name(p, name) } else { compare_file_names(p, name) == Ordering::Equal };
                 if !m {
                     ok = false;
                     break;
@@ -304,11 +301,7 @@ impl CensorNode {
     }
 
     pub fn are_all_allowed(&self) -> bool {
-        if !self.name.is_empty()
-            || !self.sub_nodes.is_empty()
-            || !self.exclude_items.is_empty()
-            || self.include_items.len() != 1
-        {
+        if !self.name.is_empty() || !self.sub_nodes.is_empty() || !self.exclude_items.is_empty() || self.include_items.len() != 1 {
             return false;
         }
         self.include_items[0].are_all_allowed()
@@ -343,13 +336,7 @@ impl CensorNode {
 
     /// Add_Wildcard.
     pub fn add_wildcard(&mut self) {
-        let item = CensorItem {
-            path_parts: vec!["*".into()],
-            recursive: false,
-            for_file: true,
-            for_dir: true,
-            wildcard_matching: true,
-        };
+        let item = CensorItem { path_parts: vec!["*".into()], recursive: false, for_file: true, for_dir: true, wildcard_matching: true };
         self.add_item(true, item, -1);
     }
 
@@ -373,12 +360,11 @@ impl CensorNode {
         if self.check_path_current(false, parts, is_file) {
             return Some(false);
         }
-        if parts.len() > 1 {
-            if let Some(index) = self.find_sub_node(&parts[0]) {
-                if let Some(r) = self.sub_nodes[index].check_path_vect(&parts[1..], is_file) {
-                    return Some(r);
-                }
-            }
+        if parts.len() > 1
+            && let Some(index) = self.find_sub_node(&parts[0])
+            && let Some(r) = self.sub_nodes[index].check_path_vect(&parts[1..], is_file)
+        {
+            return Some(r);
         }
         if self.check_path_current(true, parts, is_file) { Some(true) } else { None }
     }
@@ -547,13 +533,8 @@ impl Censor {
             props2.recursive = false;
         }
 
-        let item = CensorItem {
-            path_parts: parts,
-            for_dir,
-            for_file,
-            recursive: props2.recursive,
-            wildcard_matching: props2.wildcard_matching,
-        };
+        let item =
+            CensorItem { path_parts: parts, for_dir, for_file, recursive: props2.recursive, wildcard_matching: props2.wildcard_matching };
         self.pairs[index].head.add_item(include, item, ignore_wildcard_index);
         Ok(())
     }

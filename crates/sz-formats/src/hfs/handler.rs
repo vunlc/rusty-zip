@@ -1,15 +1,12 @@
 //! Port of 7z2606-src/CPP/7zip/Archive/HfsHandler.cpp (CDatabase, CHandler).
 
-use super::decmpfs::{methods_mask_to_prop, CompressHeader, DecmpfsDecoder};
+use super::decmpfs::{CompressHeader, DecmpfsDecoder, methods_mask_to_prop};
 use std::sync::Arc;
 use sz_core::error::error_flags;
 use sz_core::registry::IsArcResult;
 use sz_core::stream::{InStream, InStreamReader};
 use sz_core::time::{local_offset_secs, prec};
-use sz_core::{
-    AskMode, ExtractCallback, FileTime, InArchive, InStreamRef, OpResult, OpenCallback, PropId, PropValue, Result,
-    SzError,
-};
+use sz_core::{AskMode, ExtractCallback, FileTime, InArchive, InStreamRef, OpResult, OpenCallback, PropId, PropValue, Result, SzError};
 
 #[inline]
 fn get16(p: &[u8], off: usize) -> u32 {
@@ -334,9 +331,7 @@ pub fn is_arc_hfs(p: &[u8]) -> IsArcResult {
     }
     let p = &p[HEADER_PAD_SIZE..];
     let sig = get_ui32(p, 0);
-    if sig != SIG_LE32_HFSP_VER4
-        && sig != SIG_LE32_HFSX_VER5
-        && ((sig & 0xFFFF) != SIG_LE16_HFS_BD || get_ui16(p, 0x7c) != SIG_LE16_HPLUS)
+    if sig != SIG_LE32_HFSP_VER4 && sig != SIG_LE32_HFSX_VER5 && ((sig & 0xFFFF) != SIG_LE16_HFS_BD || get_ui16(p, 0x7c) != SIG_LE16_HPLUS)
     {
         return IsArcResult::No;
     }
@@ -519,13 +514,13 @@ impl Database {
                 let start_block = get32(r, 8);
                 let r = &r[2 + KEY_LEN..];
                 let mut need_new = true;
-                if let Some(e) = ov.last() {
-                    if e.id == id {
-                        if end_block != start_block {
-                            return Err(OpenErr::False);
-                        }
-                        need_new = false;
+                if let Some(e) = ov.last()
+                    && e.id == id
+                {
+                    if end_block != start_block {
+                        return Err(OpenErr::False);
                     }
+                    need_new = false;
                 }
                 if need_new {
                     ov.push(IdExtents { id, start_block, extents: Vec::new() });
@@ -603,7 +598,7 @@ impl Database {
                 }
                 let record_type = get32(r, 0);
                 if (self.attrs.len() & 0xFFF) == 0 {
-                    cb.set_completed(0)?;
+                    cb.open_set_completed(Some(0), None)?;
                 }
                 if self.attrs.len() >= (1usize << 31) {
                     return Err(OpenErr::False);
@@ -665,13 +660,7 @@ impl Database {
     }
 
     /// LoadCatalog.
-    fn load_catalog(
-        &mut self,
-        fork: &Fork,
-        overflow: &[Vec<IdExtents>; 2],
-        stream: &dyn InStream,
-        cb: &dyn OpenCallback,
-    ) -> OResult<()> {
+    fn load_catalog(&mut self, fork: &Fork, overflow: &[Vec<IdExtents>; 2], stream: &dyn InStream, cb: &dyn OpenCallback) -> OResult<()> {
         let buf = self.read_file(fork, stream)?;
         let hr = HeaderRec::parse2(&buf)?;
         let mut id_to_index: Vec<(u32, usize)> = Vec::new();
@@ -780,15 +769,13 @@ impl Database {
                         self.headers_error = true;
                     }
                     item.resource_fork.parse(&r[FORK_REC_SIZE..]);
-                    if !item.resource_fork.is_empty()
-                        && !item.resource_fork.upgrade_and_test(&overflow[1], item.id, bsl)
-                    {
+                    if !item.resource_fork.is_empty() && !item.resource_fork.upgrade_and_test(&overflow[1], item.id, bsl) {
                         self.headers_error = true;
                     }
                 }
                 self.items.push(item);
                 if (self.items.len() & 0xFFF) == 0 {
-                    cb.set_completed(self.items.len() as u64)?;
+                    cb.open_set_completed(Some(self.items.len() as u64), None)?;
                 }
             }
             node = desc.f_link;
@@ -939,7 +926,7 @@ impl Database {
             return Err(OpenErr::False);
         }
         self.arc_file_size = stream.size()?;
-        cb.set_total(h.num_files as u64 + h.num_folders as u64 + 1);
+        cb.open_set_total(Some(h.num_files as u64 + h.num_folders as u64 + 1), None);
         h.num_blocks = get32(p, 0x2C);
         h.num_free_blocks = get32(p, 0x30);
         self.header = h;
@@ -1023,8 +1010,7 @@ const PROPS: &[PropId] = &[
     PropId::Method,
 ];
 
-const ARC_PROPS: &[PropId] =
-    &[PropId::Method, PropId::Characts, PropId::ClusterSize, PropId::FreeSpace, PropId::CTime, PropId::MTime];
+const ARC_PROPS: &[PropId] = &[PropId::Method, PropId::Characts, PropId::ClusterSize, PropId::FreeSpace, PropId::CTime, PropId::MTime];
 
 /// Read buffer for extraction (the original uses 64 KiB; bigger sequential reads are faster
 /// and give identical results).
@@ -1242,10 +1228,7 @@ impl InArchive for HfsHandler {
             PropId::CTime => {
                 if h.ctime != 0 {
                     // LocalFileTimeToFileTime (non-Windows MyWindows.cpp: bias of the current time)
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_secs() as i64)
-                        .unwrap_or(0);
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
                     let bias = -local_offset_secs(now);
                     let v = (hfs_time_to_ticks(h.ctime) as i64).wrapping_add(bias * 10_000_000) as u64;
                     PropValue::Time(FileTime::with_prec(v, prec::BASE))
@@ -1275,6 +1258,11 @@ impl InArchive for HfsHandler {
 
     fn archive_prop_ids(&self) -> &[PropId] {
         ARC_PROPS
+    }
+
+    fn item_parent(&self, index: u32) -> Option<(u32, bool)> {
+        let r = self.db.refs.get(index as usize)?;
+        u32::try_from(r.parent).ok().map(|p| (p, r.is_alt_stream()))
     }
 
     fn extract(&mut self, indices: Option<&[u32]>, test: bool, cb: &dyn ExtractCallback) -> Result<()> {
@@ -1353,15 +1341,7 @@ impl InArchive for HfsHandler {
                     let mut reader = fork_stream.map(|s| std::io::BufReader::with_capacity(1 << 17, InStreamReader::new(s)));
                     let fork_read: Option<&mut dyn std::io::Read> = reader.as_mut().map(|r| r as &mut dyn std::io::Read);
                     let w: Option<&mut dyn std::io::Write> = out.as_mut().map(|w| w as &mut dyn std::io::Write);
-                    op_res = decoder.extract(
-                        fork_read,
-                        w,
-                        fork_size,
-                        &item.compress_header,
-                        decmpfs_data,
-                        current_total,
-                        cb,
-                    )?;
+                    op_res = decoder.extract(fork_read, w, fork_size, &item.compress_header, decmpfs_data, current_total, cb)?;
                 }
             } else if item.compress_header.is_correct {
                 op_res = OpResult::UnsupportedMethod;

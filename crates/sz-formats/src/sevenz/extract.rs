@@ -10,8 +10,8 @@ use super::input::CryptoVars;
 use super::item::{DbEx, NUM_NO_INDEX};
 use crate::common::crc::crc32_update;
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use sz_core::codec::CoderProgress;
 use sz_core::stream::InStreamRef;
 use sz_core::util::get_u32;
@@ -75,11 +75,7 @@ impl<'a> FolderOutStream<'a> {
             Some(ix) => ix[0],
             None => self.file_index,
         };
-        let mut ask = if self.file_index == next {
-            if self.test_mode { AskMode::Test } else { AskMode::Extract }
-        } else {
-            AskMode::Skip
-        };
+        let mut ask = if self.file_index == next { if self.test_mode { AskMode::Test } else { AskMode::Extract } } else { AskMode::Skip };
         let anti = self.db.is_item_anti(self.file_index as usize);
         if is_corrupted && ask == AskMode::Extract && !anti && !fi.is_dir {
             ask = AskMode::Test;
@@ -356,7 +352,13 @@ pub(crate) fn extract(env: &ExtractEnv, indices: Option<&[u32]>, test: bool, cb:
                 unpacked += db.files[k as usize].size;
             }
         }
-        jobs.push(Job { folder, start_file: file_index, idx: if all { None } else { Some((i, i + num_solid)) }, num_files: num_solid, unpacked });
+        jobs.push(Job {
+            folder,
+            start_file: file_index,
+            idx: if all { None } else { Some((i, i + num_solid)) },
+            num_files: num_solid,
+            unpacked,
+        });
         i += num_solid;
     }
 
@@ -392,7 +394,12 @@ pub(crate) fn extract(env: &ExtractEnv, indices: Option<&[u32]>, test: bool, cb:
     let by_mem = (env.mem_usage / max_mem.max(1)).max(1);
     let workers = (num_threads as u64).min(by_mem).min(folder_jobs as u64).max(1) as usize;
     let dec_threads = (num_threads as usize / workers).max(1) as u32;
-    let params = DecodeParams { get_password: Some(&get_password), mt_mode: dec_threads > 1, num_threads: dec_threads, mem_usage: env.mem_usage / workers as u64 };
+    let params = DecodeParams {
+        get_password: Some(&get_password),
+        mt_mode: dec_threads > 1,
+        num_threads: dec_threads,
+        mem_usage: env.mem_usage / workers as u64,
+    };
     let abort = AtomicBool::new(false);
     let first_err: Mutex<Option<SzError>> = Mutex::new(None);
     let pool = rayon::ThreadPoolBuilder::new().num_threads(workers).build().map_err(|e| SzError::Other(e.to_string()))?;
@@ -416,10 +423,10 @@ pub(crate) fn extract(env: &ExtractEnv, indices: Option<&[u32]>, test: bool, cb:
             }
             if let Err(e) = r {
                 abort.store(true, Ordering::Relaxed);
-                if let Ok(mut g) = first_err.lock() {
-                    if g.is_none() || matches!(g.as_ref(), Some(SzError::Aborted)) {
-                        *g = Some(e);
-                    }
+                if let Ok(mut g) = first_err.lock()
+                    && (g.is_none() || matches!(g.as_ref(), Some(SzError::Aborted)))
+                {
+                    *g = Some(e);
                 }
             }
         });
@@ -444,8 +451,8 @@ fn run_job(
     let db = env.db;
     let mut fos = FolderOutStream::new(db, cb, test, env.check_crc);
     let ix = job.idx.map(|(a, b)| &indices.unwrap()[a..b]);
-    let encrypted = job.folder != NUM_NO_INDEX
-        && db.folders.parse_folder_ex(job.folder as usize).map(|f| f.is_encrypted()).unwrap_or(false);
+    let encrypted =
+        job.folder != NUM_NO_INDEX && db.folders.parse_folder_ex(job.folder as usize).map(|f| f.is_encrypted()).unwrap_or(false);
     fos.init(job.start_file, ix, job.num_files, encrypted)?;
     if fos.was_writing_finished() {
         return Ok(());
@@ -458,14 +465,32 @@ fn run_job(
     let res = if job.unpacked < folder_size {
         // Partial unpack (fullUnpack = false): stop decoding after the last requested file.
         let mut cut = CutWriter { inner: &mut fos, rem: job.unpacked };
-        let r = decoder.decode(env.stream, db.arc_info.data_start_position, &db.folders, job.folder as usize, &mut cut, progress, params, &mut crypto);
+        let r = decoder.decode(
+            env.stream,
+            db.arc_info.data_start_position,
+            &db.folders,
+            job.folder as usize,
+            &mut cut,
+            progress,
+            params,
+            &mut crypto,
+        );
         match r {
             Err(e) if super::mixer::is_cut(&e) => Ok(false),
             Ok(_) => Ok(false),
             r => r,
         }
     } else {
-        decoder.decode(env.stream, db.arc_info.data_start_position, &db.folders, job.folder as usize, &mut fos, progress, params, &mut crypto)
+        decoder.decode(
+            env.stream,
+            db.arc_info.data_start_position,
+            &db.folders,
+            job.folder as usize,
+            &mut fos,
+            progress,
+            params,
+            &mut crypto,
+        )
     };
     finish_folder(&mut fos, res)
 }

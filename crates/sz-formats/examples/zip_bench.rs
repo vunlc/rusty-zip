@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::Instant;
-use sz_core::{AskMode, ExtractCallback, FileTime, InArchive, InStreamRef, OpResult, OutArchive, PropId, PropValue, UpdateCallback, UpdateItem};
+use sz_core::{
+    AskMode, ExtractCallback, FileTime, InArchive, InStreamRef, OpResult, OutArchive, PropId, PropValue, UpdateCallback, UpdateItem,
+};
 use sz_formats::zip::ZipHandler;
 
 struct Row {
@@ -207,7 +209,10 @@ fn main() {
     let sevenzz = sz_testutil::reference_7zz();
     let ditto = Path::new("/usr/bin/ditto").exists() && !skip_ditto;
     std::fs::create_dir_all(&work).unwrap();
-    let sets = [(format!("{small} x ~4 KiB text"), work.join(format!("small{small}")), true), (format!("1 x {big_mib} MiB mixed"), work.join(format!("big{big_mib}")), false)];
+    let sets = [
+        (format!("{small} x ~4 KiB text"), work.join(format!("small{small}")), true),
+        (format!("1 x {big_mib} MiB mixed"), work.join(format!("big{big_mib}")), false),
+    ];
     let mut rows = Vec::new();
     for (label, src, is_small) in &sets {
         let marker = src.with_extension("done");
@@ -244,7 +249,8 @@ fn main() {
         let a7 = out.join("7zz.zip");
         if let Some(z) = &sevenzz {
             let a71 = out.join("7zz1.zip");
-            let t = time(|| run(Command::new(z).args(["a", "-tzip", "-mx=5", "-mmt=1", "-bd", "-bso0"]).arg(&a71).arg(".").current_dir(src)));
+            let t =
+                time(|| run(Command::new(z).args(["a", "-tzip", "-mx=5", "-mmt=1", "-bd", "-bso0"]).arg(&a71).arg(".").current_dir(src)));
             push("compress", "7zz -mx=5 -mmt=1".into(), t, size_of(&a71));
             // item order of `7zz a .` (directory enumeration order) can differ from ours
             if std::fs::read(&a71).unwrap() == std::fs::read(&a1).unwrap() {

@@ -17,21 +17,21 @@ pub mod wz_aes;
 pub mod zip_crypto;
 pub mod zip_strong;
 
-pub use aes::{aes_hw_supported, AesCbcDecoder, AesCbcEncoder, AesCtr, AesState, AES_BLOCK_SIZE};
-pub use hmac::{hmac_sha1, hmac_sha256, HmacSha1, HmacSha256};
+pub use aes::{AES_BLOCK_SIZE, AesCbcDecoder, AesCbcEncoder, AesCtr, AesState, aes_hw_supported};
+pub use hmac::{HmacSha1, HmacSha256, hmac_sha1, hmac_sha256};
 pub use pbkdf2::pbkdf2_hmac_sha1;
 pub use rand_gen::RandGen;
-pub use rar20::Rar20Decoder;
-pub use rar5_aes::Rar5AesDecoder;
 pub use rar_aes::Rar3AesDecoder;
-pub use seven_z_aes::{SevenZAesDecoder, SevenZAesEncoder, SEVEN_Z_AES_METHOD_ID};
-pub use wz_aes::{WzAesDecoder, WzAesEncoder, WZ_AES_MAC_SIZE, WZ_AES_PWD_VERIF_SIZE};
-pub use zip_crypto::{ZipCryptoDecoder, ZipCryptoEncoder, ZIP_CRYPTO_HEADER_SIZE};
+pub use rar5_aes::Rar5AesDecoder;
+pub use rar20::Rar20Decoder;
+pub use seven_z_aes::{SEVEN_Z_AES_METHOD_ID, SevenZAesDecoder, SevenZAesEncoder};
+pub use wz_aes::{WZ_AES_MAC_SIZE, WZ_AES_PWD_VERIF_SIZE, WzAesDecoder, WzAesEncoder};
+pub use zip_crypto::{ZIP_CRYPTO_HEADER_SIZE, ZipCryptoDecoder, ZipCryptoEncoder};
 pub use zip_strong::ZipStrongDecoder;
 
+use sz_core::CodecInfo;
 use sz_core::codec::Filter;
 use sz_core::registry::CoderFactory;
-use sz_core::CodecInfo;
 
 fn new_aes_dec() -> Box<dyn Filter> {
     Box::new(SevenZAesDecoder::new())

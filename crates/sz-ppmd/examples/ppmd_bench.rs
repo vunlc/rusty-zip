@@ -19,8 +19,13 @@ fn main() {
         let (e, d) = run(&data, kind, level);
         best = (best.0.min(e), best.1.min(d));
     }
-    println!("{kind} level {level}: best encode {:.3}s ({:.1} MB/s), best decode {:.3}s ({:.1} MB/s)",
-        best.0, data.len() as f64 / 1e6 / best.0, best.1, data.len() as f64 / 1e6 / best.1);
+    println!(
+        "{kind} level {level}: best encode {:.3}s ({:.1} MB/s), best decode {:.3}s ({:.1} MB/s)",
+        best.0,
+        data.len() as f64 / 1e6 / best.0,
+        best.1,
+        data.len() as f64 / 1e6 / best.1
+    );
 }
 
 fn run(data: &[u8], kind: &str, level: u32) -> (f64, f64) {

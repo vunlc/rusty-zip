@@ -170,11 +170,7 @@ pub fn run_rust(c: &Cfg, data: &[u8]) -> Vec<u8> {
 }
 
 fn corpus() -> Vec<(String, Vec<u8>)> {
-    let mut v = vec![
-        ("empty".to_string(), vec![]),
-        ("one".to_string(), vec![7u8]),
-        ("four".to_string(), b"abab".to_vec()),
-    ];
+    let mut v = vec![("empty".to_string(), vec![]), ("one".to_string(), vec![7u8]), ("four".to_string(), b"abab".to_vec())];
     for (k, n) in [
         (DataKind::Text, 300_000usize),
         (DataKind::Mixed, 400_000),
@@ -196,12 +192,7 @@ fn check(exe: &PathBuf, c: Cfg) {
         let r = run_rust(&c, &data);
         let cr = run_c(exe, &c, &data);
         if r != cr {
-            panic!(
-                "mismatch {c:?} data={name}: rust {} bytes, C {} bytes, first diff at byte {}",
-                r.len(),
-                cr.len(),
-                first_diff(&r, &cr)
-            );
+            panic!("mismatch {c:?} data={name}: rust {} bytes, C {} bytes, first diff at byte {}", r.len(), cr.len(), first_diff(&r, &cr));
         }
     }
 }
@@ -238,10 +229,7 @@ fn st_modes_match_c() {
     // deflate variants
     for bt in [true, false] {
         check(&exe, Cfg { zip: true, bt, nhb: 3, nhb_min: 3, hist: 32 * 1024, mml: 258, cut: 24, ..BASE });
-        check(
-            &exe,
-            Cfg { zip: true, bt, nhb: 3, nhb_min: 3, hist: 32 * 1024, mml: 258, cut: 24, chunk: 5000, ..BASE },
-        );
+        check(&exe, Cfg { zip: true, bt, nhb: 3, nhb_min: 3, hist: 32 * 1024, mml: 258, cut: 24, chunk: 5000, ..BASE });
     }
 }
 

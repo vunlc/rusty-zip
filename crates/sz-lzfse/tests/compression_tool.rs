@@ -4,8 +4,8 @@
 use std::path::Path;
 use std::process::Command;
 use sz_core::Decoder;
-use sz_lzfse::{lzfse_decode_slice, LzfseDecoder};
-use sz_testutil::{gen_data, small_corpus, DataKind};
+use sz_lzfse::{LzfseDecoder, lzfse_decode_slice};
+use sz_testutil::{DataKind, gen_data, small_corpus};
 
 fn encode(data: &[u8], dir: &Path, name: &str) -> Option<Vec<u8>> {
     if !Path::new("/usr/bin/compression_tool").exists() {
@@ -15,13 +15,7 @@ fn encode(data: &[u8], dir: &Path, name: &str) -> Option<Vec<u8>> {
     let i = dir.join(format!("{name}.in"));
     let o = dir.join(format!("{name}.lzfse"));
     std::fs::write(&i, data).unwrap();
-    let st = Command::new("/usr/bin/compression_tool")
-        .args(["-encode", "-a", "lzfse", "-i"])
-        .arg(&i)
-        .arg("-o")
-        .arg(&o)
-        .status()
-        .unwrap();
+    let st = Command::new("/usr/bin/compression_tool").args(["-encode", "-a", "lzfse", "-i"]).arg(&i).arg("-o").arg(&o).status().unwrap();
     assert!(st.success());
     Some(std::fs::read(&o).unwrap())
 }

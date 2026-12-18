@@ -32,13 +32,10 @@ pub const K_TABLE_LEVEL0_NUMBER2: usize = K_TABLE_LEVEL0_NUMBER + 1;
 
 pub const K_LEVEL_MASK: u32 = 0xF;
 
-pub const K_LEN_START32: [u8; K_FIXED_LEN_TABLE_SIZE] = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 255, 0,
-    0,
-];
-pub const K_LEN_START64: [u8; K_FIXED_LEN_TABLE_SIZE] = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 0, 0, 0,
-];
+pub const K_LEN_START32: [u8; K_FIXED_LEN_TABLE_SIZE] =
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 255, 0, 0];
+pub const K_LEN_START64: [u8; K_FIXED_LEN_TABLE_SIZE] =
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 0, 0, 0];
 
 pub const K_LEN_DIRECT_BITS32: [u8; K_FIXED_LEN_TABLE_SIZE] =
     [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0, 0, 0];
@@ -46,16 +43,15 @@ pub const K_LEN_DIRECT_BITS64: [u8; K_FIXED_LEN_TABLE_SIZE] =
     [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 16, 0, 0];
 
 pub const K_DIST_START: [u32; K_DIST_TABLE_SIZE64] = [
-    0, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096, 6144,
-    8192, 12288, 16384, 24576, 32768, 49152,
+    0, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096, 6144, 8192, 12288, 16384,
+    24576, 32768, 49152,
 ];
 pub const K_DIST_DIRECT_BITS: [u8; K_DIST_TABLE_SIZE64] =
     [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14];
 
 pub const K_LEVEL_DIRECT_BITS: [u8; 3] = [2, 3, 7];
 
-pub const K_CODE_LENGTH_ALPHABET_ORDER: [u8; K_LEVEL_TABLE_SIZE] =
-    [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+pub const K_CODE_LENGTH_ALPHABET_ORDER: [u8; K_LEVEL_TABLE_SIZE] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
 
 pub const K_MATCH_MIN_LEN: u32 = 3;
 pub const K_MATCH_MAX_LEN32: u32 = K_NUM_LEN_SYMBOLS32 + K_MATCH_MIN_LEN - 1; // 256 + 2

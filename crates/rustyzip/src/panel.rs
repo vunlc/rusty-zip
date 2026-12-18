@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use sz_core::{PropId, PropValue, SzError};
 
-use crate::folder::{DirStat, Folder, FolderKind};
+use crate::folder::{ColKey, DirStat, Folder, FolderKind, OpenJob};
 use crate::format;
 use crate::fs_folder::FsFolder;
 use crate::root_folder::{COMPUTER_NAME, ComputerFolder, RootFolder};
@@ -26,7 +26,7 @@ pub const PARENT_ROW: usize = usize::MAX;
 /// A column (CPropColumn).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Column {
-    pub prop: PropId,
+    pub prop: ColKey,
     pub visible: bool,
     pub width: f32,
 }
@@ -52,13 +52,32 @@ pub enum OpenResult {
     Nothing,
 }
 
+/// Where an archive opened on a worker thread goes (the continuation of BindToPath /
+/// OpenItem after CThreadArchiveOpen).
+#[derive(Debug, Clone)]
+pub enum OpenKind {
+    /// BindToPath of `file` (+ folders `rest` inside the archive); `parent_dir` holds the file.
+    Path { file: PathBuf, parent_dir: PathBuf, rest: Vec<String> },
+    /// OpenItem of item `item` (`name`) of the current folder.
+    Item { item: usize, name: String, prefix: String, inside_only: bool, generation: u64 },
+}
+
+/// An open waiting to be started as a progress job by the app.
+pub struct PendingOpen {
+    pub job: OpenJob,
+    pub kind: OpenKind,
+    pub title: String,
+}
+
 /// One panel.
 pub struct Panel {
     pub folder: Box<dyn Folder>,
     pub parent_links: Vec<ParentLink>,
     pub columns: Vec<Column>,
-    pub sort: Option<PropId>,
+    pub sort: Option<ColKey>,
     pub ascending: bool,
+    /// Archive open to run on a worker thread (taken by the app each frame).
+    pub pending_open: Option<PendingOpen>,
     /// Display order: item indices (PARENT_ROW for "..").
     pub rows: Vec<usize>,
     /// Selection by item index.
@@ -82,7 +101,10 @@ pub struct Panel {
     pub timestamp_level: i32,
     /// Generation counter, increased when the folder changes (resets scroll).
     pub generation: u64,
-    pub flat_view: bool,
+    /// Flat view for file-system folders (_flatModeForDisk).
+    pub flat_disk: bool,
+    /// Flat view inside archives (_flatModeForArc, saved in the settings).
+    pub flat_arc: bool,
     /// List view geometry / interaction state.
     pub lv: crate::listview::ListViewState,
 }
@@ -93,8 +115,9 @@ impl Panel {
             folder: Box::new(RootFolder::new()),
             parent_links: Vec::new(),
             columns: Vec::new(),
-            sort: Some(PropId::Name),
+            sort: Some(ColKey::Std(PropId::Name)),
             ascending: true,
+            pending_open: None,
             rows: Vec::new(),
             selected: Vec::new(),
             focused_row: None,
@@ -111,7 +134,8 @@ impl Panel {
             dir_mtime: None,
             timestamp_level: settings.timestamp_level,
             generation: 0,
-            flat_view: false,
+            flat_disk: false,
+            flat_arc: false,
             lv: Default::default(),
         };
         let start = if path.is_empty() {
@@ -153,20 +177,11 @@ impl Panel {
     }
 
     /// Archive file path when the panel shows an archive.
-    pub fn archive_path(&self) -> Option<PathBuf> {
-        if let Some(a) = self.folder.as_archive() {
-            return Some(a.archive_path());
-        }
-        self.parent_links.last().and_then(|l| {
-            let p = l.path_prefix.trim_end_matches('/');
-            if p.is_empty() { None } else { Some(PathBuf::from(p)) }
-        })
-    }
-
     /// Sets a new folder (SetNewFolder + RefreshListCtrl), focusing `focus_name` if given.
     pub fn set_folder(&mut self, folder: Box<dyn Folder>, focus_name: Option<&str>, settings: &Settings) {
         self.save_columns_into_settings_cache();
         self.folder = folder;
+        self.apply_flat_mode();
         self.generation += 1;
         self.dir_stats.clear();
         self.pending_stats.clear();
@@ -175,6 +190,37 @@ impl Panel {
         self.rebuild(focus_name, &[]);
         self.path_text = self.current_path();
         self.update_dir_mtime();
+    }
+
+    /// The flat mode of the current place: _flatModeForArc inside archives, else
+    /// _flatModeForDisk (CPanel::_flatMode).
+    pub fn flat_mode(&self) -> bool {
+        if self.parent_links.is_empty() { self.flat_disk } else { self.flat_arc }
+    }
+
+    /// IFolderSetFlatMode::SetFlatMode on the current folder (PanelItems.cpp RefreshListCtrl).
+    fn apply_flat_mode(&mut self) {
+        let flat = self.flat_mode();
+        if self.folder.set_flat_mode(flat)
+            && let Err(e) = self.folder.load_items()
+        {
+            self.last_error = Some(e.to_string());
+        }
+    }
+
+    /// CPanel::ChangeFlatMode (View > Flat View).
+    pub fn change_flat_mode(&mut self, settings: &Settings) {
+        if self.parent_links.is_empty() {
+            self.flat_disk = !self.flat_disk;
+        } else {
+            self.flat_arc = !self.flat_arc;
+        }
+        self.save_columns_into_settings_cache();
+        let focus = self.focused_item().map(|i| self.item_name(i).to_string());
+        self.apply_flat_mode();
+        self.dir_stats.clear();
+        self.init_columns(settings);
+        self.rebuild(focus.as_deref(), &[]);
     }
 
     fn update_dir_mtime(&mut self) {
@@ -220,7 +266,7 @@ impl Panel {
             return Ok(());
         }
         // Find the longest existing prefix; if it is a file, open it as an archive.
-        let mut cur = p.clone();
+        let mut cur = PathBuf::from(if expanded.len() > 1 { expanded.trim_end_matches('/') } else { expanded.as_str() });
         let mut rest: Vec<String> = Vec::new();
         loop {
             if cur.exists() {
@@ -231,7 +277,9 @@ impl Panel {
                     rest.insert(0, n.to_string_lossy().into_owned());
                     cur = par.to_path_buf();
                 }
-                _ => return Err(format!("The system cannot find the path specified.\n{expanded}")),
+                _ => {
+                    return Err(format!("The system cannot find the path specified.\n{expanded}"));
+                }
             }
         }
         if cur.is_dir() {
@@ -241,38 +289,97 @@ impl Panel {
             self.set_folder(Box::new(f), rest.first().map(|s| s.as_str()), settings);
             return Err(format!("The system cannot find the path specified.\n{expanded}"));
         }
-        // A file: open as archive.
+        // A file: open as archive (on a worker thread when the opener supports it).
         let parent_dir = cur.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("/"));
-        let file_name = cur.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        match crate::folder::try_open_archive(&cur) {
-            Some(Ok(mut arc)) => {
-                for comp in &rest {
-                    let idx = (0..arc.num_items()).find(|&i| arc.item_name(i) == comp && arc.is_dir(i));
-                    match idx {
-                        Some(i) => match arc.bind_to_folder(i) {
-                            Ok(f) => arc = f,
-                            Err(_) => break,
-                        },
-                        None => break,
+        if let Some(job) = crate::folder::archive_open_job(&cur) {
+            self.pending_open =
+                Some(PendingOpen { job, kind: OpenKind::Path { file: cur.clone(), parent_dir, rest }, title: "Opening...".into() });
+            return Ok(());
+        }
+        let r = crate::folder::try_open_archive(&cur).unwrap_or(Err(SzError::NotArchive));
+        match self.finish_open(OpenKind::Path { file: cur.clone(), parent_dir, rest }, r, settings) {
+            OpenResult::Error(e) => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    /// Applies the result of an archive open (synchronous, or a finished open job).
+    pub fn finish_open(&mut self, kind: OpenKind, r: sz_core::Result<Box<dyn Folder>>, settings: &Settings) -> OpenResult {
+        match kind {
+            OpenKind::Path { file, parent_dir, rest } => {
+                let file_name = file.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                match r {
+                    Ok(arc) => {
+                        let mut arc = arc;
+                        for comp in &rest {
+                            let idx = (0..arc.num_items()).find(|&i| arc.item_name(i) == comp && arc.is_dir(i));
+                            match idx {
+                                Some(i) => match arc.bind_to_folder(i) {
+                                    Ok(f) => arc = f,
+                                    Err(_) => break,
+                                },
+                                None => break,
+                            }
+                        }
+                        let parent = match FsFolder::open(&parent_dir) {
+                            Ok(p) => p,
+                            Err(e) => return OpenResult::Error(e.to_string()),
+                        };
+                        self.parent_links.clear();
+                        self.parent_links.push(ParentLink {
+                            folder: Box::new(parent),
+                            item_name: file_name,
+                            path_prefix: format!("{}/", file.to_string_lossy()),
+                        });
+                        self.set_folder(arc, None, settings);
+                        OpenResult::Changed
                     }
+                    Err(SzError::NotArchive) => {
+                        // Not an archive: show its folder with the file focused.
+                        match FsFolder::open(&parent_dir) {
+                            Ok(f) => {
+                                self.parent_links.clear();
+                                self.set_folder(Box::new(f), Some(&file_name), settings);
+                                OpenResult::Changed
+                            }
+                            Err(e) => OpenResult::Error(e.to_string()),
+                        }
+                    }
+                    Err(SzError::Aborted) => OpenResult::Nothing,
+                    Err(e) => OpenResult::Error(format!("Cannot open file '{}' as archive\n{}", file.to_string_lossy(), e)),
                 }
-                let parent = FsFolder::open(&parent_dir).map_err(|e| e.to_string())?;
-                self.parent_links.clear();
-                self.parent_links.push(ParentLink {
-                    folder: Box::new(parent),
-                    item_name: file_name,
-                    path_prefix: format!("{}/", cur.to_string_lossy()),
-                });
-                self.set_folder(arc, None, settings);
-                Ok(())
             }
-            Some(Err(e)) => Err(format!("Cannot open file '{}' as archive\n{}", cur.to_string_lossy(), e)),
-            None => {
-                // Not an archive: show its folder with the file focused.
-                let f = FsFolder::open(&parent_dir).map_err(|e| e.to_string())?;
-                self.parent_links.clear();
-                self.set_folder(Box::new(f), Some(&file_name), settings);
-                Ok(())
+            OpenKind::Item { item, name, prefix, inside_only, generation } => {
+                if generation != self.generation {
+                    return OpenResult::Nothing;
+                }
+                match r {
+                    Ok(arc) => {
+                        let old = std::mem::replace(&mut self.folder, Box::new(RootFolder::new()));
+                        self.parent_links.push(ParentLink { folder: old, item_name: name, path_prefix: prefix });
+                        // set_folder without saving the placeholder's columns
+                        self.folder = arc;
+                        self.apply_flat_mode();
+                        self.generation += 1;
+                        self.dir_stats.clear();
+                        self.init_columns(settings);
+                        self.rebuild(None, &[]);
+                        self.path_text = self.current_path();
+                        self.dir_mtime = None;
+                        OpenResult::Changed
+                    }
+                    Err(SzError::Aborted) => OpenResult::Nothing,
+                    Err(SzError::NotArchive) => {
+                        if inside_only {
+                            return OpenResult::Error(format!("Cannot open file '{}' as archive", name));
+                        }
+                        match self.folder.item_fs_path(item) {
+                            Some(p) if self.folder.kind() == FolderKind::FileSystem => OpenResult::OpenOutside(p),
+                            _ => OpenResult::OpenOutsideFromArchive(item),
+                        }
+                    }
+                    Err(e) => OpenResult::Error(format!("Cannot open file '{}' as archive\n{}", name, e)),
+                }
             }
         }
     }
@@ -281,30 +388,38 @@ impl Panel {
 
     /// InitColumns: folder properties + saved ListViewInfo for this folder type.
     pub fn init_columns(&mut self, settings: &Settings) {
-        let props = self.folder.item_prop_ids();
+        let props = self.folder.columns();
         let is_fs = self.folder.kind() == FolderKind::FileSystem;
         let defaults: Vec<Column> = props
             .iter()
             .map(|&p| Column {
                 prop: p,
-                visible: column_visible_default(p, is_fs),
-                width: match p { PropId::Name => 160.0, PropId::MTime | PropId::CTime | PropId::ATime => 130.0, _ => 100.0 },
+                visible: match p {
+                    ColKey::Std(p) => column_visible_default(p, is_fs),
+                    ColKey::User(_) => true,
+                },
+                width: match p {
+                    ColKey::Std(PropId::Name) => 160.0,
+                    ColKey::Std(PropId::MTime | PropId::CTime | PropId::ATime) => 130.0,
+                    _ => 100.0,
+                },
             })
             .collect();
         let tid = self.folder.type_id();
         let mut cols: Vec<Column> = Vec::new();
         if let Some(info) = COLUMN_CACHE.with(|c| c.borrow().get(&tid).cloned()).or_else(|| settings.columns.get(&tid).cloned()) {
             for ci in &info.columns {
-                if let Some(p) = PropId::from_u32(ci.prop) {
-                    if props.contains(&p) && !cols.iter().any(|c| c.prop == p) {
-                        cols.push(Column { prop: p, visible: ci.visible || p == PropId::Name, width: ci.width.max(20.0) });
-                    }
+                if let Some(p) = ColKey::from_u32(ci.prop)
+                    && props.contains(&p)
+                    && !cols.iter().any(|c| c.prop == p)
+                {
+                    cols.push(Column { prop: p, visible: ci.visible || p == PropId::Name, width: ci.width.max(20.0) });
                 }
             }
-            self.sort = info.sort_prop.and_then(PropId::from_u32);
+            self.sort = info.sort_prop.and_then(ColKey::from_u32);
             self.ascending = info.ascending;
         } else {
-            self.sort = Some(PropId::Name);
+            self.sort = Some(ColKey::Std(PropId::Name));
             self.ascending = true;
         }
         for d in defaults {
@@ -322,12 +437,8 @@ impl Panel {
 
     pub fn list_view_info(&self) -> ListViewInfo {
         ListViewInfo {
-            columns: self
-                .columns
-                .iter()
-                .map(|c| ColumnInfo { prop: c.prop as u32, visible: c.visible, width: c.width })
-                .collect(),
-            sort_prop: self.sort.map(|p| p as u32),
+            columns: self.columns.iter().map(|c| ColumnInfo { prop: c.prop.to_u32(), visible: c.visible, width: c.width }).collect(),
+            sort_prop: self.sort.map(|p| p.to_u32()),
             ascending: self.ascending,
         }
     }
@@ -358,35 +469,52 @@ impl Panel {
         self.rows.get(row).copied().filter(|&i| i != PARENT_ROW)
     }
 
-    pub fn row_of_item(&self, item: usize) -> Option<usize> {
-        self.rows.iter().position(|&i| i == item)
-    }
-
     pub fn item_name(&self, item: usize) -> &str {
         self.folder.item_name(item)
     }
 
     /// Property value with folder statistics substituted for directories.
     pub fn item_prop(&self, item: usize, prop: PropId) -> PropValue {
-        if self.folder.is_dir(item) {
-            if let Some(st) = self.dir_stats.get(self.folder.item_name(item)) {
-                match prop {
-                    PropId::Size => return PropValue::U64(st.size),
-                    PropId::NumSubDirs => return PropValue::U64(st.num_dirs),
-                    PropId::NumSubFiles => return PropValue::U64(st.num_files),
-                    _ => {}
-                }
+        if self.folder.is_dir(item)
+            && let Some(st) = self.dir_stats.get(self.folder.item_name(item))
+        {
+            match prop {
+                PropId::Size => return PropValue::U64(st.size),
+                PropId::NumSubDirs => return PropValue::U64(st.num_dirs),
+                PropId::NumSubFiles => return PropValue::U64(st.num_files),
+                _ => {}
             }
         }
         self.folder.item_prop(item, prop)
     }
 
+    /// Value of a column.
+    pub fn item_col(&self, item: usize, key: ColKey) -> PropValue {
+        match key {
+            ColKey::Std(p) => self.item_prop(item, p),
+            ColKey::User(n) => self.folder.item_user_prop(item, n),
+        }
+    }
+
+    /// Header text of a column.
+    pub fn col_name(&self, key: ColKey) -> String {
+        match key {
+            ColKey::Std(p) => p.name().to_string(),
+            ColKey::User(n) => self.folder.user_column_name(n),
+        }
+    }
+
+    /// The property used to format a column (handler-defined ones as plain values).
+    pub fn col_format_prop(key: ColKey) -> PropId {
+        key.std().unwrap_or(PropId::Comment)
+    }
+
     /// Text of a cell.
-    pub fn cell_text(&self, item: usize, prop: PropId) -> String {
-        if prop == PropId::Name {
+    pub fn cell_text(&self, item: usize, key: ColKey) -> String {
+        if key == PropId::Name {
             return self.folder.item_name(item).to_string();
         }
-        format::prop_to_display(prop, &self.item_prop(item, prop), self.timestamp_level)
+        format::prop_to_display(Self::col_format_prop(key), &self.item_col(item, key), self.timestamp_level)
     }
 
     /// GetItemSize (status bar).
@@ -443,8 +571,8 @@ impl Panel {
         let sort = self.sort;
         let asc = self.ascending;
         let keys: Option<Vec<PropValue>> = match sort {
-            None | Some(PropId::Name) | Some(PropId::Extension) => None,
-            Some(p) => Some((0..f.num_items()).map(|i| self.item_prop(i, p)).collect()),
+            None | Some(ColKey::Std(PropId::Name)) | Some(ColKey::Std(PropId::Extension)) => None,
+            Some(p) => Some((0..f.num_items()).map(|i| self.item_col(i, p)).collect()),
         };
         let cmp_names = |a: usize, b: usize| format::compare_file_names(f.item_name(a), f.item_name(b));
         rows.sort_by(|&a, &b| {
@@ -454,8 +582,8 @@ impl Panel {
             }
             let mut res = match sort {
                 None => return a.cmp(&b),
-                Some(PropId::Name) => cmp_names(a, b),
-                Some(PropId::Extension) => {
+                Some(ColKey::Std(PropId::Name)) => cmp_names(a, b),
+                Some(ColKey::Std(PropId::Extension)) => {
                     format::compare_file_names(format::extension_of(f.item_name(a)), format::extension_of(f.item_name(b)))
                 }
                 Some(_) => {
@@ -463,7 +591,7 @@ impl Panel {
                     format::compare_props(&k[a], &k[b])
                 }
             };
-            if res == Ordering::Equal && sort != Some(PropId::Name) {
+            if res == Ordering::Equal && sort != Some(ColKey::Std(PropId::Name)) {
                 res = cmp_names(a, b);
             }
             if res == Ordering::Equal {
@@ -474,7 +602,7 @@ impl Panel {
     }
 
     /// SortItemsWithPropID: same column toggles direction; size / time columns start descending.
-    pub fn sort_by(&mut self, prop: Option<PropId>) {
+    pub fn sort_by(&mut self, prop: Option<ColKey>) {
         match prop {
             None => {
                 self.sort = None;
@@ -483,7 +611,7 @@ impl Panel {
             Some(p) if Some(p) == self.sort => self.ascending = !self.ascending,
             Some(p) => {
                 self.sort = Some(p);
-                self.ascending = !matches!(p, PropId::Size | PropId::PackSize | PropId::CTime | PropId::ATime | PropId::MTime);
+                self.ascending = !matches!(p.std(), Some(PropId::Size | PropId::PackSize | PropId::CTime | PropId::ATime | PropId::MTime));
             }
         }
         let focus = self.focused_item().map(|i| self.item_name(i).to_string());
@@ -510,7 +638,8 @@ impl Panel {
             2 => Some(PropId::MTime),
             3 => Some(PropId::Size),
             _ => None,
-        };
+        }
+        .map(ColKey::Std);
         // Arrange menu always sets (not toggles) unless same.
         self.sort_by(p);
     }
@@ -523,10 +652,6 @@ impl Panel {
 
     pub fn selected_items(&self) -> Vec<usize> {
         self.rows.iter().copied().filter(|&i| i != PARENT_ROW && self.selected.get(i).copied().unwrap_or(false)).collect()
-    }
-
-    pub fn num_selected(&self) -> usize {
-        self.selected.iter().filter(|&&s| s).count()
     }
 
     /// Get_ItemIndices_Operated: selected items, or the focused one if nothing is selected.
@@ -546,10 +671,10 @@ impl Panel {
     }
 
     pub fn set_row_selected(&mut self, row: usize, v: bool) {
-        if let Some(i) = self.item_of_row(row) {
-            if let Some(s) = self.selected.get_mut(i) {
-                *s = v;
-            }
+        if let Some(i) = self.item_of_row(row)
+            && let Some(s) = self.selected.get_mut(i)
+        {
+            *s = v;
         }
     }
 
@@ -660,11 +785,11 @@ impl Panel {
         let n = self.rows.len();
         for k in 0..n {
             let r = (start + k) % n;
-            if let Some(i) = self.item_of_row(r) {
-                if self.folder.item_name(i).to_lowercase().starts_with(&prefix) {
-                    self.select_only(r);
-                    return;
-                }
+            if let Some(i) = self.item_of_row(r)
+                && self.folder.item_name(i).to_lowercase().starts_with(&prefix)
+            {
+                self.select_only(r);
+                return;
             }
         }
     }
@@ -702,7 +827,9 @@ impl Panel {
             self.open_parent(settings);
             return OpenResult::Changed;
         }
-        let Some(item) = self.item_of_row(row) else { return OpenResult::Nothing };
+        let Some(item) = self.item_of_row(row) else {
+            return OpenResult::Nothing;
+        };
         self.open_item(item, settings, inside_only)
     }
 
@@ -717,36 +844,21 @@ impl Panel {
             };
         }
         let name = self.folder.item_name(item).to_string();
-        match self.folder.open_inside(item) {
-            Some(Ok(arc)) => {
-                let prefix = match self.folder.item_fs_path(item) {
-                    Some(p) => format!("{}/", p.to_string_lossy()),
-                    None => format!("{}{}/", self.current_path(), name),
-                };
-                let old = std::mem::replace(&mut self.folder, Box::new(RootFolder::new()));
-                self.parent_links.push(ParentLink { folder: old, item_name: name, path_prefix: prefix });
-                // set_folder without saving the placeholder's columns
-                self.folder = arc;
-                self.generation += 1;
-                self.dir_stats.clear();
-                self.init_columns(settings);
-                self.rebuild(None, &[]);
-                self.path_text = self.current_path();
-                self.dir_mtime = None;
-                return OpenResult::Changed;
-            }
-            Some(Err(SzError::NotArchive)) | None => {}
-            Some(Err(e)) => {
-                return OpenResult::Error(format!("Cannot open file '{}' as archive\n{}", name, e));
-            }
+        let try_inside = inside_only || !do_item_always_start(&name);
+        let prefix = match self.folder.item_fs_path(item) {
+            Some(p) => format!("{}/", p.to_string_lossy()),
+            None => format!("{}{}/", self.current_path(), name),
+        };
+        let kind = OpenKind::Item { item, name: name.clone(), prefix, inside_only, generation: self.generation };
+        if try_inside && let Some(job) = self.folder.open_inside_job(item) {
+            self.pending_open = Some(PendingOpen { job, kind, title: "Opening...".into() });
+            return OpenResult::Nothing;
         }
-        if inside_only {
-            return OpenResult::Error(format!("Cannot open file '{}' as archive", name));
-        }
-        match self.folder.item_fs_path(item) {
-            Some(p) if self.folder.kind() == FolderKind::FileSystem => OpenResult::OpenOutside(p),
-            _ => OpenResult::OpenOutsideFromArchive(item),
-        }
+        let r = match if try_inside { self.folder.open_inside(item) } else { None } {
+            Some(r) => r,
+            None => Err(SzError::NotArchive),
+        };
+        self.finish_open(kind, r, settings)
     }
 
     // ---------- folder sizes ----------
@@ -806,14 +918,7 @@ pub fn column_visible_default(p: PropId, is_fs: bool) -> bool {
     if is_fs {
         return !matches!(
             p,
-            PropId::ATime
-                | PropId::ChangeTime
-                | PropId::Attrib
-                | PropId::PackSize
-                | PropId::INode
-                | PropId::Links
-                | PropId::NtReparse
-                | PropId::Prefix
+            PropId::ATime | PropId::ChangeTime | PropId::Attrib | PropId::PackSize | PropId::INode | PropId::Links | PropId::NtReparse
         );
     }
     true
@@ -821,7 +926,8 @@ pub fn column_visible_default(p: PropId, is_fs: bool) -> bool {
 
 /// Last component of a folder path ("/a/b/" -> "b").
 pub fn folder_name_of_path(p: &str) -> Option<String> {
-    let t = p.trim_end_matches('/');
+    // "dir/file:" (alternate streams folder) -> "file"
+    let t = p.trim_end_matches('/').trim_end_matches(':');
     if t.is_empty() {
         return None;
     }
@@ -857,13 +963,29 @@ impl ParentCheck for dyn Folder + '_ {
     }
 }
 
+/// kStartExtensions of PanelItemOpen.cpp: files that Enter opens with the associated
+/// application instead of trying to open them as archives.
+const START_EXTENSIONS: &str = " exe bat ps1 com lnk chm msi doc dot xls ppt pps wps wpt wks xlr wdb vsd pub \
+ docx docm dotx dotm xlsx xlsm xltx xltm xlsb xps xlam pptx pptm potx potm ppam ppsx ppsm vsdx xsn \
+ mpp msg dwf flv swf epub odt ods wb3 pdf ps txt \
+ xml xsd xsl xslt hxk hxc htm html xhtml xht mht mhtml htw asp aspx css cgi jsp shtml \
+ h hpp hxx c cpp cxx m mm go swift awk sed hta js json php php3 php4 php5 phptml pl pm py pyo rb tcl ts vbs \
+ asm mak clw csproj vcproj sln dsp dsw ";
+
+/// DoItemAlwaysStart.
+pub fn do_item_always_start(name: &str) -> bool {
+    match name.rfind('.') {
+        Some(d) if d + 1 < name.len() => {
+            let ext = name[d + 1..].to_ascii_lowercase();
+            START_EXTENSIONS.split_whitespace().any(|e| e == ext)
+        }
+        _ => false,
+    }
+}
+
 /// Opens a file with the default application (Open Outside).
 pub fn open_outside(path: &Path) -> Result<(), String> {
-    std::process::Command::new("open")
-        .arg(path)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Cannot start editor.\n{e}"))
+    std::process::Command::new("open").arg(path).spawn().map(|_| ()).map_err(|e| format!("Cannot start editor.\n{e}"))
 }
 
 #[cfg(test)]
@@ -893,13 +1015,13 @@ mod tests {
         let names: Vec<&str> = (0..p.num_rows()).map(|r| p.item_name(p.item_of_row(r).unwrap())).collect();
         assert_eq!(names, vec!["Adir", "zdir", "A.txt", "b2.txt", "b10.txt"]);
         // Size: first click -> descending, folders still first
-        p.sort_by(Some(PropId::Size));
+        p.sort_by(Some(ColKey::Std(PropId::Size)));
         let names: Vec<&str> = (0..p.num_rows()).map(|r| p.item_name(p.item_of_row(r).unwrap())).collect();
         assert_eq!(names, vec!["zdir", "Adir", "b2.txt", "A.txt", "b10.txt"]); // name fallback is reversed too (PanelSort.cpp)
-        p.sort_by(Some(PropId::Size));
+        p.sort_by(Some(ColKey::Std(PropId::Size)));
         let names: Vec<&str> = (0..p.num_rows()).map(|r| p.item_name(p.item_of_row(r).unwrap())).collect();
         assert_eq!(names[2..], ["b10.txt", "A.txt", "b2.txt"]);
-        p.sort_by(Some(PropId::Name));
+        p.sort_by(Some(ColKey::Std(PropId::Name)));
         // open folder and go back up focusing it
         let row = (0..p.num_rows()).find(|&r| p.item_name(p.item_of_row(r).unwrap()) == "zdir").unwrap();
         assert!(matches!(p.open_row(row, &settings, false), OpenResult::Changed));
@@ -908,9 +1030,9 @@ mod tests {
         assert_eq!(p.item_name(p.focused_item().unwrap()), "zdir");
         // selection helpers
         p.select_by_mask("*.txt", true);
-        assert_eq!(p.num_selected(), 3);
+        assert_eq!(p.selected_items().len(), 3);
         p.invert_selection();
-        assert_eq!(p.num_selected(), 2);
+        assert_eq!(p.selected_items().len(), 2);
         let _ = fs::remove_dir_all(&d);
     }
 }

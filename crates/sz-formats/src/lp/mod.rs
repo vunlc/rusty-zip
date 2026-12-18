@@ -12,8 +12,7 @@ use sz_core::error::error_flags;
 use sz_core::stream::SubInStream;
 use sz_core::util::{get_u16, get_u32, get_u64};
 use sz_core::{
-    ArcInfo, AskMode, ExtractCallback, InArchive, InStreamRef, IsArcResult, OpResult, OpenCallback, PropId, PropValue,
-    Result, SzError,
+    ArcInfo, AskMode, ExtractCallback, InArchive, InStreamRef, IsArcResult, OpResult, OpenCallback, PropId, PropValue, Result, SzError,
 };
 
 const LP_METADATA_MAJOR_VERSION: u16 = 10;
@@ -56,20 +55,11 @@ fn add_name36(s: &mut String, name: &[u8], strict: bool) {
 /// `NExt::IsArc_Ext_PhySize`: ext superblock check (via `crate::ext::is_arc_ext`) plus the
 /// physical size `NumBlocks << BlockBits` from the superblock.
 pub(crate) fn ext_phy_size(buf: &[u8]) -> Option<u64> {
-    if crate::ext::is_arc_ext(buf) != IsArcResult::Yes || buf.len() < 1024 + 0x158 {
-        return None;
+    // NExt::IsArc_Ext_PhySize
+    match crate::ext::is_arc_ext_phy_size(buf) {
+        (IsArcResult::Yes, size) => Some(size),
+        _ => None,
     }
-    let p = &buf[1024..];
-    let block_bits = get_u32(p, 0x18).checked_add(10)?;
-    let mut num_blocks = get_u32(p, 0x04) as u64;
-    let feature_incompat = get_u32(p, 0x60);
-    if feature_incompat & 0x80 != 0 {
-        num_blocks |= (get_u32(p, 0x150) as u64) << 32;
-    }
-    if block_bits >= 63 {
-        return None;
-    }
-    Some(num_blocks << block_bits)
 }
 
 #[derive(Default, Clone, Copy)]
@@ -169,12 +159,7 @@ struct Extent {
 
 impl Extent {
     fn parse(p: &[u8]) -> Self {
-        Extent {
-            num_sectors: get_u64(p, 0),
-            target_type: get_u32(p, 8),
-            target_data: get_u64(p, 12),
-            target_source: get_u32(p, 20),
-        }
+        Extent { num_sectors: get_u64(p, 0), target_type: get_u32(p, 8), target_data: get_u64(p, 12), target_source: get_u32(p, 20) }
     }
     fn is_raw(&self) -> bool {
         self.target_type == LP_TARGET_TYPE_LINEAR
@@ -222,15 +207,8 @@ pub struct LpHandler {
     device_arc_name: String,
 }
 
-const PROPS: &[PropId] = &[
-    PropId::Path,
-    PropId::Size,
-    PropId::PackSize,
-    PropId::Characts,
-    PropId::Method,
-    PropId::NumBlocks,
-    PropId::Offset,
-];
+const PROPS: &[PropId] =
+    &[PropId::Path, PropId::Size, PropId::PackSize, PropId::Characts, PropId::Method, PropId::NumBlocks, PropId::Offset];
 const ARC_PROPS: &[PropId] = &[PropId::UnpackVer, PropId::Method, PropId::ClusterSize, PropId::Name, PropId::Comment];
 
 impl LpHandler {
@@ -298,9 +276,7 @@ impl LpHandler {
         if !check_sha256_cs_offset(&mut buffer[..header_size], 12) {
             return Err(SzError::NotArchive);
         }
-        if self.geom.metadata_max_size < tables_size
-            || ((self.geom.metadata_max_size - tables_size) as usize) < header_size
-        {
+        if self.geom.metadata_max_size < tables_size || ((self.geom.metadata_max_size - tables_size) as usize) < header_size {
             return Err(SzError::NotArchive);
         }
         let mut buffer = vec![0u8; tables_size as usize];
@@ -319,10 +295,7 @@ impl LpHandler {
                 let off = (d.offset + i * d.entry_size) as usize;
                 let part = Partition::parse(&buffer[off..]);
                 let ext_limit = part.first_extent_index.wrapping_add(part.num_extents);
-                if ext_limit < part.first_extent_index
-                    || ext_limit > d_ext.num_entries
-                    || part.group_index >= d_groups.num_entries
-                {
+                if ext_limit < part.first_extent_index || ext_limit > d_ext.num_entries || part.group_index >= d_groups.num_entries {
                     return Err(SzError::NotArchive);
                 }
                 self.items.push(part);
@@ -514,12 +487,8 @@ impl InArchive for LpHandler {
             num_non_empty += 1;
             if let Ok(Some(s)) = self.get_stream(i as u32) {
                 let mut buf = vec![0u8; 1 << 11];
-                if s.read_exact_at(0, &mut buf).is_ok() {
-                    if let Some(ext_size) = ext_phy_size(&buf) {
-                        if ext_size == self.items[i].size() {
-                            self.items[i].ext = Some("ext");
-                        }
-                    }
+                if s.read_exact_at(0, &mut buf).is_ok() && ext_phy_size(&buf) == Some(self.items[i].size()) {
+                    self.items[i].ext = Some("ext");
                 }
             }
         }
@@ -560,11 +529,7 @@ impl InArchive for LpHandler {
                 Some(e) => PropValue::U64(e.target_data.wrapping_shl(SECTOR_SIZE_LOG)),
                 None => PropValue::Empty,
             },
-            PropId::Characts => PropValue::Str(format!(
-                "group:{} {}",
-                item.group_index,
-                flags_to_string(&PARTITION_ATTR, item.attributes)
-            )),
+            PropId::Characts => PropValue::Str(format!("group:{} {}", item.group_index, flags_to_string(&PARTITION_ATTR, item.attributes))),
             _ => PropValue::Empty,
         })
     }
@@ -595,9 +560,7 @@ impl InArchive for LpHandler {
                 }
                 PropValue::Str(s)
             }
-            PropId::Name if !self.device_arc_name.is_empty() => {
-                PropValue::Str(format!("{}.lpimg", self.device_arc_name))
-            }
+            PropId::Name if !self.device_arc_name.is_empty() => PropValue::Str(format!("{}.lpimg", self.device_arc_name)),
             PropId::WarningFlags if self.header_warning => PropValue::U32(error_flags::HEADERS_ERROR),
             _ => PropValue::Empty,
         })

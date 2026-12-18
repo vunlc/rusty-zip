@@ -18,18 +18,17 @@ fn main() {
     let hdr = &a[32 + next_off..];
     let mut best = f64::MAX;
     for _ in 0..iters {
-        let mut dec: Box<dyn Decoder> =
-            if let Some(i) = hdr.windows(3).position(|w| w == [0x21, 0x21, 0x01]) {
-                let mut d = Lzma2Decoder::new();
-                d.set_decoder_props(&hdr[i + 3..i + 4]).unwrap();
-                d.set_num_threads(threads);
-                Box::new(d)
-            } else {
-                let i = hdr.windows(5).position(|w| w == [0x23, 0x03, 0x01, 0x01, 0x05]).unwrap();
-                let mut d = LzmaDecoder::new();
-                d.set_decoder_props(&hdr[i + 5..i + 10]).unwrap();
-                Box::new(d)
-            };
+        let mut dec: Box<dyn Decoder> = if let Some(i) = hdr.windows(3).position(|w| w == [0x21, 0x21, 0x01]) {
+            let mut d = Lzma2Decoder::new();
+            d.set_decoder_props(&hdr[i + 3..i + 4]).unwrap();
+            d.set_num_threads(threads);
+            Box::new(d)
+        } else {
+            let i = hdr.windows(5).position(|w| w == [0x23, 0x03, 0x01, 0x01, 0x05]).unwrap();
+            let mut d = LzmaDecoder::new();
+            d.set_decoder_props(&hdr[i + 5..i + 10]).unwrap();
+            Box::new(d)
+        };
         dec.set_finish_mode(true);
         let mut inp: &[u8] = stream;
         let t = Instant::now();

@@ -9,8 +9,8 @@ use std::io::{BufReader, Write};
 
 use sz_core::stream::{InStreamReader, LimitedReader};
 use sz_core::{
-    ArcInfo, AskMode, Decoder, ExtractCallback, InArchive, InStreamRef, IsArcResult, OpResult, OpenCallback, PropId,
-    PropValue, Result, SzError,
+    ArcInfo, AskMode, Decoder, ExtractCallback, InArchive, InStreamRef, IsArcResult, OpResult, OpenCallback, PropId, PropValue, Result,
+    SzError,
 };
 
 const K_FILE_SIZE_MAX: u32 = 1 << 29;
@@ -48,8 +48,7 @@ pub fn is_arc_swfc(p: &[u8]) -> IsArcResult {
     if p.len() < K_HEADER_BASE_SIZE + 2 + 1 {
         return IsArcResult::NeedMoreInput;
     }
-    if (p[0] != SWF_COMPRESSED_ZLIB && p[0] != SWF_COMPRESSED_LZMA) || p[1] != b'W' || p[2] != b'S' || p[3] >= K_VER_LIM
-    {
+    if (p[0] != SWF_COMPRESSED_ZLIB && p[0] != SWF_COMPRESSED_LZMA) || p[1] != b'W' || p[2] != b'S' || p[3] >= K_VER_LIM {
         return IsArcResult::No;
     }
     if get_ui32(&p[4..]) > K_FILE_SIZE_MAX {
@@ -69,7 +68,7 @@ pub fn is_arc_swfc(p: &[u8]) -> IsArcResult {
         let lzma_pack_size = get_ui32(&p[8..]);
         let lzma_prop = p[12] as u32;
         let lzma_dic_size = get_ui32(&p[13..]);
-        if lzma_prop > 5 * 5 * 9 || lzma_dic_size > (1 << 28) || lzma_pack_size < 5 || lzma_pack_size > (1 << 28) {
+        if lzma_prop > 5 * 5 * 9 || lzma_dic_size > (1 << 28) || !(5..=(1 << 28)).contains(&lzma_pack_size) {
             return IsArcResult::No;
         }
     }
@@ -247,9 +246,7 @@ impl InArchive for SwfcHandler {
     fn item_property(&self, _index: u32, prop: PropId) -> Result<PropValue> {
         Ok(match prop {
             PropId::Size => PropValue::U64(self.item.get_size() as u64),
-            PropId::PackSize if self.pack_size_defined => {
-                PropValue::U64(self.item.header_size as u64 + self.pack_size)
-            }
+            PropId::PackSize if self.pack_size_defined => PropValue::U64(self.item.header_size as u64 + self.pack_size),
             PropId::Method => PropValue::Str(if self.item.is_zlib() {
                 "zlib".to_string()
             } else {
@@ -261,9 +258,7 @@ impl InArchive for SwfcHandler {
 
     fn archive_property(&self, prop: PropId) -> Result<PropValue> {
         Ok(match prop {
-            PropId::PhySize if self.pack_size_defined => {
-                PropValue::U64(self.item.header_size as u64 + self.pack_size)
-            }
+            PropId::PhySize if self.pack_size_defined => PropValue::U64(self.item.header_size as u64 + self.pack_size),
             PropId::IsNotArcType => PropValue::Bool(true),
             _ => PropValue::Empty,
         })
@@ -682,7 +677,7 @@ impl SwfHandler {
             }
             self.tags.push(Tag { type_, pos, size: length });
             if offset >= offset_prev + (1 << 20) {
-                cb.set_completed(offset)?;
+                cb.open_set_completed(Some(self.tags.len() as u64), Some(offset))?;
                 offset_prev = offset;
             }
         }
@@ -839,4 +834,3 @@ pub fn arc_infos() -> Vec<ArcInfo> {
 pub fn arc_info() -> ArcInfo {
     arc_info_swf()
 }
-

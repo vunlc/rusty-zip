@@ -4,7 +4,7 @@ pub mod handler;
 pub mod stream;
 
 pub use handler::{Header, NtfsHandler};
-pub use stream::{lznt1_dec, Extent, NtfsInStream};
+pub use stream::{Extent, NtfsInStream, lznt1_dec};
 
 use sz_core::{ArcInfo, InArchive};
 

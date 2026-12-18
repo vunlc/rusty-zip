@@ -1,0 +1,86 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+RustyZip is a pure-Rust port of 7-Zip 26.06 for macOS. It covers the engine (all codecs, crypto and the 62 archive formats listed by `7zz i`), a 7zz-compatible CLI (`rzz`), and a GUI that clones the Windows 7-Zip File Manager. The product goal is speed beyond macOS Archive Utility (`ditto`), so zip, 7z, tar and the disk-image formats add multi-core paths that 7-Zip lacks.
+
+The C++ original goes in `7z2606-src/`. It is not in git, so obtain it separately. It is the spec: every Rust file begins with `//! Port of 7z2606-src/<path>`, and behaviour, constants, defaults, error results and output text are ported faithfully rather than invented.
+
+Porting rules are in `docs/AGENTS.md`. Read it before changing engine code. Open gaps are tracked in `docs/INTEGRATION-TODO.md`. The design spec is `docs/superpowers/specs/2026-12-18-rusty-zip-design.md`.
+
+## Commands
+
+```sh
+scripts/build_reference.sh                   # build reference/7zz from 7z2606-src (needed by differential tests)
+cargo build --release --workspace
+cargo test --workspace --release             # full suite (~750 tests); 7zz-gated tests skip if reference/7zz is missing
+cargo test -p sz-formats --release --test zip_read            # one test file
+cargo test -p sz-formats --release --test zip_read some_name  # one test
+cargo test -p rzz --release                  # CLI tests: diff rzz output vs 7zz byte-for-byte
+cargo clippy --workspace --all-targets       # kept at zero warnings
+cargo fmt --all                              # rustfmt.toml: max_width 140, use_small_heuristics Max
+scripts/bundle.sh                            # build dist/RustyZip.app (icns, Info.plist doc types, ad-hoc codesign)
+scripts/bench.py                             # speed vs 7zz and ditto (zip/7z, many small files + 1 GiB file)
+```
+
+- `RUSTYZIP_REF_7ZZ=/path/to/7zz` overrides the reference binary.
+- When several builds run at once, give each its own `CARGO_TARGET_DIR=target/<name>` to avoid lock contention.
+- The test profile is opt-level 2, and dev builds compile dependencies at opt-level 3.
+
+## Architecture
+
+The crates are layered as 7-Zip's directories are:
+
+- **`sz-core`** ports the COM interfaces. Every handler and codec builds on it.
+  - `archive.rs`:
+    - `InArchive`/`OutArchive` (IInArchive/IOutArchive).
+    - Callbacks (`Progress`, `ExtractCallback`, `OpenCallback`, `UpdateCallback`).
+    - `UpdateItem`.
+  - `codec.rs`:
+    - `Decoder`/`Encoder`/`Filter`.
+    - `FilterReader`/`FilterWriter`, a faithful CFilterCoder.
+  - `stream.rs`: the positional `InStream`.
+  - `prop.rs`: `PropId`, numbered like `kpid*`, and `PropValue`.
+  - `registry.rs`: `ArcInfo`/`CodecInfo`.
+  - Behaviour to know:
+    - All callbacks take `&self` and are `Sync`, because handlers call them from parallel workers.
+    - Cancellation is `Err(SzError::Aborted)` returned from a callback.
+    - Decoders read `&mut dyn BufRead` and must consume only their own stream's bytes.
+  - Newer `InArchive` default methods carry 7-Zip features that don't map to plain `PropId`s. Override them rather than adding handler-specific methods:
+    - `item_prop_layout`/`archive_prop_layout` return `PropSlot` order, with user-defined props interleaved as in the C++ `kProps` tables.
+    - `user_item_props`/`user_archive_props` carry the `kpidUserDefined+n` props.
+    - `raw_prop_ids` covers IArchiveGetRawProps; values are `PropValue::Bytes`.
+    - `item_parent` gives alt streams and parent links.
+    - `item_stream_with` is a nested-archive stream with progress and cancel.
+    - `Progress::set_ratio_info`.
+    - `OpenCallback::open_set_total/completed(files, bytes)`.
+- **Codec crates**: `sz-deflate`, `sz-lzma`, `sz-lzfind`, `sz-bzip2`, `sz-ppmd`, `sz-filters` (BCJ/BCJ2/Delta), `sz-xz`, `sz-zstd`, `sz-implode`, `sz-rar`, `sz-lzx`, `sz-lzfse`, `sz-hash`, `sz-crypto`.
+  - No third-party compression, crypto or hash crates are allowed; only `rayon` and `crossbeam-channel` are.
+  - `sz-codecs` is the method registry (`all_codecs()`, `create_decoder/encoder`). It is ordered to match `7zz i`.
+- **`sz-formats`**: one module per format, each exposing `arc_info()`.
+  - `lib.rs::all_formats()` must keep the exact `7zz i` order, because order sets signature-detection priority. The order is listed in `docs/7zz-formats.md`.
+  - `common/` holds shared CPP/7zip/Archive/Common ports: method props, `handler_out`, `in_out_temp_buffer`, `progress_mt`.
+  - `mbr/handler_cont.rs` is the shared container base for the disk-image handlers.
+  - `gz/stream_common.rs` holds helpers for the single-stream formats.
+- **`sz-ui-common`** ports `UI/Common`.
+  - `open_archive.rs`: `ArchiveLink` handles archive chains and nested opens via `open_item_as_archive`, with a temp-extract fallback.
+  - `extract.rs`, `update.rs` (always writes a temp file, then renames it), `hash_calc.rs` and `bench.rs`.
+  - UI traits (`OpenUi`, `ExtractUi`, `UpdateUi`, ...) live in `ui.rs`.
+  - The "Hash" format handler (`.sha256` files as archives) lives here. It is appended last in `Codecs::load()`, as in 7-Zip.
+  - `prop_id_utils.rs` handles property-to-text formatting, including NT security and reparse decoding.
+- **`rzz`** ports `UI/Console`. Its stdout and stderr must match `7zz` byte for byte, banner line aside, and `crates/rzz/tests/cli.rs` enforces this.
+- **`rustyzip`** ports `UI/FileManager` on eframe/egui, styled as the Windows classic theme.
+  - `engine.rs` bridges the GUI to sz-ui-common.
+  - `arc_folder.rs` ports `UI/Agent`: the archive-as-folder tree, flat view and alt streams.
+  - Dialogs are real OS windows (egui viewports).
+  - Screenshot mode is driven by `RUSTYZIP_SHOT=<out.png>` plus `RUSTYZIP_SHOT_*` variables; see `app.rs`. It is how the GUI is checked without a human.
+
+## Testing conventions
+
+- **Reference oracle:** correctness is checked against `reference/7zz`. Tests compare `l -slt` listings, extracted bytes, test-mode results and created archives, which must be byte-identical when single-threaded. Use `sz-testutil` (`reference_7zz()`, `run_7zz`, `gen_data`, `small_corpus`, `diff_trees`). Tests that need 7zz must skip cleanly when it is absent.
+- **Shared helpers:** each format family has one under `crates/sz-formats/tests/*_common/`, for example `img_common` for disk images and `apple_common` for dmg/hfs/apfs/xar. Reuse it rather than writing a new comparison.
+- **Fixtures:** most are generated at test time with 7zz, hdiutil, mke2fs and similar tools. The committed ones in `tests/fixtures/` (libarchive, Apache Tika, dfVFS) each need a README stating source and license.
+- **Known deliberate difference:** multi-core Deflate of large zip entries (pigz-style 1 MiB chunks) is not byte-identical to 7zz. The output is valid and verified by round trip.
+- **Performance:** claims need numbers against 7zz. `unsafe` is allowed only in hot loops, with a `// SAFETY:` comment and a `debug_assert!`.

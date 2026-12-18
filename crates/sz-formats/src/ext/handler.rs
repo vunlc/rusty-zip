@@ -12,8 +12,8 @@ use sz_core::stream::MemInStream;
 use sz_core::time::prec;
 use sz_core::util::{get_u16, get_u32, get_u64};
 use sz_core::{
-    AskMode, ExtractCallback, FileTime, InArchive, InStream, InStreamRef, IsArcResult, OpResult, OpenCallback,
-    PropId, PropValue, Result, SzError,
+    AskMode, ExtractCallback, FileTime, InArchive, InStream, InStreamRef, IsArcResult, OpResult, OpenCallback, PropId, PropSlot, PropValue,
+    Result, SzError,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -55,19 +55,8 @@ const K_INODE_ROOT: u32 = 2;
 const K_INODE_RESIZE: u32 = 7;
 const K_INODE_GOOD_OLD_FIRST: u32 = 11;
 
-const SYS_INODE_NAMES: [&str; 11] = [
-    "0",
-    "Bad",
-    "Root",
-    "UserQuota",
-    "GroupQuota",
-    "BootLoader",
-    "Undelete",
-    "Resize",
-    "Journal",
-    "Exclude",
-    "Replica",
-];
+const SYS_INODE_NAMES: [&str; 11] =
+    ["0", "Bad", "Root", "UserQuota", "GroupQuota", "BootLoader", "Undelete", "Resize", "Journal", "Exclude", "Replica"];
 
 const HOST_OS: [&str; 5] = ["Linux", "Hurd", "Masix", "FreeBSD", "Lites"];
 
@@ -306,10 +295,7 @@ impl Header {
             if h.first_inode < K_INODE_GOOD_OLD_FIRST {
                 return None;
             }
-            if h.inode_size as u32 > (1u32 << h.block_bits)
-                || h.inode_size < EXT_NODE_SIZE_MIN
-                || !h.inode_size.is_power_of_two()
-            {
+            if h.inode_size as u32 > (1u32 << h.block_bits) || h.inode_size < EXT_NODE_SIZE_MIN || !h.inode_size.is_power_of_two() {
                 return None;
             }
         }
@@ -406,12 +392,7 @@ impl Extent {
             is_inited = false;
             len -= 0x8000;
         }
-        Extent {
-            virt_block: get_u32(p, 0),
-            len,
-            is_inited,
-            phy_start: get_u32(p, 8) as u64 | ((get_u16(p, 6) as u64) << 32),
-        }
+        Extent { virt_block: get_u32(p, 0), len, is_inited, phy_start: get_u32(p, 8) as u64 | ((get_u16(p, 6) as u64) << 32) }
     }
 }
 
@@ -556,9 +537,7 @@ impl InStream for ClusterStream {
         // Merge physically contiguous blocks (7-Zip merges up to 64; any run is fine here).
         let mut rem = block_size - offset_in_block;
         let mut i = 1usize;
-        while (rem as usize) < size
-            && virt_block + i < self.vector.len()
-            && phy_block.wrapping_add(i as u32) == self.vector[virt_block + i]
+        while (rem as usize) < size && virt_block + i < self.vector.len() && phy_block.wrapping_add(i as u32) == self.vector[virt_block + i]
         {
             rem += block_size;
             i += 1;
@@ -705,6 +684,28 @@ const ITEM_PROPS: &[PropId] = &[
     PropId::GroupId,
 ];
 
+/// kArcProps in 7-Zip's order, with the user-defined (kpidUserDefined + n) entries.
+const ARC_LAYOUT: &[PropSlot] = &[
+    PropSlot::Std(PropId::HeadersSize),
+    PropSlot::Std(PropId::ClusterSize),
+    PropSlot::Std(PropId::FreeSpace),
+    PropSlot::Std(PropId::MTime),
+    PropSlot::Std(PropId::CTime),
+    PropSlot::User("Mount Time"),
+    PropSlot::User("Last Check Time"),
+    PropSlot::Std(PropId::HostOS),
+    PropSlot::User("Revision"),
+    PropSlot::User("inode Size"),
+    PropSlot::Std(PropId::CodePage),
+    PropSlot::Std(PropId::VolumeName),
+    PropSlot::User("Last Mounted"),
+    PropSlot::Std(PropId::Id),
+    PropSlot::Std(PropId::Characts),
+    PropSlot::User("Incompatible Features"),
+    PropSlot::User("Readonly-compatible Features"),
+    PropSlot::User("Written KiB"),
+];
+
 /// kArcProps without the handler-defined ids (kpidUserDefined+n), which `PropId` can't express;
 /// those are available from [`ExtHandler::extra_archive_props`].
 const ARC_PROPS: &[PropId] = &[
@@ -720,11 +721,11 @@ const ARC_PROPS: &[PropId] = &[
     PropId::Characts,
 ];
 
-fn bytes_to_string(is_utf: bool, b: &[u8]) -> String {
-    if is_utf && let Ok(s) = std::str::from_utf8(b) {
-        return s.to_string();
-    }
-    sz_core::util::codepage_to_string(b, 0)
+/// `if (!isUTF || !ConvertUTF8ToUnicode(a, u)) MultiByteToUnicodeString2(u, a);`
+/// ConvertUTF8ToUnicode always succeeds, and on macOS MultiByteToUnicodeString2 is
+/// ConvertUTF8ToUnicode too (g_ForceToUTF8): invalid bytes become U+EF00 + byte either way.
+fn bytes_to_string(_is_utf: bool, b: &[u8]) -> String {
+    crate::common::utf_convert::utf8_to_unicode(b)
 }
 
 /// StringToProp: string up to the first NUL in a fixed field.
@@ -792,8 +793,7 @@ impl ExtHandler {
     fn check_progress(&mut self, cb: &dyn OpenCallback) -> Result<()> {
         if self.total_read - self.total_read_prev >= 1 << 20 {
             self.total_read_prev = self.total_read;
-            cb.set_completed(self.total_read)?;
-            cb.check_break()?;
+            cb.open_set_completed(Some(self.items.len() as u64), Some(self.total_read))?;
         }
         Ok(())
     }
@@ -1034,7 +1034,7 @@ impl ExtHandler {
         }
         self.is_arc = true;
         self.phy_size = self.h.get_phy_size();
-        cb.set_total(self.phy_size);
+        cb.open_set_total(None, Some(self.phy_size));
         let file_size = stream.size()?;
 
         // ---------- Read groups ----------
@@ -1257,8 +1257,7 @@ impl ExtHandler {
                     complex += 1;
                     if complex - prev >= 1 << 10 {
                         prev = complex;
-                        cb.set_completed(self.total_read)?;
-                        cb.check_break()?;
+                        cb.open_set_completed(Some(self.items.len() as u64), Some(self.total_read))?;
                     }
                 }
             }
@@ -1726,6 +1725,18 @@ impl InArchive for ExtHandler {
 
     fn archive_prop_ids(&self) -> &[PropId] {
         ARC_PROPS
+    }
+
+    fn user_archive_props(&self) -> Vec<(&'static str, PropValue)> {
+        self.extra_archive_props()
+    }
+
+    fn archive_prop_layout(&self) -> Vec<PropSlot> {
+        ARC_LAYOUT.to_vec()
+    }
+
+    fn item_parent(&self, index: u32) -> Option<(u32, bool)> {
+        self.parent(index).map(|p| (p, false))
     }
 
     fn extract(&mut self, indices: Option<&[u32]>, test: bool, cb: &dyn ExtractCallback) -> Result<()> {

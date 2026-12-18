@@ -10,8 +10,10 @@ use crate::settings::ToolbarOptions;
 use crate::theme::*;
 
 /// (bitmap index, label, command)
-const ARCHIVE_BUTTONS: [(usize, &str, fn() -> Cmd); 3] = [(0, "Add", || Cmd::Add), (1, "Extract", || Cmd::Extract), (2, "Test", || Cmd::Test)];
-const STANDARD_BUTTONS: [(usize, &str, fn() -> Cmd); 4] = [
+type ButtonInfo = (usize, &'static str, fn() -> Cmd);
+
+const ARCHIVE_BUTTONS: [ButtonInfo; 3] = [(0, "Add", || Cmd::Add), (1, "Extract", || Cmd::Extract), (2, "Test", || Cmd::Test)];
+const STANDARD_BUTTONS: [ButtonInfo; 4] = [
     (3, "Copy", || Cmd::CopyTo),
     (4, "Move", || Cmd::MoveTo),
     (5, "Delete", || Cmd::Delete { to_trash: true }),

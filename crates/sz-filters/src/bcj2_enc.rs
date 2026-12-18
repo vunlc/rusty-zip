@@ -217,15 +217,10 @@ impl Bcj2Enc {
                 // marker was found
                 {
                     if self.src_lim - src >= 4 {
-                        let relat =
-                            u32::from_le_bytes([sb[src], sb[src + 1], sb[src + 2], sb[src + 3]]);
+                        let relat = u32::from_le_bytes([sb[src], sb[src + 1], sb[src + 2], sb[src + 3]]);
                         ip = ip.wrapping_sub(self.file_ip64);
                         if ip > ((v.wrapping_add(0x20) >> 5) & 1) as u64
-                            && ((ip as i64)
-                                .wrapping_add(4)
-                                .wrapping_add(relat as i32 as i64)
-                                as u64)
-                                <= self.file_size64_minus1
+                            && ((ip as i64).wrapping_add(4).wrapping_add(relat as i32 as i64) as u64) <= self.file_size64_minus1
                             && (relat.wrapping_add(self.relat_limit) >> 1) < self.relat_limit
                         {
                             v |= CONV_FLAG;
@@ -242,15 +237,12 @@ impl Bcj2Enc {
                     }
                     {
                         let c = (v.wrapping_add(0x17) >> 6) & 1;
-                        let idx = ((0u32.wrapping_sub(c) & ((v >> NUM_SHIFT_BITS) as u8 as u32))
-                            + c
-                            + ((v >> 5) & 1)) as usize;
+                        let idx = ((0u32.wrapping_sub(c) & ((v >> NUM_SHIFT_BITS) as u8 as u32)) + c + ((v >> 5) & 1)) as usize;
                         let ttt = self.probs[idx] as u32;
                         let bound = (self.range >> K_NUM_BIT_MODEL_TOTAL_BITS) * ttt;
                         if (v & CONV_FLAG) == 0 {
                             self.range = bound;
-                            self.probs[idx] =
-                                (ttt + ((K_BIT_MODEL_TOTAL - ttt) >> K_NUM_MOVE_BITS)) as u16;
+                            self.probs[idx] = (ttt + ((K_BIT_MODEL_TOTAL - ttt) >> K_NUM_MOVE_BITS)) as u16;
                             continue;
                         }
                         self.low += bound as u64;
@@ -309,9 +301,7 @@ impl Bcj2Enc {
                 let num = self.src;
                 let temp_pos = self.temp_pos - num;
                 self.temp_pos = temp_pos;
-                for i in 0..temp_pos {
-                    self.temp[i] = temp[i + num];
-                }
+                self.temp[..temp_pos].copy_from_slice(&temp[num..num + temp_pos]);
                 self.src = src;
                 self.src_lim = src_lim;
                 self.finish_mode = finish_mode;
@@ -415,11 +405,7 @@ impl<'a> FolderIn<'a> {
         if index < closed {
             return SubStreamSize::Known(self.sizes[index as usize]);
         }
-        if self.open {
-            SubStreamSize::Known(self.sizes[self.closed])
-        } else {
-            SubStreamSize::Unknown
-        }
+        if self.open { SubStreamSize::Known(self.sizes[self.closed]) } else { SubStreamSize::Unknown }
     }
 }
 
@@ -530,26 +516,16 @@ impl Bcj2Encoder {
         let mut inbuf = vec![0u8; in_cap];
 
         let mut file_size_minus1 = FILE_SIZE_FIELD_UNLIMITED;
-        if let Some(s) = in_size {
-            if s <= FILE_SIZE_MAX {
-                file_size_minus1 = s.wrapping_sub(1);
-            }
+        if let Some(s) = in_size
+            && s <= FILE_SIZE_MAX
+        {
+            file_size_minus1 = s.wrapping_sub(1);
         }
 
-        let (mut folder, mut plain): (Option<FolderIn>, Option<&mut dyn Read>) =
-            match self.sub_stream_sizes.clone() {
-                Some(sizes) => (
-                    Some(FolderIn {
-                        inner: input,
-                        sizes,
-                        closed: 0,
-                        open: false,
-                        pos: 0,
-                    }),
-                    None,
-                ),
-                None => (None, Some(input)),
-            };
+        let (mut folder, mut plain): (Option<FolderIn>, Option<&mut dyn Read>) = match self.sub_stream_sizes.clone() {
+            Some(sizes) => (Some(FolderIn { inner: input, sizes, closed: 0, open: false, pos: 0 }), None),
+            None => (None, Some(input)),
+        };
         let mut have_sub_sizes = folder.is_some();
 
         let mut enc = Bcj2Enc::new();
@@ -662,8 +638,7 @@ impl Bcj2Encoder {
                             if next_pos < sub_start {
                                 return Err(SzError::Other("BCJ2 encoder: E_FAIL".into()));
                             }
-                            is_accurate =
-                                next_pos < total_read || (next_pos <= total_read && read_finished);
+                            is_accurate = next_pos < total_read || (next_pos <= total_read && read_finished);
                         }
 
                         if next_pos < in_pos_with_temp {
@@ -687,9 +662,7 @@ impl Bcj2Encoder {
                         enc.finish_mode = FinishMode::Continue;
 
                         if !was_unknown_size && sub_size <= FILE_SIZE_MAX {
-                            enc.file_ip64 = (enc.ip64 as i64)
-                                .wrapping_add(sub_start.wrapping_sub(in_pos_without_temp) as i64)
-                                as u64;
+                            enc.file_ip64 = (enc.ip64 as i64).wrapping_add(sub_start.wrapping_sub(in_pos_without_temp) as i64) as u64;
                             enc.file_size64_minus1 = sub_size.wrapping_sub(1);
                         }
 
@@ -706,14 +679,12 @@ impl Bcj2Encoder {
                 }
             }
 
-            if let Some(p) = progress {
-                if in_pos_without_temp - prev_progress >= 1 << 22 {
-                    prev_progress = in_pos_without_temp;
-                    let out2 = in_pos_without_temp
-                        + out_size_rc
-                        + enc.bufs[BCJ2_STREAM_RC as usize] as u64;
-                    p.progress(in_pos_without_temp, out2)?;
-                }
+            if let Some(p) = progress
+                && in_pos_without_temp - prev_progress >= 1 << 22
+            {
+                prev_progress = in_pos_without_temp;
+                let out2 = in_pos_without_temp + out_size_rc + enc.bufs[BCJ2_STREAM_RC as usize] as u64;
+                p.progress(in_pos_without_temp, out2)?;
             }
         }
 

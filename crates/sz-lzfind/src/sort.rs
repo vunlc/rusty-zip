@@ -76,9 +76,7 @@ macro_rules! impl_heap_sort {
                 }
             }
             if size < 3 {
-                let a0 = p[0];
-                p[0] = p[2];
-                p[2] = a0;
+                p.swap(0, 2);
                 return;
             }
             if size != 3 {

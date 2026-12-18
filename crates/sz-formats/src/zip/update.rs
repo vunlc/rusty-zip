@@ -11,18 +11,19 @@
 //!   Zip64 decision of the pre-compression header is kept), so the output doesn't depend on
 //!   thread timing and is identical to `7zz -mmt=1` for the same input.
 
-use super::add_common::{set_pre_compression_result, AddCommon, CompressingResult, CompressionMethodMode, Input, PackedData, Spill};
+use super::add_common::{AddCommon, CompressingResult, CompressionMethodMode, Input, PackedData, Spill, set_pre_compression_result};
 use super::crypto;
-use super::header::{method, CENTRAL_HEADER_SIZE, LOCAL_HEADER_SIZE};
+use super::header::{CENTRAL_HEADER_SIZE, LOCAL_HEADER_SIZE, method};
 use super::input::ZipInArchive;
 use super::item::{ExtraBlock, Item, WzAesExtra};
 use super::out::{ItemOut, OutArchive};
-use crate::common::crc::crc32_update;
 use crate::common::OneMethodInfo;
+use crate::common::crc::crc32_update;
+use crate::common::progress_mt::MtCompressProgressMixer;
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
-use crate::common::filter_coder::FilterCoderWriter as FilterWriter;
+use sz_core::codec::FilterWriter;
 use sz_core::{CoderProgress, Filter, OpResult, Result, SzError, UpdateCallback, WriteSeek};
 
 /// kHostOS / kMadeByHostOS (Unix on non-Windows builds).
@@ -246,6 +247,9 @@ struct Ctx<'a> {
     mem_cap: usize,
     small_limit: u64,
     completed: AtomicU64,
+    /// mtCompressProgressMixer (MT) / lps with unpackSizeTotal, packSizeTotal (Update2St):
+    /// archive-wide ratio of the compressed items, sent per coder block.
+    ratio: MtCompressProgressMixer<'a>,
 }
 
 impl Ctx<'_> {
@@ -266,22 +270,26 @@ impl Ctx<'_> {
         };
         let descriptor_mode = self.out_seq_mode;
         let progress = |d: u64| self.add_progress(d);
+        let ratio = self.ratio.item();
         let packed = if ui.size <= self.small_limit {
             let mut v = Vec::with_capacity(ui.size as usize + 1);
             stream.read_to_end(&mut v)?;
             drop(stream);
-            add.compress(Input::Mem(v), descriptor_mode, self.out_seq_mode, self.mem_cap, &progress, None)?
+            add.compress(Input::Mem(v), ui.size, descriptor_mode, self.out_seq_mode, self.mem_cap, &progress, Some(&ratio))?
         } else {
             let mut reopen = || self.cb.get_stream(client);
             add.compress(
                 Input::Stream(stream, &mut reopen),
+                ui.size,
                 descriptor_mode,
                 self.out_seq_mode,
                 self.mem_cap,
                 &progress,
-                None,
+                Some(&ratio),
             )?
         };
+        // CThreadInfo::WaitAndCode: Progress->SetRatioInfo(&UnpackSize, &PackSize)
+        ratio.set(Some(packed.res.unpack_size), Some(packed.res.pack_size))?;
         self.cb.set_operation_result(client, OpResult::Ok)?;
         Ok(JobOutcome::Done(packed))
     }
@@ -447,6 +455,7 @@ fn write_direct_item(
     archive.write_local_header(item, false)?;
     let check16 = (ui.time & 0xFFFF) as u16; // only descriptor mode uses ZipCrypto here
     let mut res = pre;
+    let ratio = ctx.ratio.item();
     {
         let out = archive.data_stream()?;
         let mut cw = CountWriter { inner: out, count: 0 };
@@ -457,7 +466,7 @@ fn write_direct_item(
         crypt.write_data(&mut cw, &mut |w| {
             match parallel_deflate {
                 Some((props, threads)) => {
-                    let p = ParallelProgress { f: &progress, last: AtomicU64::new(0) };
+                    let p = ParallelProgress { f: &progress, last: AtomicU64::new(0), ratio: &ratio };
                     let r = sz_deflate::compress_parallel(&mut stream, w, &props, threads, 0, Some(&p))?;
                     let last = p.last.load(Ordering::Relaxed);
                     progress(r.in_size.saturating_sub(last))?;
@@ -477,6 +486,8 @@ fn write_direct_item(
                         size += n as u64;
                         w.write_all(&buf[..n])?;
                         progress(n as u64)?;
+                        // copy coder: SetRatioInfo(size, size) per 1 MiB chunk
+                        ratio.set(Some(size), Some(size))?;
                     }
                 }
             }
@@ -487,6 +498,7 @@ fn write_direct_item(
         res.unpack_size = size;
         res.pack_size = cw.count;
     }
+    ratio.set(Some(res.unpack_size), Some(res.pack_size))?;
     archive.move_cur_pos(res.pack_size);
     drop(stream);
     ctx.cb.set_operation_result(client, OpResult::Ok)?;
@@ -495,12 +507,14 @@ fn write_direct_item(
     Ok(true)
 }
 
-struct ParallelProgress<'a> {
+struct ParallelProgress<'a, 'm, 'c> {
     f: &'a (dyn Fn(u64) -> Result<()> + Sync),
     last: AtomicU64,
+    ratio: &'a crate::common::progress_mt::MtCompressProgress<'m, 'c>,
 }
-impl CoderProgress for ParallelProgress<'_> {
-    fn progress(&self, in_size: u64, _out_size: u64) -> Result<()> {
+impl CoderProgress for ParallelProgress<'_, '_, '_> {
+    fn progress(&self, in_size: u64, out_size: u64) -> Result<()> {
+        self.ratio.set(Some(in_size), Some(out_size))?;
         let prev = self.last.swap(in_size, Ordering::Relaxed);
         if in_size > prev { (self.f)(in_size - prev) } else { Ok(()) }
     }
@@ -514,8 +528,7 @@ fn update_item_old_data(
     ui: &ZipUpdateItem,
     item: &mut ItemOut,
 ) -> Result<u64> {
-    let range_size;
-    if ui.new_props {
+    let range_size = if ui.new_props {
         if item.has_descriptor() {
             item.item.flags &= !super::header::flags::DESCRIPTOR_USED_MASK;
         }
@@ -523,11 +536,11 @@ fn update_item_old_data(
         item.item.central_extra.remove_unknown_sub_blocks();
         item.item.local_extra.remove_unknown_sub_blocks();
         archive.write_local_header(item, false)?;
-        range_size = item.get_pack_size_with_descriptor();
+        item.get_pack_size_with_descriptor()
     } else {
         item.item.local_header_pos = archive.get_cur_pos();
-        range_size = item_ex.get_local_full_size();
-    }
+        item_ex.get_local_full_size()
+    };
     let Some((stream, pos)) = in_archive.item_stream_pos(item_ex, ui.new_props) else {
         return Err(SzError::Unsupported("item data is not available".into()));
     };
@@ -648,6 +661,28 @@ fn update2(
                 one.add_prop_num_threads(n);
             }
             num_threads /= n.max(1);
+        } else if main_method == method::XZ {
+            let (mut n_xz, lzma_threads) = one.get_xz_num_threads();
+            if n_xz < 0 {
+                // numXzThreads is unknown
+                let average_size = num_bytes_to_compress / num_files_to_compress.max(1);
+                let block_size = one.get_xz_block_size();
+                let mut average_blocks = 1u64;
+                if block_size != u64::MAX {
+                    average_blocks = average_size / block_size + 1;
+                }
+                let mut t = 256u32;
+                if t as u64 > average_blocks {
+                    t = average_blocks as u32;
+                }
+                t *= lzma_threads;
+                if t > num_threads {
+                    t = num_threads;
+                }
+                one.add_prop_num_threads(t);
+                n_xz = t as i32;
+            }
+            num_threads /= (n_xz as u32).max(1);
         } else if main_method == method::DEFLATE || main_method == method::DEFLATE64 || main_method == method::PPMD {
             if num_threads > 1 && common.mem_usage_was_set && !common.num_threads_was_forced {
                 let method_mem = if main_method == method::PPMD { one.get_ppmd_mem_size() } else { 4 << 20 };
@@ -680,10 +715,8 @@ fn update2(
 
     // ---- plan ----
     let password_zip_crypto = options.password_defined() && !options.is_aes_mode();
-    let parallel_deflate_ok = total_threads > 1
-        && main_method == method::DEFLATE
-        && !password_zip_crypto
-        && options.method_sequence.len() <= 2;
+    let parallel_deflate_ok =
+        total_threads > 1 && main_method == method::DEFLATE && !password_zip_crypto && options.method_sequence.len() <= 2;
     let deflate_props = if parallel_deflate_ok {
         let mut e = sz_deflate::DeflateEncoder::new(false);
         let props = options2.base.multi.methods[0].coder_props(options.data_size_reduce);
@@ -723,6 +756,7 @@ fn update2(
         mem_cap,
         small_limit,
         completed: AtomicU64::new(0),
+        ratio: MtCompressProgressMixer::new(cb),
     };
     let sched = Sched {
         state: Mutex::new(SchedState {
@@ -813,6 +847,8 @@ fn write_items(
         ctx.add_progress(LOCAL_HEADER_SIZE as u64)?;
         items.push(item);
     }
+    // mtCompressProgressMixer.SetRatioInfo(0, NULL, NULL) / lps2->SetCur()
+    ctx.ratio.set_cur()?;
     archive.write_central_dir(&items, comment)?;
     ctx.add_progress(CENTRAL_HEADER_SIZE as u64 * update_items.len() as u64 + 1)?;
     Ok(())
@@ -830,21 +866,24 @@ pub fn update(
     cb: &dyn UpdateCallback,
 ) -> Result<()> {
     let out_seq_mode = options.force_seq_out_mode;
-    if let Some(ia) = in_archive {
-        if !ia.is_multi_vol && ia.arc_info.base > 0 && !remove_sfx {
-            let base = ia.get_base_stream().ok_or_else(|| SzError::Other("no base stream".into()))?.clone();
-            copy_range(&*base, 0, ia.arc_info.base as u64, out)?;
-        }
+    if let Some(ia) = in_archive
+        && !ia.is_multi_vol
+        && ia.arc_info.base > 0
+        && !remove_sfx
+    {
+        let base = ia.get_base_stream().ok_or_else(|| SzError::Other("no base stream".into()))?.clone();
+        copy_range(&*base, 0, ia.arc_info.base as u64, out)?;
     }
     let mut archive = OutArchive::create(out)?;
-    if let Some(ia) = in_archive {
-        if !ia.is_multi_vol && (ia.arc_info.marker_pos2 as i64) > ia.arc_info.base {
-            let base = ia.get_base_stream().ok_or_else(|| SzError::Other("no base stream".into()))?.clone();
-            let emb = (ia.arc_info.marker_pos2 as i64 - ia.arc_info.base) as u64;
-            let out = archive.data_stream()?;
-            copy_range(&*base, ia.arc_info.base as u64, emb, out)?;
-            archive.move_cur_pos(emb);
-        }
+    if let Some(ia) = in_archive
+        && !ia.is_multi_vol
+        && (ia.arc_info.marker_pos2 as i64) > ia.arc_info.base
+    {
+        let base = ia.get_base_stream().ok_or_else(|| SzError::Other("no base stream".into()))?.clone();
+        let emb = (ia.arc_info.marker_pos2 as i64 - ia.arc_info.base) as u64;
+        let out = archive.data_stream()?;
+        copy_range(&*base, ia.arc_info.base as u64, emb, out)?;
+        archive.move_cur_pos(emb);
     }
     let comment = in_archive.map(|ia| ia.arc_info.comment.as_slice());
     update2(&mut archive, in_archive, input_items, update_items, options, out_seq_mode, comment, cb)

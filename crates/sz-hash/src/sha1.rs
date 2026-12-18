@@ -14,10 +14,26 @@ pub const SHA1_ALGO_HW: u32 = 2;
 /// `SHA1_FUNC_UPDATE_BLOCKS`: `data.len()` is a multiple of 64.
 pub type Sha1UpdateBlocksFn = fn(&mut [u32; 5], &[u8]);
 
-macro_rules! f0 { ($x:expr,$y:expr,$z:expr) => { 0x5a827999u32.wrapping_add($z ^ ($x & ($y ^ $z))) }; }
-macro_rules! f1 { ($x:expr,$y:expr,$z:expr) => { 0x6ed9eba1u32.wrapping_add($x ^ $y ^ $z) }; }
-macro_rules! f2 { ($x:expr,$y:expr,$z:expr) => { 0x8f1bbcdcu32.wrapping_add(($x & $y) | ($z & ($x | $y))) }; }
-macro_rules! f3 { ($x:expr,$y:expr,$z:expr) => { 0xca62c1d6u32.wrapping_add($x ^ $y ^ $z) }; }
+macro_rules! f0 {
+    ($x:expr,$y:expr,$z:expr) => {
+        0x5a827999u32.wrapping_add($z ^ ($x & ($y ^ $z)))
+    };
+}
+macro_rules! f1 {
+    ($x:expr,$y:expr,$z:expr) => {
+        0x6ed9eba1u32.wrapping_add($x ^ $y ^ $z)
+    };
+}
+macro_rules! f2 {
+    ($x:expr,$y:expr,$z:expr) => {
+        0x8f1bbcdcu32.wrapping_add(($x & $y) | ($z & ($x | $y)))
+    };
+}
+macro_rules! f3 {
+    ($x:expr,$y:expr,$z:expr) => {
+        0xca62c1d6u32.wrapping_add($x ^ $y ^ $z)
+    };
+}
 
 /// `T5`: e += fx(b,c,d) + ww + rotl(a,5); b = rotl(b,30)
 macro_rules! t5 {
@@ -41,7 +57,7 @@ macro_rules! r5 {
 /// `Sha1_UpdateBlocks` (software; `Z7_SHA1_BIG_W` variant with an 80-word schedule).
 pub fn sha1_update_blocks_sw(state: &mut [u32; 5], data: &[u8]) {
     let [mut a, mut b, mut c, mut d, mut e] = *state;
-    for block in data.chunks_exact(SHA1_BLOCK_SIZE) {
+    for block in data.as_chunks::<SHA1_BLOCK_SIZE>().0 {
         let mut w = [0u32; 80];
         for i in 0..16 {
             w[i] = u32::from_be_bytes(block[i * 4..i * 4 + 4].try_into().unwrap());
@@ -97,24 +113,64 @@ mod hw {
             let mut t: uint32x4_t;
             let (mut m0, mut m1, mut m2, mut m3): (uint32x4_t, uint32x4_t, uint32x4_t, uint32x4_t);
 
-            macro_rules! n0 { ($d:ident, $s2:ident, $s3:ident) => {}; }
-            macro_rules! n1 { ($d:ident, $s:ident) => {}; }
-            macro_rules! u0 { ($d:ident, $s2:ident, $s3:ident) => { $d = vsha1su0q_u32($d, $s2, $s3); }; }
-            macro_rules! u1 { ($d:ident, $s:ident) => { $d = vsha1su1q_u32($d, $s); }; }
-            macro_rules! h { ($e:ident) => { $e = vsha1h_u32(vgetq_lane_u32::<0>(abcd)); }; }
-            macro_rules! tt { ($m:ident, $c:ident) => { t = vaddq_u32($m, $c); }; }
-            macro_rules! w { ($f:ident, $e:ident) => { abcd = $f(abcd, $e, t); }; }
+            macro_rules! n0 {
+                ($d:ident, $s2:ident, $s3:ident) => {};
+            }
+            macro_rules! n1 {
+                ($d:ident, $s:ident) => {};
+            }
+            macro_rules! u0 {
+                ($d:ident, $s2:ident, $s3:ident) => {
+                    $d = vsha1su0q_u32($d, $s2, $s3);
+                };
+            }
+            macro_rules! u1 {
+                ($d:ident, $s:ident) => {
+                    $d = vsha1su1q_u32($d, $s);
+                };
+            }
+            macro_rules! h {
+                ($e:ident) => {
+                    $e = vsha1h_u32(vgetq_lane_u32::<0>(abcd));
+                };
+            }
+            macro_rules! tt {
+                ($m:ident, $c:ident) => {
+                    t = vaddq_u32($m, $c);
+                };
+            }
+            macro_rules! w {
+                ($f:ident, $e:ident) => {
+                    abcd = $f(abcd, $e, t);
+                };
+            }
             macro_rules! r16 {
                 ($d0:ident,$d1:ident,$d2:ident,$d3:ident, $f0:ident,$z0:ident, $f1:ident,$z1:ident,
                  $f2:ident,$z2:ident, $f3:ident,$z3:ident, $w0:ident,$w1:ident,$w2:ident,$w3:ident) => {
-                    tt!(m0, $d0); $f0!(m3, m0, m1); $z0!(m2, m1); h!(e1); w!($w0, e0);
-                    tt!(m1, $d1); $f1!(m0, m1, m2); $z1!(m3, m2); h!(e0); w!($w1, e1);
-                    tt!(m2, $d2); $f2!(m1, m2, m3); $z2!(m0, m3); h!(e1); w!($w2, e0);
-                    tt!(m3, $d3); $f3!(m2, m3, m0); $z3!(m1, m0); h!(e0); w!($w3, e1);
+                    tt!(m0, $d0);
+                    $f0!(m3, m0, m1);
+                    $z0!(m2, m1);
+                    h!(e1);
+                    w!($w0, e0);
+                    tt!(m1, $d1);
+                    $f1!(m0, m1, m2);
+                    $z1!(m3, m2);
+                    h!(e0);
+                    w!($w1, e1);
+                    tt!(m2, $d2);
+                    $f2!(m1, m2, m3);
+                    $z2!(m0, m3);
+                    h!(e1);
+                    w!($w2, e0);
+                    tt!(m3, $d3);
+                    $f3!(m2, m3, m0);
+                    $z3!(m1, m0);
+                    h!(e0);
+                    w!($w3, e1);
                 };
             }
 
-            for block in data.chunks_exact(64) {
+            for block in data.as_chunks::<64>().0 {
                 let abcd_save = abcd;
                 let e0_save = e0;
                 let p = block.as_ptr();
@@ -123,11 +179,11 @@ mod hw {
                 m2 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p.add(32))));
                 m3 = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(p.add(48))));
 
-                r16!(c0,c0,c0,c0, n0,n1, u0,n1, u0,u1, u0,u1, vsha1cq_u32,vsha1cq_u32,vsha1cq_u32,vsha1cq_u32);
-                r16!(c0,c1,c1,c1, u0,u1, u0,u1, u0,u1, u0,u1, vsha1cq_u32,vsha1pq_u32,vsha1pq_u32,vsha1pq_u32);
-                r16!(c1,c1,c2,c2, u0,u1, u0,u1, u0,u1, u0,u1, vsha1pq_u32,vsha1pq_u32,vsha1mq_u32,vsha1mq_u32);
-                r16!(c2,c2,c2,c3, u0,u1, u0,u1, u0,u1, u0,u1, vsha1mq_u32,vsha1mq_u32,vsha1mq_u32,vsha1pq_u32);
-                r16!(c3,c3,c3,c3, u0,u1, n0,u1, n0,n1, n0,n1, vsha1pq_u32,vsha1pq_u32,vsha1pq_u32,vsha1pq_u32);
+                r16!(c0, c0, c0, c0, n0, n1, u0, n1, u0, u1, u0, u1, vsha1cq_u32, vsha1cq_u32, vsha1cq_u32, vsha1cq_u32);
+                r16!(c0, c1, c1, c1, u0, u1, u0, u1, u0, u1, u0, u1, vsha1cq_u32, vsha1pq_u32, vsha1pq_u32, vsha1pq_u32);
+                r16!(c1, c1, c2, c2, u0, u1, u0, u1, u0, u1, u0, u1, vsha1pq_u32, vsha1pq_u32, vsha1mq_u32, vsha1mq_u32);
+                r16!(c2, c2, c2, c3, u0, u1, u0, u1, u0, u1, u0, u1, vsha1mq_u32, vsha1mq_u32, vsha1mq_u32, vsha1pq_u32);
+                r16!(c3, c3, c3, c3, u0, u1, n0, u1, n0, n1, n0, n1, vsha1pq_u32, vsha1pq_u32, vsha1pq_u32, vsha1pq_u32);
 
                 abcd = vaddq_u32(abcd, abcd_save);
                 e0 = e0.wrapping_add(e0_save);
@@ -272,7 +328,7 @@ impl Sha1 {
     /// holds `size` (< 56, multiple of 4) message bytes at its start, assuming the context
     /// has already absorbed `count` bytes.
     pub fn prepare_block(&self, block: &mut [u8; SHA1_BLOCK_SIZE], size: usize) {
-        debug_assert!(size % 4 == 0 && size < SHA1_BLOCK_SIZE - 8);
+        debug_assert!(size.is_multiple_of(4) && size < SHA1_BLOCK_SIZE - 8);
         let num_bits = (self.count + size as u64) << 3;
         block[SHA1_BLOCK_SIZE - 8..].copy_from_slice(&num_bits.to_be_bytes());
         block[size..size + 4].copy_from_slice(&0x80u32.to_le_bytes());
@@ -320,10 +376,7 @@ mod tests {
         for algo in [SHA1_ALGO_DEFAULT, SHA1_ALGO_SW, SHA1_ALGO_HW] {
             assert_eq!(sha1(b"abc", algo), "a9993e364706816aba3e25717850c26c9cd0d89d");
             assert_eq!(sha1(b"", algo), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
-            assert_eq!(
-                sha1(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", algo),
-                "84983e441c3bd26ebaae4aa1f95129e5e54670f1"
-            );
+            assert_eq!(sha1(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", algo), "84983e441c3bd26ebaae4aa1f95129e5e54670f1");
             let m = vec![b'a'; 1_000_000];
             assert_eq!(sha1(&m, algo), "34aa973cd4c4daa4f61eeb2bdbad27316534016f");
         }

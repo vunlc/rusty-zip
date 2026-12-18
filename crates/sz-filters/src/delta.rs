@@ -24,11 +24,11 @@ pub fn delta_encode(state: &mut [u8; DELTA_STATE_SIZE], delta: usize, data: &mut
             temp[i] = b;
             i += 1;
         }
-        for k in 0..delta {
+        for s in state.iter_mut().take(delta) {
             if i == delta {
                 i = 0;
             }
-            state[k] = temp[i];
+            *s = temp[i];
             i += 1;
         }
         return;
@@ -88,11 +88,7 @@ pub struct DeltaFilter {
 
 impl DeltaFilter {
     pub fn new(encode: bool) -> Self {
-        DeltaFilter {
-            encode,
-            delta: 1,
-            state: [0; DELTA_STATE_SIZE],
-        }
+        DeltaFilter { encode, delta: 1, state: [0; DELTA_STATE_SIZE] }
     }
     /// Delta distance in bytes (1..=256).
     pub fn distance(&self) -> usize {

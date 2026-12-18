@@ -18,23 +18,12 @@ impl BlockCache {
     /// `Alloc(blockSizeLog, numBlocksLog)` + `Init(size)`.
     pub fn new(block_size_log: u32, num_blocks_log: u32, size: u64) -> Self {
         let n = 1usize << num_blocks_log;
-        BlockCache {
-            block_size_log,
-            num_blocks_log,
-            data: vec![0u8; n << block_size_log],
-            tags: vec![EMPTY_TAG; n],
-            size,
-        }
+        BlockCache { block_size_log, num_blocks_log, data: vec![0u8; n << block_size_log], tags: vec![EMPTY_TAG; n], size }
     }
 
     /// `Read` at `pos`. `read_block(index, dest)` fills `dest` (whose length is the block size,
     /// or less for the last block).
-    pub fn read(
-        &mut self,
-        mut pos: u64,
-        buf: &mut [u8],
-        read_block: &mut dyn FnMut(u64, &mut [u8]) -> Result<()>,
-    ) -> Result<usize> {
+    pub fn read(&mut self, mut pos: u64, buf: &mut [u8], read_block: &mut dyn FnMut(u64, &mut [u8]) -> Result<()>) -> Result<usize> {
         if buf.is_empty() || pos >= self.size {
             return Ok(0);
         }

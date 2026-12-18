@@ -76,10 +76,10 @@ fn list_drives() -> Vec<DriveInfo> {
             .filter_map(|e| {
                 let p = e.path();
                 // Skip the symlink pointing back to "/" (the boot volume).
-                if let Ok(t) = std::fs::read_link(&p) {
-                    if t == Path::new("/") {
-                        return None;
-                    }
+                if let Ok(t) = std::fs::read_link(&p)
+                    && t == Path::new("/")
+                {
+                    return None;
                 }
                 if !p.is_dir() {
                     return None;
@@ -104,12 +104,8 @@ fn list_drives() -> Vec<DriveInfo> {
         .unwrap_or_default();
     for (name, path) in mounts {
         let is_root = path == Path::new("/");
-        let mut d = DriveInfo {
-            label: if is_root { boot_label.clone() } else { name.clone() },
-            name,
-            path: path.clone(),
-            ..Default::default()
-        };
+        let mut d =
+            DriveInfo { label: if is_root { boot_label.clone() } else { name.clone() }, name, path: path.clone(), ..Default::default() };
         if let Some((total, free, fstype, bsize, local)) = statfs_info(&path) {
             d.total = Some(total);
             d.free = Some(free);
@@ -139,15 +135,8 @@ impl Default for ComputerFolder {
     }
 }
 
-const DRIVE_PROPS: [PropId; 7] = [
-    PropId::Name,
-    PropId::TotalSize,
-    PropId::FreeSpace,
-    PropId::Type,
-    PropId::VolumeName,
-    PropId::FileSystem,
-    PropId::ClusterSize,
-];
+const DRIVE_PROPS: [PropId; 7] =
+    [PropId::Name, PropId::TotalSize, PropId::FreeSpace, PropId::Type, PropId::VolumeName, PropId::FileSystem, PropId::ClusterSize];
 
 impl Folder for ComputerFolder {
     fn load_items(&mut self) -> Result<()> {

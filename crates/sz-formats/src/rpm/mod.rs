@@ -7,8 +7,7 @@ use std::sync::Arc;
 
 use sz_core::stream::SubInStream;
 use sz_core::{
-    ArcInfo, AskMode, ExtractCallback, FileTime, InArchive, InStreamRef, OpResult, OpenCallback, PropId, PropValue,
-    Result, SzError,
+    ArcInfo, AskMode, ExtractCallback, FileTime, InArchive, InStreamRef, OpResult, OpenCallback, PropId, PropValue, Result, SzError,
 };
 
 const K_NAME_SIZE: usize = 66;
@@ -157,17 +156,11 @@ pub struct RpmHandler {
 const K_ARC_PROPS: &[PropId] = &[PropId::HeadersSize, PropId::Cpu, PropId::HostOS, PropId::CTime];
 const K_PROPS: &[PropId] = &[PropId::Path, PropId::Size, PropId::CTime];
 
-/// SetStringProp: UTF-8 if valid, else the "ANSI" conversion (Latin-1 here).
+/// SetStringProp: ConvertUTF8ToUnicode, which never fails (invalid bytes become
+/// U+EF00 + byte), so the GetUnicodeString fallback is not reached.
 fn string_prop(s: &[u8]) -> PropValue {
-    let us = match std::str::from_utf8(s) {
-        Ok(v) => v.to_string(),
-        Err(_) => s.iter().map(|&c| c as char).collect(),
-    };
-    if us.is_empty() {
-        PropValue::Empty
-    } else {
-        PropValue::Str(us)
-    }
+    let us = crate::common::utf_convert::utf8_to_unicode(s);
+    if us.is_empty() { PropValue::Empty } else { PropValue::Str(us) }
 }
 
 /// Sequential reader over an InStream that tracks its position.
@@ -528,11 +521,8 @@ impl InArchive for RpmHandler {
                 p += got as u64;
                 cb.set_completed(completed + total)?;
             }
-            let op_res = if total != size {
-                if total < size { OpResult::UnexpectedEnd } else { OpResult::DataError }
-            } else {
-                OpResult::Ok
-            };
+            let op_res =
+                if total != size { if total < size { OpResult::UnexpectedEnd } else { OpResult::DataError } } else { OpResult::Ok };
             if let Some(w) = out.as_mut() {
                 w.flush()?;
             }

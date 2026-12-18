@@ -17,11 +17,11 @@ pub mod zlib;
 
 pub use decoder::DeflateDecoder;
 pub use encoder::DeflateEncoder;
-pub use parallel::{compress_chunk, compress_parallel, ParallelDeflateResult, DEFAULT_CHUNK_SIZE};
+pub use parallel::{DEFAULT_CHUNK_SIZE, ParallelDeflateResult, compress_chunk, compress_parallel};
 pub use props::DeflateProps;
 pub use zlib::{ZlibDecoder, ZlibEncoder};
 
-use sz_core::registry::{CoderFactory, CodecInfo};
+use sz_core::registry::{CodecInfo, CoderFactory};
 use sz_core::{Decoder, Encoder};
 
 /// 7z / zip method id of Deflate.

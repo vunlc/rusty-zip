@@ -1,16 +1,74 @@
 //! Port of 7z2606-src/CPP/Common/StdOutStream.cpp, 7z2606-src/CPP/7zip/UI/Console/PercentPrinter.cpp,
 //! UserInputUtils.cpp and ConsoleClose.cpp.
 //!
-//! ConsoleClose: 7-Zip installs SIGINT/SIGTERM handlers that count breaks. Installing a signal
-//! handler needs libc FFI, which this port avoids; Ctrl+C keeps the default behaviour
-//! (immediate termination). `test_break_signal()` is kept so the callback code stays the same.
+//! ConsoleClose: SIGINT (Ctrl+C) and SIGTERM handlers count breaks (`signal()` via libc FFI,
+//! as 7-Zip does). The long-running loops poll `test_break_signal()` and stop with
+//! `Aborted` ("Break signaled", exit code 255); the archive being written is deleted. The
+//! second signal does nothing more; the third (kBreakAbortThreshold) calls `exit(EXIT_FAILURE)`.
 
 use std::io::{self, BufRead, Write};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use sz_ui_common::archive_cmdline::BoolPair;
 
 static BREAK_COUNTER: AtomicU32 = AtomicU32::new(0);
+/// kBreakAbortThreshold.
+const BREAK_ABORT_THRESHOLD: u32 = 3;
+
+const SIGINT: i32 = 2;
+const SIGTERM: i32 = 15;
+/// SIG_ERR = (void (*)(int))-1.
+const SIG_ERR: usize = usize::MAX;
+
+unsafe extern "C" {
+    /// `sighandler_t signal(int, sighandler_t)`; handlers are passed as addresses.
+    fn signal(sig: i32, handler: usize) -> usize;
+    fn exit(code: i32) -> !;
+}
+
+/// HandlerRoutine: only an atomic increment (async-signal-safe), and `exit(EXIT_FAILURE)` on the
+/// third signal like 7-Zip.
+extern "C" fn handler_routine(_sig: i32) {
+    if BREAK_COUNTER.fetch_add(1, Ordering::SeqCst) + 1 < BREAK_ABORT_THRESHOLD {
+        return;
+    }
+    // SAFETY: 7-Zip calls exit(EXIT_FAILURE) from its handler at this point; the process ends.
+    unsafe { exit(1) }
+}
+
+/// CCtrlHandlerSetter: installs the SIGINT / SIGTERM handlers; restores the previous ones on drop.
+pub struct CtrlHandlerSetter {
+    memo_sig_int: usize,
+    memo_sig_term: usize,
+}
+
+impl CtrlHandlerSetter {
+    pub fn new() -> Result<Self, &'static str> {
+        let h = handler_routine as extern "C" fn(i32) as usize;
+        // SAFETY: `h` is a valid `extern "C" fn(int)` that lives for the whole program; signal()
+        // only swaps the disposition.
+        let memo_sig_int = unsafe { signal(SIGINT, h) };
+        if memo_sig_int == SIG_ERR {
+            return Err("SetConsoleCtrlHandler fails (SIGINT)");
+        }
+        // SAFETY: as above.
+        let memo_sig_term = unsafe { signal(SIGTERM, h) };
+        if memo_sig_term == SIG_ERR {
+            return Err("SetConsoleCtrlHandler fails (SIGTERM)");
+        }
+        Ok(CtrlHandlerSetter { memo_sig_int, memo_sig_term })
+    }
+}
+
+impl Drop for CtrlHandlerSetter {
+    fn drop(&mut self) {
+        // SAFETY: restores the dispositions signal() returned in `new`.
+        unsafe {
+            signal(SIGINT, self.memo_sig_int);
+            signal(SIGTERM, self.memo_sig_term);
+        }
+    }
+}
 
 /// NConsoleClose::TestBreakSignal.
 pub fn test_break_signal() -> bool {
@@ -268,10 +326,10 @@ impl PercentPrinter {
         let now = std::time::Instant::now();
         let mut only_percents_changed = false;
         if !self.printed_string.is_empty() {
-            if let Some(prev) = self.prev_tick {
-                if now.duration_since(prev).as_millis() < self.tick_step {
-                    return;
-                }
+            if let Some(prev) = self.prev_tick
+                && now.duration_since(prev).as_millis() < self.tick_step
+            {
+                return;
             }
             let st = &self.st;
             let p = &self.printed_state;

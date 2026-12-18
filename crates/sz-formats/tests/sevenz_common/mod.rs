@@ -6,10 +6,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use sz_core::{
-    AskMode, ExtractCallback, InArchive, InStreamRef, OpResult, OpenCallback, Progress, PropId, PropValue, Result,
-    SzError,
-};
+use sz_core::{AskMode, ExtractCallback, InArchive, InStreamRef, OpResult, OpenCallback, Progress, PropId, PropValue, Result, SzError};
 use sz_formats::sevenz::SevenZHandler;
 
 pub fn have_7zz() -> bool {

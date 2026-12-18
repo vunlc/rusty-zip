@@ -2,14 +2,12 @@
 //! stream-optimized (zlib grains with markers), descriptor files with FLAT / SPARSE / ZERO
 //! extents in separate files).
 
-use crate::mbr::handler_cont::{get_img_ext, img_extract, ImgRead, ImgStream, ImgStreamFlags};
+use crate::mbr::handler_cont::{ImgRead, ImgStream, ImgStreamFlags, get_img_ext, img_extract};
 use std::io;
 use std::sync::{Arc, Mutex};
 use sz_core::error::error_flags;
 use sz_core::util::{get_u16, get_u32, get_u64};
-use sz_core::{
-    ArcInfo, Decoder, ExtractCallback, InArchive, InStreamRef, OpenCallback, PropId, PropValue, Result, SzError,
-};
+use sz_core::{ArcInfo, Decoder, ExtractCallback, InArchive, InStreamRef, OpenCallback, PropId, PropValue, Result, SzError};
 use sz_deflate::ZlibDecoder;
 
 const SIGNATURE: &[u8] = b"KDMV";
@@ -109,10 +107,10 @@ fn trim(s: &[u8]) -> &[u8] {
 fn str_to_val_name(s: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     let qu = s.iter().position(|&c| c == b'"');
     let eq = s.iter().position(|&c| c == b'=')?;
-    if let Some(q) = qu {
-        if eq > q {
-            return None;
-        }
+    if let Some(q) = qu
+        && eq > q
+    {
+        return None;
     }
     Some((trim(&s[..eq]).to_vec(), trim(&s[eq + 1..]).to_vec()))
 }
@@ -216,9 +214,10 @@ struct Descriptor {
     extents: Vec<ExtentInfo>,
 }
 
-/// CDescriptor::GetUnicodeName: UTF-8, else the system code page (UTF-8 on macOS; lossy).
+/// CDescriptor::GetUnicodeName: ConvertUTF8ToUnicode (always succeeds: invalid bytes become
+/// U+EF00 + byte).
 fn unicode_name(s: &[u8]) -> String {
-    String::from_utf8_lossy(s).into_owned()
+    crate::common::utf_convert::utf8_to_unicode(s)
 }
 
 impl Descriptor {
@@ -292,9 +291,7 @@ fn s_false() -> SzError {
 }
 
 fn read_exact_false(stream: &InStreamRef, pos: u64, buf: &mut [u8]) -> Result<()> {
-    stream.read_exact_at(pos, buf).map_err(|e| {
-        if e.kind() == io::ErrorKind::UnexpectedEof { s_false() } else { SzError::Io(e) }
-    })
+    stream.read_exact_at(pos, buf).map_err(|e| if e.kind() == io::ErrorKind::UnexpectedEof { s_false() } else { SzError::Io(e) })
 }
 
 fn get_log(num: u64) -> i32 {
@@ -330,7 +327,7 @@ impl Extent {
         stream: &InStreamRef,
         cb: &dyn OpenCallback,
         num_vols: usize,
-        _vol_index: usize,
+        vol_index: usize,
         complexity: &mut u64,
     ) -> Result<()> {
         let h = self.h;
@@ -444,9 +441,10 @@ impl Extent {
         let cluster_size = 1u64 << self.cluster_bits;
         let complexity_start = *complexity;
         *complexity += num_gde_entries << (NUM_MID_BITS + 2);
-        cb.set_total(*complexity);
+        let vols = |v: usize| if num_vols == 1 { None } else { Some(v as u64) };
+        cb.open_set_total(vols(num_vols), Some(*complexity));
         if num_vols != 1 {
-            cb.set_completed(complexity_start)?;
+            cb.open_set_completed(vols(vol_index), Some(complexity_start))?;
         }
 
         let mut last_sector = 0u64;
@@ -462,7 +460,7 @@ impl Extent {
                 continue;
             }
             if i - num_processed_prev >= 1024 {
-                cb.set_completed(complexity_start + ((i as u64) << (NUM_MID_BITS + 2)))?;
+                cb.open_set_completed(vols(vol_index), Some(complexity_start + ((i as u64) << (NUM_MID_BITS + 2))))?;
                 num_processed_prev = i;
             }
             if h.is_marker() {
@@ -476,7 +474,7 @@ impl Extent {
                 }
             }
             self.read_for_header(stream, v as u64, &mut gt_buf)?;
-            let gt: Vec<u32> = gt_buf.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+            let gt: Vec<u32> = gt_buf.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect();
             for (k, &v) in gt.iter().enumerate() {
                 if v == 0 || v == self.zero_sector {
                     continue;
@@ -782,7 +780,7 @@ impl VmdkHandler {
                 self.unsupported = true;
             }
             if self.descriptor.extents.len() > 1 {
-                cb.set_total(self.descriptor.extents.len() as u64);
+                cb.open_set_total(Some(self.descriptor.extents.len() as u64), None);
             }
         }
 
@@ -934,11 +932,7 @@ impl VmdkHandler {
     }
 
     fn desc(&self) -> Option<&Descriptor> {
-        if self.is_multi_vol {
-            Some(&self.descriptor)
-        } else {
-            self.single_extent().map(|e| &e.descriptor)
-        }
+        if self.is_multi_vol { Some(&self.descriptor) } else { self.single_extent().map(|e| &e.descriptor) }
     }
 }
 
@@ -1027,10 +1021,11 @@ impl InArchive for VmdkHandler {
             },
             PropId::Method => {
                 let mut s = String::new();
-                if let Some(d) = desc {
-                    if !d.create_type.is_empty() {
-                        s = String::from_utf8_lossy(&d.create_type).into_owned();
-                    }
+                if let Some(d) = desc
+                    && !d.create_type.is_empty()
+                {
+                    // AString assigned to the PROPVARIANT: bytes map 1:1 to code points
+                    s = crate::common::utf_convert::ascii_to_unicode(&d.create_type);
                 }
                 let mut zlib = false;
                 let mut marker = false;
@@ -1073,7 +1068,7 @@ impl InArchive for VmdkHandler {
                 Some(e) if !e.descriptor_buf.is_empty() => {
                     let n = e.descriptor_buf.iter().position(|&b| b == 0).unwrap_or(e.descriptor_buf.len());
                     if n != 0 && n <= (1 << 16) {
-                        PropValue::Str(String::from_utf8_lossy(&e.descriptor_buf[..n]).into_owned())
+                        PropValue::Str(crate::common::utf_convert::ascii_to_unicode(&e.descriptor_buf[..n]))
                     } else {
                         PropValue::Empty
                     }
@@ -1081,7 +1076,7 @@ impl InArchive for VmdkHandler {
                 _ => PropValue::Empty,
             },
             PropId::Id => match desc {
-                Some(d) if !d.cid.is_empty() => PropValue::Str(String::from_utf8_lossy(&d.cid).into_owned()),
+                Some(d) if !d.cid.is_empty() => PropValue::Str(crate::common::utf_convert::ascii_to_unicode(&d.cid)),
                 _ => PropValue::Empty,
             },
             PropId::Name => match desc {

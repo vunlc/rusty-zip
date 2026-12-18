@@ -676,10 +676,7 @@ impl Ppmd8 {
         for i in 0..PPMD_NUM_INDEXES {
             v = v.wrapping_add(self.stamps[i].wrapping_mul(self.i2u(i as u32)));
         }
-        self.size
-            .wrapping_sub(self.hi_unit - self.lo_unit)
-            .wrapping_sub(self.units_start - self.text)
-            .wrapping_sub(Self::u2b(v))
+        self.size.wrapping_sub(self.hi_unit - self.lo_unit).wrapping_sub(self.units_start - self.text).wrapping_sub(Self::u2b(v))
     }
 
     fn restore_model(&mut self, ctx_error: u32) {
@@ -792,8 +789,7 @@ impl Ppmd8 {
 
         let new_sym = self.mem.r8(up_branch);
         up_branch += 1;
-        let flags =
-            hi_bits_flag4(self.mem.sym(self.found_state) as u32) + hi_bits_flag3(new_sym as u32);
+        let flags = hi_bits_flag4(self.mem.sym(self.found_state) as u32) + hi_bits_flag3(new_sym as u32);
 
         let new_freq: u8 = if self.num_stats(c) == 0 {
             self.mem.freq(Self::one_state(c))

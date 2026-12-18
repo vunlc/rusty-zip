@@ -9,12 +9,30 @@ pub const fn sha3_block_size_from_digest_size(digest_size: usize) -> usize {
 }
 
 static SHA3_K_ARRAY: [u64; 24] = [
-    0x0000000000000001, 0x0000000000008082, 0x800000000000808a, 0x8000000080008000,
-    0x000000000000808b, 0x0000000080000001, 0x8000000080008081, 0x8000000000008009,
-    0x000000000000008a, 0x0000000000000088, 0x0000000080008009, 0x000000008000000a,
-    0x000000008000808b, 0x800000000000008b, 0x8000000000008089, 0x8000000000008003,
-    0x8000000000008002, 0x8000000000000080, 0x000000000000800a, 0x800000008000000a,
-    0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008,
+    0x0000000000000001,
+    0x0000000000008082,
+    0x800000000000808a,
+    0x8000000080008000,
+    0x000000000000808b,
+    0x0000000080000001,
+    0x8000000080008081,
+    0x8000000000008009,
+    0x000000000000008a,
+    0x0000000000000088,
+    0x0000000080008009,
+    0x000000008000000a,
+    0x000000008000808b,
+    0x800000000000008b,
+    0x8000000000008089,
+    0x8000000000008003,
+    0x8000000000008002,
+    0x8000000000000080,
+    0x000000000000800a,
+    0x800000008000000a,
+    0x8000000080008081,
+    0x8000000000008080,
+    0x0000000080000001,
+    0x8000000080008008,
 ];
 
 macro_rules! ce {
@@ -57,17 +75,45 @@ macro_rules! keccak_round {
             $e[4] = c4 ^ (!c0 & c1);
         }
         // CE(a53,d3,28, a64,d4,20, a70,d0,3, a81,d1,45, a92,d2,61) -> e6x
-        ce!($e, 5, ($a[3] ^ d3).rotate_left(28), ($a[9] ^ d4).rotate_left(20), ($a[10] ^ d0).rotate_left(3),
-            ($a[16] ^ d1).rotate_left(45), ($a[22] ^ d2).rotate_left(61));
+        ce!(
+            $e,
+            5,
+            ($a[3] ^ d3).rotate_left(28),
+            ($a[9] ^ d4).rotate_left(20),
+            ($a[10] ^ d0).rotate_left(3),
+            ($a[16] ^ d1).rotate_left(45),
+            ($a[22] ^ d2).rotate_left(61)
+        );
         // CE(a51,d1,1, a62,d2,6, a73,d3,25, a84,d4,8, a90,d0,18) -> e7x
-        ce!($e, 10, ($a[1] ^ d1).rotate_left(1), ($a[7] ^ d2).rotate_left(6), ($a[13] ^ d3).rotate_left(25),
-            ($a[19] ^ d4).rotate_left(8), ($a[20] ^ d0).rotate_left(18));
+        ce!(
+            $e,
+            10,
+            ($a[1] ^ d1).rotate_left(1),
+            ($a[7] ^ d2).rotate_left(6),
+            ($a[13] ^ d3).rotate_left(25),
+            ($a[19] ^ d4).rotate_left(8),
+            ($a[20] ^ d0).rotate_left(18)
+        );
         // CE(a54,d4,27, a60,d0,36, a71,d1,10, a82,d2,15, a93,d3,56) -> e8x
-        ce!($e, 15, ($a[4] ^ d4).rotate_left(27), ($a[5] ^ d0).rotate_left(36), ($a[11] ^ d1).rotate_left(10),
-            ($a[17] ^ d2).rotate_left(15), ($a[23] ^ d3).rotate_left(56));
+        ce!(
+            $e,
+            15,
+            ($a[4] ^ d4).rotate_left(27),
+            ($a[5] ^ d0).rotate_left(36),
+            ($a[11] ^ d1).rotate_left(10),
+            ($a[17] ^ d2).rotate_left(15),
+            ($a[23] ^ d3).rotate_left(56)
+        );
         // CE(a52,d2,62, a63,d3,55, a74,d4,39, a80,d0,41, a91,d1,2) -> e9x
-        ce!($e, 20, ($a[2] ^ d2).rotate_left(62), ($a[8] ^ d3).rotate_left(55), ($a[14] ^ d4).rotate_left(39),
-            ($a[15] ^ d0).rotate_left(41), ($a[21] ^ d1).rotate_left(2));
+        ce!(
+            $e,
+            20,
+            ($a[2] ^ d2).rotate_left(62),
+            ($a[8] ^ d3).rotate_left(55),
+            ($a[14] ^ d4).rotate_left(39),
+            ($a[15] ^ d0).rotate_left(41),
+            ($a[21] ^ d1).rotate_left(2)
+        );
     }};
 }
 
@@ -76,8 +122,8 @@ fn sha3_update_blocks(state: &mut [u64; 25], data: &[u8], block_size: usize) {
     let mut a = *state;
     let mut e = [0u64; 25];
     for block in data.chunks_exact(block_size) {
-        for (i, lane) in block.chunks_exact(8).enumerate() {
-            a[i] ^= u64::from_le_bytes(lane.try_into().unwrap());
+        for (i, lane) in block.as_chunks::<8>().0.iter().enumerate() {
+            a[i] ^= u64::from_le_bytes(*lane);
         }
         let mut round = 0;
         while round < 24 {
@@ -101,7 +147,7 @@ pub struct Sha3 {
 impl Sha3 {
     /// `Sha3_SET_blockSize` + `Sha3_Init`.
     pub fn new(block_size: usize) -> Self {
-        assert!(block_size % 8 == 0 && block_size > 0 && block_size <= SHA3_NUM_STATE_WORDS * 8);
+        assert!(block_size.is_multiple_of(8) && block_size > 0 && block_size <= SHA3_NUM_STATE_WORDS * 8);
         Sha3 { count: 0, block_size, state: [0; 25], buffer: [0; SHA3_NUM_STATE_WORDS * 8] }
     }
 
@@ -183,10 +229,7 @@ mod tests {
         assert_eq!(sha3_256(b""), "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a");
         assert_eq!(sha3_256(b"abc"), "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532");
         assert_eq!(sha3_256(b"123456789"), "87cd084d190e436f147322b90e7384f6a8e0676c99d21ef519ea718e51d45f9c");
-        assert_eq!(
-            sha3_256(&vec![b'a'; 1_000_000]),
-            "5c8875ae474a3634ba4fd55ec85bffd661f32aca75c6d699d0cdcb6c115891c1"
-        );
+        assert_eq!(sha3_256(&vec![b'a'; 1_000_000]), "5c8875ae474a3634ba4fd55ec85bffd661f32aca75c6d699d0cdcb6c115891c1");
         let d: Vec<u8> = (0..1000u32).map(|i| i as u8).collect();
         let mut s = Sha3::new_sha3_256();
         for c in d.chunks(13) {

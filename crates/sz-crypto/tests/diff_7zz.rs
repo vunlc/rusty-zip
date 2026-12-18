@@ -7,8 +7,8 @@
 //! The archives are parsed minimally (central directory / plain 7z header) right here.
 
 use sz_core::codec::{CryptoFilter, Filter};
-use sz_crypto::{SevenZAesDecoder, WzAesDecoder, ZipCryptoDecoder, SEVEN_Z_AES_METHOD_ID};
-use sz_testutil::{gen_data, reference_7zz, run_7zz, DataKind};
+use sz_crypto::{SEVEN_Z_AES_METHOD_ID, SevenZAesDecoder, WzAesDecoder, ZipCryptoDecoder};
+use sz_testutil::{DataKind, gen_data, reference_7zz, run_7zz};
 
 /// 7z passwords are UTF-16LE; zip passwords are the (ASCII) bytes.
 const PASSWORD: &str = "Pa$$w0rd-日本";
@@ -91,16 +91,7 @@ fn parse_zip(z: &[u8]) -> Vec<ZipEntry> {
         assert_eq!(u32le(z, lho), 0x0403_4b50);
         let lnl = u16le(z, lho + 26) as usize;
         let lxl = u16le(z, lho + 28) as usize;
-        out.push(ZipEntry {
-            name,
-            flags,
-            method,
-            time,
-            crc,
-            pack_size,
-            data_offset: lho + 30 + lnl + lxl,
-            aes_strength,
-        });
+        out.push(ZipEntry { name, flags, method, time, crc, pack_size, data_offset: lho + 30 + lnl + lxl, aes_strength });
         p += 46 + nl + xl + cl;
     }
     out

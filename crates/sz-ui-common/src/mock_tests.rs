@@ -3,19 +3,19 @@
 //! Format "mock": "MOCKARC1" then entries { u16 name_len, name, u8 is_dir, u64 mtime_ticks,
 //! u32 posix_mode, u64 size, data }. Items whose name contains "bad" report a data error.
 
+use crate::extract::{ExtractOptions, OutDirMode, extract, extract_items};
 use crate::extract_callback::{OverwriteMode, PathMode};
-use crate::extract::{extract, extract_items, ExtractOptions, OutDirMode};
 use crate::load_codecs::Codecs;
-use crate::open_archive::{open_archive, OpenOptions};
+use crate::open_archive::{OpenOptions, open_archive};
 use crate::ui::{ExtractUi, OpenUi, OverwriteAnswer, OverwriteFileInfo, SilentUi};
-use crate::update::{delete_items, rename_item, update, UpdateOptions};
+use crate::update::{UpdateOptions, delete_items, rename_item, update};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Mutex;
 use sz_core::{
-    ArcInfo, AskMode, ExtractCallback, FileTime, InArchive, InStreamRef, IsArcResult, OpResult, OpenCallback, OutArchive,
-    PropId, PropValue, Result, SzError, UpdateCallback, UpdateItem, WriteSeek,
+    ArcInfo, AskMode, ExtractCallback, FileTime, InArchive, InStreamRef, IsArcResult, OpResult, OpenCallback, OutArchive, PropId,
+    PropValue, Result, SzError, UpdateCallback, UpdateItem, WriteSeek,
 };
 
 const MAGIC: &[u8] = b"MOCKARC1";
@@ -152,10 +152,10 @@ impl OutArchive for MockArchive {
             } else {
                 cb.report_item(k, &it.name);
                 let mut d = Vec::new();
-                if !it.is_dir {
-                    if let Some(mut r) = cb.get_stream(k)? {
-                        r.read_to_end(&mut d)?;
-                    }
+                if !it.is_dir
+                    && let Some(mut r) = cb.get_stream(k)?
+                {
+                    r.read_to_end(&mut d)?;
                 }
                 cb.set_operation_result(k, OpResult::Ok)?;
                 (d, it.mtime.map(|t| t.ticks).unwrap_or(0), it.posix_attrib.unwrap_or(0), it.is_dir, it.name.clone())
@@ -505,6 +505,28 @@ fn nested_archive_via_main_subfile_absent() {
     write_raw(&a, &[("inner.mock", false, 0o100644, b"MOCKARC1")]);
     let link = open_archive(&a, &OpenOptions::new(codecs()), &SilentUi).unwrap();
     assert_eq!(link.arcs.len(), 1);
+}
+
+#[test]
+fn open_item_as_archive_nested() {
+    let d = tempfile::tempdir().unwrap();
+    let inner = d.path().join("inner.mock");
+    write_raw(&inner, &[("deep.txt", false, 0o100644, b"deep data")]);
+    let inner_bytes = fs::read(&inner).unwrap();
+    let outer = d.path().join("outer.mock");
+    write_raw(&outer, &[("x.txt", false, 0o100644, b"x"), ("inner.mock", false, 0o100644, &inner_bytes)]);
+    let opts = OpenOptions::new(codecs());
+    let mut link = open_archive(&outer, &opts, &SilentUi).unwrap();
+    let idx = (0..link.num_items()).find(|&i| link.item_path(i).unwrap() == "inner.mock").unwrap();
+    let mut nested = crate::open_archive::open_item_as_archive(&mut link, idx, &opts, &SilentUi).unwrap();
+    assert_eq!(nested.num_items(), 1);
+    assert_eq!(nested.item_path(0).unwrap(), "deep.txt");
+    assert_eq!(nested.top().subfile_index, Some(idx));
+    // extract from the nested archive
+    let out = d.path().join("o");
+    let st = crate::extract_items(&mut nested, &[0], &opts_x(&out), &SilentUi).unwrap();
+    assert_eq!(st.num_files, 1);
+    assert_eq!(fs::read(out.join("deep.txt")).unwrap(), b"deep data");
 }
 
 #[test]

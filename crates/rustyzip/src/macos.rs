@@ -1,22 +1,29 @@
 //! macOS integration: "open documents" Apple events. Port of the command line handling of
 //! 7z2606-src/CPP/7zip/UI/FileManager/FM.cpp (7zFM.exe [path]) to Finder's "Open With".
 //!
-//! winit installs its own NSApplication delegate (`WinitApplicationDelegate`); we add an
-//! `application:openURLs:` method to that class at runtime so files opened from Finder (or
-//! `open -a RustyZip file.zip`) are routed to the focused panel. Works when the app runs from
-//! an .app bundle; for a plain binary, paths come from the command line.
+//! winit installs its own NSApplication delegate (`WinitApplicationDelegate`), which does not
+//! handle "open documents". Before the event loop starts (the delegate class does not exist
+//! yet, and AppKit delivers the launch-time open event before our egui app is created) we add
+//! an `application:openURLs:` method to NSObject, which the delegate inherits. Files opened
+//! from Finder ("Open With", drop on the Dock icon, `open -a RustyZip file.zip`) are queued in
+//! `app::OPEN_REQUESTS` and opened in the focused panel. For a plain binary, paths come from
+//! the command line.
 
 use std::ffi::c_void;
 use std::path::PathBuf;
 
+static CTX: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
+
+/// Lets the open-documents handler wake up the UI.
+pub fn set_repaint_context(ctx: &egui::Context) {
+    let _ = CTX.set(ctx.clone());
+}
+
 #[cfg(target_os = "macos")]
-pub fn install_open_documents_handler(ctx: &egui::Context) {
+pub fn install_open_documents_handler() {
     use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
     use objc2::sel;
     use objc2_foundation::{NSArray, NSURL};
-
-    static CTX: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
-    let _ = CTX.set(ctx.clone());
 
     unsafe extern "C-unwind" fn open_urls(_this: *mut AnyObject, _cmd: Sel, _app: *mut AnyObject, urls: *mut NSArray<NSURL>) {
         if urls.is_null() {
@@ -40,7 +47,9 @@ pub fn install_open_documents_handler(ctx: &egui::Context) {
         fn class_addMethod(cls: *const AnyClass, name: Sel, imp: Imp, types: *const std::ffi::c_char) -> bool;
     }
 
-    let Some(cls) = AnyClass::get(c"WinitApplicationDelegate") else { return };
+    let Some(cls) = AnyClass::get(c"WinitApplicationDelegate").or_else(|| AnyClass::get(c"NSObject")) else {
+        return;
+    };
     let sel = sel!(application:openURLs:);
     if cls.instance_method(sel).is_some() {
         return;
@@ -52,4 +61,4 @@ pub fn install_open_documents_handler(ctx: &egui::Context) {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn install_open_documents_handler(_ctx: &egui::Context) {}
+pub fn install_open_documents_handler() {}

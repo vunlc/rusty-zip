@@ -364,6 +364,9 @@ pub trait OpUi: Send + Sync {
     fn set_completed(&self, completed: u64);
     /// Files done / total files (`u64::MAX` total = unknown).
     fn set_files(&self, done: u64, total: u64);
+    /// CProgressSync::Set_FilesProgressMode: the progress bar, percent and remaining time
+    /// follow the file counters instead of the bytes (archive opening with a file count).
+    fn set_files_progress_mode(&self, _files_mode: bool) {}
     /// Input / output sizes for the compression ratio and "Compressed size"
     /// (compressing: in = unpacked, out = packed; extracting: in = packed, out = unpacked).
     fn set_ratio_info(&self, in_size: u64, out_size: u64);

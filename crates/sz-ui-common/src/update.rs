@@ -9,16 +9,16 @@ use crate::enum_dir_items::{DirItems, EnumOptions, FileInfo};
 use crate::error_msg::io_error_text;
 use crate::load_codecs::Codecs;
 use crate::open_archive::{ArchiveLink, OpenOptions, OpenType};
-use crate::set_properties::{convert_properties, Property};
+use crate::set_properties::{Property, convert_properties};
 use crate::temp_files::TempFiles;
 use crate::ui::{ArcToDoStat, FinishArchiveStat, UpdateUi};
-use crate::update_action::{ActionSet, PairAction, ACTION_SET_ADD, NUM_PAIR_STATES};
-use crate::update_callback::{build_update_items, ArchiveUpdateCallback};
-use crate::update_pair::{get_update_pair_info_list, ArcItem};
-use crate::update_produce::{update_produce, UpdatePair2};
+use crate::update_action::{ACTION_SET_ADD, ActionSet, NUM_PAIR_STATES, PairAction};
+use crate::update_callback::{ArchiveUpdateCallback, build_update_items};
+use crate::update_pair::{ArcItem, get_update_pair_info_list};
+use crate::update_produce::{UpdatePair2, update_produce};
 use crate::wildcard::{
-    case_sensitive, char_upper, does_name_contain_wildcard, extract_file_name_from_path, split_path_to_parts_2, Censor,
-    CensorPathMode,
+    Censor, CensorPathMode, case_sensitive, char_upper, compare_file_names, does_name_contain_wildcard, extract_file_name_from_path,
+    split_path_to_parts_2,
 };
 use std::fs;
 use std::io::{self, Seek, SeekFrom, Write};
@@ -220,6 +220,10 @@ pub struct UpdateOptions {
     pub volumes_sizes: Vec<u64>,
     /// Password to open the existing archive (`-p`).
     pub password: Option<String>,
+    /// AddPathPrefix (commented out in Update.h; CAgent::DoOperation passes the opened
+    /// folder as `_updatePathPrefix` to EnumerateItems2): path inside the archive that is put
+    /// before the names of the added files, e.g. `"docs/2024"`. Empty = archive root.
+    pub add_path_prefix: String,
 }
 
 impl Default for UpdateOptions {
@@ -249,6 +253,7 @@ impl Default for UpdateOptions {
             rename_pairs: Vec::new(),
             volumes_sizes: Vec::new(),
             password: None,
+            add_path_prefix: String::new(),
         }
     }
 }
@@ -276,10 +281,10 @@ impl UpdateOptions {
         }
         if self.format_index().is_none() {
             self.method_type = None;
-            if self.arc_name_mode != ArcNameMode::Add {
-                if let Some(fi) = codecs.find_format_for_archive_name(arc_path) {
-                    self.method_type = Some(OpenType { format_index: Some(fi), ..Default::default() });
-                }
+            if self.arc_name_mode != ArcNameMode::Add
+                && let Some(fi) = codecs.find_format_for_archive_name(arc_path)
+            {
+                self.method_type = Some(OpenType { format_index: Some(fi), ..Default::default() });
             }
         }
         true
@@ -475,6 +480,11 @@ impl Seek for OffsetWriter<'_> {
     }
 }
 
+/// kDefaultSfxModule of the console (Main.cpp): the module used by `-sfx` without a name.
+pub const DEFAULT_SFX_MODULE: &str = "7zCon.sfx";
+/// The Cargo binary name of the console SFX module (crates/sz-sfx).
+const CARGO_SFX_MODULE: &str = "7zCon";
+
 /// Censor_CheckPath (prefixes of the pairs are ignored).
 fn censor_check_path(censor: &Censor, item: &crate::open_archive::ReadArcItem) -> bool {
     let mut found = false;
@@ -491,12 +501,30 @@ fn censor_check_path(censor: &Censor, item: &crate::open_archive::ReadArcItem) -
 
 /// EnumerateInArchiveItems.
 pub fn enumerate_in_archive_items(censor: &Censor, arc: &crate::open_archive::Arc) -> Result<Vec<ArcItem>> {
+    enumerate_in_archive_items_prefixed(censor, arc, "")
+}
+
+/// EnumerateInArchiveItems with AddPathPrefix (`"a/b/"`): the new files are matched by the
+/// censor relative to the prefix, so only items below the prefix can be censored.
+fn enumerate_in_archive_items_prefixed(censor: &Censor, arc: &crate::open_archive::Arc, add_path_prefix: &str) -> Result<Vec<ArcItem>> {
     let n = arc.archive.num_items();
     let all = censor.pairs.len() == 1 && censor.pairs[0].head.are_all_allowed();
+    let prefix_parts: Vec<&str> = add_path_prefix.split('/').filter(|s| !s.is_empty()).collect();
     let mut v = Vec::with_capacity(n as usize);
     for i in 0..n {
         let item = arc.get_item(i, false)?;
-        let censored = all || censor_check_path(censor, &item);
+        let censored = if prefix_parts.is_empty() {
+            all || censor_check_path(censor, &item)
+        } else {
+            let k = prefix_parts.len();
+            item.path_parts.len() > k
+                && item.path_parts[..k].iter().zip(&prefix_parts).all(|(a, b)| compare_file_names(a, b) == std::cmp::Ordering::Equal)
+                && (all || {
+                    let mut rel = item.clone();
+                    rel.path_parts.drain(..k);
+                    censor_check_path(censor, &rel)
+                })
+        };
         v.push(ArcItem {
             size: arc.get_item_size(i)?,
             name: item.path.clone(),
@@ -551,6 +579,7 @@ struct CompressCtx<'a> {
 }
 
 /// Compress: writes one archive.
+#[allow(clippy::too_many_arguments)] // mirrors Compress() in Update.cpp
 fn compress(
     ctx: &CompressCtx,
     action_set: &ActionSet,
@@ -571,7 +600,14 @@ fn compress(
         format_index = Some(l.top().format_index);
     } else {
         let fi = format_index.ok_or_else(|| SzError::Unsupported("format".into()))?;
-        new_archive = Some((codecs.formats[fi].create)());
+        new_archive = Some(if codecs.formats[fi].name == crate::hash_handler::HASH_ARC_INFO.name {
+            // IArchiveGetRootProps: kpidArcFileName = ExtractFileNameFromPath(archivePath.GetFinalPath())
+            let mut h = crate::hash_handler::HashHandler::new();
+            h.set_root_arc_file_name(Some(archive_file_name(&archive_path.get_final_path()).to_string()));
+            Box::new(h)
+        } else {
+            (codecs.formats[fi].create)()
+        });
     }
     let format_index = format_index.unwrap();
     let ai = codecs.formats[format_index];
@@ -688,6 +724,7 @@ fn compress(
         &new_names,
         options.sym_links,
         options.store_owner_id,
+        options.hard_links,
     )?;
 
     // ---------- output stream ----------
@@ -758,8 +795,8 @@ fn compress(
     };
 
     if options.sfx_mode {
-        let mut sfx = fs::File::open(&options.sfx_module)
-            .map_err(|e| error_info.set_from_error("cannot open SFX module", &options.sfx_module, e))?;
+        let mut sfx =
+            fs::File::open(&options.sfx_module).map_err(|e| error_info.set_from_error("cannot open SFX module", &options.sfx_module, e))?;
         io::copy(&mut sfx, out)?;
     }
 
@@ -787,10 +824,10 @@ fn compress(
         } else {
             None
         };
-        if let Some(t) = t {
-            if ft.is_none_or(|f| (f.ticks, f.ns100) < (t.ticks, t.ns100)) {
-                ft = Some(t);
-            }
+        if let Some(t) = t
+            && ft.is_none_or(|f| (f.ticks, f.ns100) < (t.ticks, t.ns100))
+        {
+            ft = Some(t);
         }
     }
 
@@ -811,12 +848,13 @@ fn compress(
             (None, Some(a)) => a.as_out().unwrap(),
             _ => unreachable!(),
         };
-        if use_offset {
+        let r = if use_offset {
             let mut ow = OffsetWriter { inner: out, offset: arc_stream_offset };
-            out_arc.update(&mut ow, &items, &cb)?;
+            out_arc.update(&mut ow, &items, &cb)
         } else {
-            out_arc.update(out, &items, &cb)?;
-        }
+            out_arc.update(out, &items, &cb)
+        };
+        r?;
     }
     stats.open_errors += cb.open_errors.load(std::sync::atomic::Ordering::Relaxed);
 
@@ -826,10 +864,10 @@ fn compress(
             f.flush()?;
             let file = f.get_ref();
             st.out_arc_file_size = file.metadata()?.len();
-            if options.set_arc_mtime {
-                if let Some(t) = ft {
-                    let _ = file.set_times(fs::FileTimes::new().set_modified(t.to_system()));
-                }
+            if options.set_arc_mtime
+                && let Some(t) = ft
+            {
+                let _ = file.set_times(fs::FileTimes::new().set_modified(t.to_system()));
             }
         }
         OutTarget::Vol(v) => {
@@ -854,12 +892,12 @@ fn compress(
             }
         }
         for up in &pairs2 {
-            if up.new_data {
-                if let Some(d) = up.dir_index {
-                    let di = &ctx.dir_items.items[d];
-                    if di.reparse_data.is_some() || (!di.is_dir() && di.size == 0) {
-                        processed[d] = true;
-                    }
+            if up.new_data
+                && let Some(d) = up.dir_index
+            {
+                let di = &ctx.dir_items.items[d];
+                if di.reparse_data.is_some() || (!di.is_dir() && di.size == 0) {
+                    processed[d] = true;
                 }
             }
         }
@@ -906,8 +944,26 @@ pub fn update_archive(
             error_info.message = "SFX file is not specified".into();
             return Err(SzError::Other("E_FAIL".into()));
         }
-        if fs::metadata(&options.sfx_module).is_err() {
-            let e = io::Error::from(io::ErrorKind::NotFound);
+        let mut found = false;
+        if !options.sfx_module.contains('/') {
+            // NDLL::GetModuleDirPrefix(): the folder of the running program
+            if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf)) {
+                let full = dir.join(&options.sfx_module);
+                if fs::metadata(&full).is_ok() {
+                    options.sfx_module = full.to_string_lossy().into_owned();
+                    found = true;
+                } else if options.sfx_module == DEFAULT_SFX_MODULE {
+                    // RustyZip: Cargo builds the console SFX module as "7zCon" (no dot allowed
+                    // in a binary name); the app bundle has it as "7zCon.sfx"
+                    let alt = dir.join(CARGO_SFX_MODULE);
+                    if fs::metadata(&alt).is_ok() {
+                        options.sfx_module = alt.to_string_lossy().into_owned();
+                        found = true;
+                    }
+                }
+            }
+        }
+        if !found && let Err(e) = fs::metadata(&options.sfx_module) {
             let m = options.sfx_module.clone();
             return Err(error_info.set_from_error("cannot find specified SFX module", &m, e));
         }
@@ -953,10 +1009,10 @@ pub fn update_archive(
                     return Err(SzError::Unsupported(String::new()));
                 }
                 let mut op = OpenOptions::new(codecs.clone());
-                if let Some(t) = &options.method_type {
-                    if t.format_index.is_some() {
-                        op.types = vec![t.clone()];
-                    }
+                if let Some(t) = &options.method_type
+                    && t.format_index.is_some()
+                {
+                    op.types = vec![t.clone()];
                 }
                 op.props = options.method_props.clone();
                 op.password = options.password.clone();
@@ -1015,8 +1071,10 @@ pub fn update_archive(
                 sym_links: options.sym_links,
                 exclude_dir_items: censor.exclude_dir_items,
                 exclude_file_items: censor.exclude_file_items,
+                store_owner_name: options.store_owner_name,
             };
-            if let Err(e) = dir_items.enumerate_items(censor, options.path_mode, "", &eo, ui) {
+            let add_path_prefix = normalize_archive_dir_prefix(&options.add_path_prefix);
+            if let Err(e) = dir_items.enumerate_items(censor, options.path_mode, &add_path_prefix, &eo, ui) {
                 if !matches!(e, SzError::Aborted) {
                     error_info.message = "Scanning error".into();
                 }
@@ -1071,7 +1129,9 @@ pub fn update_archive(
     }
 
     let arc_items = match &link {
-        Some(l) if there_is_in_archive => enumerate_in_archive_items(censor, l.top())?,
+        Some(l) if there_is_in_archive => {
+            enumerate_in_archive_items_prefixed(censor, l.top(), &normalize_archive_dir_prefix(&options.add_path_prefix))?
+        }
         _ => Vec::new(),
     };
 
@@ -1124,11 +1184,9 @@ pub fn update_archive(
     if create_temp_file {
         let ap = &options.commands[0].archive_path;
         let temp_path = ap.get_temp_path();
-        if there_is_in_archive {
-            if let Err(e) = fs::remove_file(&arc_path) {
-                temp_files.need_delete_files = false;
-                return Err(error_info.set_from_error("cannot delete the file", &arc_path, e));
-            }
+        if there_is_in_archive && let Err(e) = fs::remove_file(&arc_path) {
+            temp_files.need_delete_files = false;
+            return Err(error_info.set_from_error("cannot delete the file", &arc_path, e));
         }
         let total = fs::metadata(&temp_path).map(|m| m.len()).unwrap_or(0);
         ui.move_arc_start(&temp_path, &arc_path, total, if there_is_in_archive { 1 } else { 0 })?;
@@ -1155,21 +1213,17 @@ pub fn update_archive(
             let phy = dir_items.get_phy_path(i);
             if di.is_dir() {
                 dirs.push((phy.bytes().filter(|&b| b == b'/').count(), phy));
-            } else if processed[i] {
-                if let Ok(fi) = FileInfo::find(&phy, !options.sym_links) {
-                    let same_size = if options.sym_links && di.reparse_data.is_some() {
-                        fi.is_posix_link()
-                    } else {
-                        fi.size == di.size
-                    };
-                    if same_size && fi.mtime == di.mtime && fi.ctime == di.ctime {
-                        ui.deleting_after_archiving(&phy, false)?;
-                        let _ = fs::remove_file(&phy);
-                    }
+            } else if processed[i]
+                && let Ok(fi) = FileInfo::find(&phy, !options.sym_links)
+            {
+                let same_size = if options.sym_links && di.reparse_data.is_some() { fi.is_posix_link() } else { fi.size == di.size };
+                if same_size && fi.mtime == di.mtime && fi.ctime == di.ctime {
+                    ui.deleting_after_archiving(&phy, false)?;
+                    let _ = fs::remove_file(&phy);
                 }
             }
         }
-        dirs.sort_by(|a, b| b.0.cmp(&a.0));
+        dirs.sort_by_key(|d| std::cmp::Reverse(d.0));
         for (_, p) in dirs {
             if fs::metadata(&p).map(|m| m.is_dir()).unwrap_or(false) {
                 ui.deleting_after_archiving(&p, true)?;
@@ -1184,7 +1238,13 @@ pub fn update_archive(
 /// GUI API: adds / updates `files` (full paths) in `arc_path` with `action_set`
 /// (`ACTION_SET_ADD`, `ACTION_SET_UPDATE`, `ACTION_SET_FRESH`, `ACTION_SET_SYNC`). Item names
 /// are relative to each file's parent folder, like 7-Zip's "Add to archive".
-pub fn update(codecs: &Codecs, arc_path: &str, files: &[std::path::PathBuf], options: &UpdateOptions, ui: &dyn UpdateUi) -> Result<UpdateStats> {
+pub fn update(
+    codecs: &Codecs,
+    arc_path: &str,
+    files: &[std::path::PathBuf],
+    options: &UpdateOptions,
+    ui: &dyn UpdateUi,
+) -> Result<UpdateStats> {
     let mut opts = options.clone();
     if opts.commands.is_empty() {
         opts.set_action_command_add();
@@ -1192,7 +1252,11 @@ pub fn update(codecs: &Codecs, arc_path: &str, files: &[std::path::PathBuf], opt
     let mut censor = Censor::default();
     for f in files {
         let s = std::path::absolute(f).unwrap_or_else(|_| f.clone()).to_string_lossy().into_owned();
-        censor.add_pre_item(true, &s, crate::wildcard::CensorPathProps { recursive: false, wildcard_matching: false, ..Default::default() });
+        censor.add_pre_item(
+            true,
+            &s,
+            crate::wildcard::CensorPathProps { recursive: false, wildcard_matching: false, ..Default::default() },
+        );
     }
     let types: Vec<OpenType> = opts.method_type.clone().into_iter().collect();
     let mut ei = UpdateErrorInfo::default();
@@ -1217,10 +1281,12 @@ fn attach_error_info(e: SzError, ei: &UpdateErrorInfo) -> SzError {
 
 /// Rewrites the archive in `link` with the given item list (Agent "DeleteItems" /
 /// "RenameItem" style). `keep(i)` = keep item `i`, `rename(i, path) -> new path`.
+/// `new_items`: disk-less items appended after the archive items (CAgent::CreateFolder).
 fn rewrite_archive(
     link: &mut ArchiveLink,
     method_props: &[Property],
     ui: &dyn UpdateUi,
+    new_items: Option<DirItems>,
     mut select: impl FnMut(u32, &str) -> Option<Option<String>>,
 ) -> Result<UpdateStats> {
     let arc_path = link.top().file_path.clone();
@@ -1257,8 +1323,12 @@ fn rewrite_archive(
         }
         arc_items.push(ArcItem { name: path, is_dir, index_in_server: i, censored: true, ..Default::default() });
     }
-    let dir_items = DirItems::new();
-    let items = build_update_items(&pairs, &dir_items, &arc_items, Some(link.top()), &new_names, false, false)?;
+    let dir_items = new_items.unwrap_or_default();
+    for d in 0..dir_items.items.len() {
+        // up2.NewData = up2.NewProps = true; up2.UseArcProps = false; up2.DirIndex = d
+        pairs.push(UpdatePair2 { new_data: true, new_props: true, use_arc_props: false, dir_index: Some(d), ..Default::default() });
+    }
+    let items = build_update_items(&pairs, &dir_items, &arc_items, Some(link.top()), &new_names, false, false, false)?;
     let todo = ArcToDoStat { delete_data: deleted, ..Default::default() };
     ui.set_num_items(&todo)?;
     let (dir, name) = split_path_to_parts_2(&arc_path);
@@ -1284,6 +1354,8 @@ fn rewrite_archive(
         let cb = ArchiveUpdateCallback::new(ui, &pairs, &items, &dir_items);
         let out = link.archive_mut().as_out().ok_or_else(|| SzError::Unsupported(UPDATE_IS_NOT_SUPPORTED.into()))?;
         out.set_properties(&convert_properties(method_props))?;
+        // AgentOut: ArcFileName = ExtractFileNameFromPath(arc.Path): the hash handler was opened
+        // with that name
         out.update(&mut w, &items, &cb)?;
     }
     w.flush()?;
@@ -1306,16 +1378,22 @@ fn rewrite_archive(
 pub fn delete_items(link: &mut ArchiveLink, indices: &[u32], method_props: &[Property], ui: &dyn UpdateUi) -> Result<UpdateStats> {
     let mut sorted = indices.to_vec();
     sorted.sort_unstable();
-    rewrite_archive(link, method_props, ui, |i, _| if sorted.binary_search(&i).is_ok() { None } else { Some(None) })
+    rewrite_archive(link, method_props, ui, None, |i, _| if sorted.binary_search(&i).is_ok() { None } else { Some(None) })
 }
 
 /// GUI API: renames item `index` to `new_name` (a full path inside the archive). When the item
 /// is a folder, every item below it is moved too.
-pub fn rename_item(link: &mut ArchiveLink, index: u32, new_name: &str, method_props: &[Property], ui: &dyn UpdateUi) -> Result<UpdateStats> {
+pub fn rename_item(
+    link: &mut ArchiveLink,
+    index: u32,
+    new_name: &str,
+    method_props: &[Property],
+    ui: &dyn UpdateUi,
+) -> Result<UpdateStats> {
     let old = link.top().get_item_path(index)?;
     let is_dir = link.top().is_item_dir(index)?;
     let rp = RenamePair::new(&old, new_name);
-    rewrite_archive(link, method_props, ui, |i, path| {
+    rewrite_archive(link, method_props, ui, None, |i, path| {
         if i == index {
             return Some(Some(new_name.to_string()));
         }
@@ -1328,6 +1406,83 @@ pub fn rename_item(link: &mut ArchiveLink, index: u32, new_name: &str, method_pr
         let _ = &rp;
         Some(None)
     })
+}
+
+/// GUI API (CAgent::RenameItem for a folder): renames every item whose path is `old_path` or
+/// lies below it (`old_path/...`) to `new_path` + the rest of its path. Works for folders that
+/// have no item of their own (only implied by the paths of their children). Paths are full
+/// paths inside the archive; leading / trailing slashes are ignored. Fails with
+/// `InvalidArg` (E_INVALIDARG) when no item is under `old_path`.
+pub fn rename_prefix(
+    link: &mut ArchiveLink,
+    old_path: &str,
+    new_path: &str,
+    method_props: &[Property],
+    ui: &dyn UpdateUi,
+) -> Result<UpdateStats> {
+    let old = old_path.trim_matches('/').to_string();
+    let new = new_path.trim_matches('/').to_string();
+    if old.is_empty() || new.is_empty() {
+        return Err(SzError::InvalidArg("empty path".into()));
+    }
+    let old_prefix = format!("{old}/");
+    let mut found = false;
+    for i in 0..link.num_items() {
+        let p = link.top().get_item_path(i)?;
+        if p == old || p.starts_with(&old_prefix) {
+            found = true;
+            break;
+        }
+    }
+    if !found {
+        return Err(SzError::InvalidArg(format!("no items under {old}")));
+    }
+    rewrite_archive(link, method_props, ui, None, |_, path| {
+        // newNames.Add(newItemPath + oldFullPath.Ptr(oldItemPath.Len()))
+        if path == old {
+            Some(Some(new.clone()))
+        } else if let Some(rest) = path.strip_prefix(&old_prefix) {
+            Some(Some(format!("{new}/{rest}")))
+        } else {
+            Some(None)
+        }
+    })
+}
+
+/// GUI API (CAgent::CreateFolder): adds an empty folder item `folder_path` (full path inside
+/// the archive, e.g. `"docs/new folder"`) with the current time; the other items are kept.
+/// Unlike the Agent, an existing item with the same path is refused (`AlreadyExists`).
+pub fn create_folder(link: &mut ArchiveLink, folder_path: &str, method_props: &[Property], ui: &dyn UpdateUi) -> Result<UpdateStats> {
+    let name = folder_path.trim_matches('/').to_string();
+    if name.is_empty() {
+        return Err(SzError::InvalidArg("empty folder name".into()));
+    }
+    for i in 0..link.num_items() {
+        if link.top().get_item_path(i)?.trim_end_matches('/') == name {
+            return Err(SzError::Io(io::Error::new(io::ErrorKind::AlreadyExists, format!("{name} already exists"))));
+        }
+    }
+    // CDirItem di; di.SetAsDir() (mode = S_IFDIR | 0777); CTime = ATime = MTime = now
+    let now = FileTime::from_system(std::time::SystemTime::now());
+    let mode = 0o040000 | 0o777;
+    let fi = FileInfo {
+        name,
+        mode,
+        attrib: crate::enum_dir_items::win_attrib_posix_from_posix_mode(mode),
+        ctime: now,
+        atime: now,
+        mtime: now,
+        ..Default::default()
+    };
+    let mut dir_items = DirItems::new();
+    dir_items.add_dir_file_info(-1, -1, fi);
+    rewrite_archive(link, method_props, ui, Some(dir_items), |_, _| Some(None))
+}
+
+/// `"a/b"`, `"/a/b/"` -> `"a/b/"`; `""` -> `""` (the archive root).
+fn normalize_archive_dir_prefix(p: &str) -> String {
+    let t = p.trim_matches('/');
+    if t.is_empty() { String::new() } else { format!("{t}/") }
 }
 
 /// Archive name -> file name used in messages.

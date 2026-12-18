@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use sz_core::{
-    AskMode, ExtractCallback, FileTime, InArchive, InStreamRef, OpResult, OpenCallback, OutArchive, Progress,
-    PropId, PropValue, Result, SzError, UpdateCallback, UpdateItem,
+    AskMode, ExtractCallback, FileTime, InArchive, InStreamRef, OpResult, OpenCallback, OutArchive, Progress, PropId, PropValue, Result,
+    SzError, UpdateCallback, UpdateItem,
 };
 use sz_formats::zip::ZipHandler;
 
@@ -166,8 +166,8 @@ pub fn extract_all(h: &mut ZipHandler, password: Option<&str>, parallel: bool) -
 pub fn test_all(h: &mut ZipHandler, password: Option<&str>, parallel: bool) -> BTreeMap<u32, OpResult> {
     let cb = MemExtract::new(password, parallel);
     h.extract(None, true, &cb).unwrap();
-    let r = cb.results.lock().unwrap().clone();
-    r
+
+    cb.results.lock().unwrap().clone()
 }
 
 pub fn all_ok(r: &BTreeMap<u32, OpResult>) -> bool {
@@ -242,7 +242,8 @@ pub fn create_zip(files: &[(String, Vec<u8>)], props: &[(&str, PropValue)], pass
             datas.push(Some(d.clone()));
         }
     }
-    let cb = MemUpdate { files: datas, password: password.map(|s| s.to_string()), results: Mutex::new(Vec::new()), opens: AtomicU64::new(0) };
+    let cb =
+        MemUpdate { files: datas, password: password.map(|s| s.to_string()), results: Mutex::new(Vec::new()), opens: AtomicU64::new(0) };
     let mut out = Cursor::new(Vec::new());
     h.update(&mut out, &items, &cb)?;
     Ok(out.into_inner())

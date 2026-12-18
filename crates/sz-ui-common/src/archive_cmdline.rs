@@ -1,19 +1,22 @@
 //! Port of 7z2606-src/CPP/7zip/UI/Common/ArchiveCommandLine.{h,cpp}
 //!
-//! Differences: Windows-only switches (`-slp`, `-stm`, `-snz`, `-sns`, `-sni`, file-mapping
-//! `#` names, `-ad`, `-seml`) are accepted and parsed but have no effect. RustyZip adds one
+//! Differences: Windows-only switches (`-snz`, `-sns`, `-sni`, file-mapping `#` names, `-ad`,
+//! `-seml`) are accepted and parsed but have no effect. `-slp` and `-stm` behave as in 7zz on
+//! macOS: `-slp` is parsed (bad postfixes are errors) and only sets g_LargePageSize (the
+//! benchmark's "(LP)" marks); `-stm` logs "Set process affinity mask: <mask> : ERROR :
+//! errno=78 : Function not implemented" (no affinity API without Z7_AFFINITY_SUPPORTED). RustyZip adds one
 //! switch, `-kb` (keep broken files after a data error; see `ExtractNtOptions::keep_broken`).
 
 use crate::cmdline_parser::{Parser, SwitchForm};
 use crate::extract::{ExtractOptions, OutDirMode};
 use crate::extract_callback::{OverwriteMode, PathMode};
 use crate::hash_calc::HashOptions;
-use crate::list_file::{read_names_from_list_file, ListFileError, CP_ACP, CP_OEMCP, CP_UTF16BE, CP_UTF16LE, CP_UTF8};
+use crate::list_file::{CP_ACP, CP_OEMCP, CP_UTF8, CP_UTF16BE, CP_UTF16LE, ListFileError, read_names_from_list_file};
 use crate::open_archive::parse_complex_size;
 use crate::set_properties::Property;
 use crate::update::{ArcNameMode, RecursedType, RenamePair, UpdateArchiveCommand, UpdateOptions};
-use crate::update_action::{ActionSet, PairAction, ACTION_SET_ADD, ACTION_SET_DELETE, ACTION_SET_UPDATE};
-use crate::wildcard::{does_name_contain_wildcard, Censor, CensorPathMode, CensorPathProps, MarkMode};
+use crate::update_action::{ACTION_SET_ADD, ACTION_SET_DELETE, ACTION_SET_UPDATE, ActionSet, PairAction};
+use crate::wildcard::{Censor, CensorPathMode, CensorPathProps, MarkMode, does_name_contain_wildcard};
 use std::io::IsTerminal;
 use std::path::Path;
 
@@ -366,6 +369,66 @@ fn string_to_u32(s: &str) -> Option<u32> {
         return None;
     }
     s.parse::<u32>().ok()
+}
+
+/// The -slp switch of Parse1 (Z7_LARGE_PAGES, non-Windows: Get_LargePages_RiskLevel is 0).
+fn parse_large_pages(s: &str) -> R<()> {
+    let mut slp_risk: u32 = 1;
+    let mut flags = 0u32;
+    let mut cmd = 0u32;
+    let mut page_size = 0usize;
+    const FLAG_USE_HUGEPAGE: u32 = 1 << 0;
+    const FLAG_NO_MADVISE: u32 = 1 << 2;
+    const FLAG_NO_HUGEPAGE: u32 = 1 << 3;
+    const FLAG_FAIL_STOP: u32 = 1 << 15;
+    const FLAG_DIRECT_THRESHOLD: u32 = 1 << 17;
+    let bits = usize::BITS;
+    if s == "-" {
+        slp_risk = 0;
+    } else if !s.is_empty() {
+        for (i, s2) in s.split(':').enumerate() {
+            if s2.is_empty() {
+                continue;
+            }
+            let lower = s2.to_ascii_lowercase();
+            if i == 0 {
+                if let Some(v) = string_to_u32(s2) {
+                    slp_risk = v;
+                    continue;
+                }
+            } else if let Some(rest) = lower.strip_prefix("ps") {
+                if let Some(ps) = string_to_u32(rest).filter(|&v| v < bits) {
+                    page_size = 1 << ps;
+                    flags |= crate::sys::LARGE_PAGES_FLAG_DIRECT_PAGE_SIZE;
+                    continue;
+                }
+            } else if let Some(rest) = lower.strip_prefix("min") {
+                if string_to_u32(rest).is_some_and(|v| v < bits) {
+                    flags |= FLAG_DIRECT_THRESHOLD;
+                    continue;
+                }
+            } else if lower == "failstop" {
+                flags |= FLAG_FAIL_STOP;
+                continue;
+            } else if lower == "nomadvise" {
+                cmd = FLAG_NO_MADVISE;
+                continue;
+            } else if lower == "nohuge" {
+                cmd = FLAG_NO_HUGEPAGE;
+                continue;
+            }
+            return Err(ArcCmdLineError::new("Unsupported switch postfix for -slp", s));
+        }
+    }
+    if slp_risk == 0 {
+        cmd = crate::sys::LARGE_PAGES_FLAG_NO_PAGECODE;
+    }
+    if cmd == 0 {
+        cmd = FLAG_USE_HUGEPAGE;
+    }
+    flags |= cmd;
+    crate::sys::large_page_set(flags, page_size);
+    Ok(())
 }
 
 fn get_recursed_type_from_index(index: Option<usize>) -> RecursedType {
@@ -730,10 +793,10 @@ fn find_charset(parser: &Parser, k: usize, byte_only: bool, default: i32) -> R<i
         return Ok(default);
     }
     let name = parser[k].post_strings.last().cloned().unwrap_or_default();
-    if let Some(v) = string_to_u32(&name) {
-        if v < (1 << 16) {
-            return Ok(v as i32);
-        }
+    if let Some(v) = string_to_u32(&name)
+        && v < (1 << 16)
+    {
+        return Ok(v as i32);
     }
     let name = name.to_ascii_lowercase();
     let pairs: &[(&str, u32)] =
@@ -843,8 +906,7 @@ impl ArcCmdLineParser {
             if s.is_empty() {
                 options.log_level = 1;
             } else {
-                options.log_level =
-                    string_to_u32(s).ok_or_else(|| ArcCmdLineError::new("Unsupported switch postfix -bb", s))?;
+                options.log_level = string_to_u32(s).ok_or_else(|| ArcCmdLineError::new("Unsupported switch postfix -bb", s))?;
             }
         }
         if parser[key::CASE_SENSITIVE].there_is {
@@ -852,15 +914,25 @@ impl ArcCmdLineParser {
             crate::wildcard::set_case_sensitive(options.case_sensitive);
             options.case_sensitive_change = true;
         }
+        if parser[key::LARGE_PAGES].there_is {
+            parse_large_pages(&parser[key::LARGE_PAGES].post_strings[0])?;
+        }
         if parser[key::AFFINITY].there_is {
             let s = &parser[key::AFFINITY].post_strings[0];
             if !s.is_empty() {
                 if !s.bytes().all(|b| b.is_ascii_hexdigit()) {
                     return Err(ArcCmdLineError::new("Unsupported switch postfix -stm", s));
                 }
-                // macOS has no process affinity API: the mask is logged only.
                 self.parse1_log.push_str("Set process affinity mask: ");
                 self.parse1_log.push_str(s);
+                // CProcessAffinity::SetProcAffinity without Z7_AFFINITY_SUPPORTED (macOS):
+                // errno = ENOSYS; return FALSE
+                #[cfg(target_os = "macos")]
+                {
+                    const ENOSYS: i32 = 78;
+                    self.parse1_log.push_str(" : ERROR : ");
+                    self.parse1_log.push_str(&crate::error_msg::io_error_text(&std::io::Error::from_raw_os_error(ENOSYS)));
+                }
                 self.parse1_log.push('\n');
             }
         }
@@ -874,14 +946,14 @@ impl ArcCmdLineParser {
         if nss.is_empty() {
             return Err(ArcCmdLineError::new("The command must be specified", ""));
         }
-        options.command =
-            parse_archive_command(&nss[0]).ok_or_else(|| ArcCmdLineError::new("Unsupported command:", &nss[0]))?;
+        options.command = parse_archive_command(&nss[0]).ok_or_else(|| ArcCmdLineError::new("Unsupported command:", &nss[0]))?;
         if parser[key::HASH].there_is {
             options.hash_switch = true;
             options.hash_methods = parser[key::HASH].post_strings.clone();
         }
         if parser[key::HASH_DIR].there_is {
             options.hash_dir = parser[key::HASH_DIR].post_strings[0].clone();
+            options.extract_options.hash_dir = options.hash_dir.clone();
         }
         if parser[key::EXTRACT_MEM_LIMIT].there_is {
             let s = &parser[key::EXTRACT_MEM_LIMIT].post_strings[0];
@@ -935,10 +1007,8 @@ impl ArcCmdLineParser {
 
         let mut cur = 1usize;
         let ct = options.command.command_type;
-        let mut there_is_archive_name = !parser[key::NO_AR_NAME].there_is
-            && ct != CommandType::Benchmark
-            && ct != CommandType::Info
-            && ct != CommandType::Hash;
+        let mut there_is_archive_name =
+            !parser[key::NO_AR_NAME].there_is && ct != CommandType::Benchmark && ct != CommandType::Info && ct != CommandType::Hash;
         let is_extract_group = options.command.is_from_extract_group();
         let is_extract_or_list = is_extract_group || ct == CommandType::List;
         let is_rename = ct == CommandType::Rename;
@@ -1014,6 +1084,7 @@ impl ArcCmdLineParser {
                     }
                     nt.sym_links_dangerous_level = v;
                 }
+                nt.replace_colon_for_alt_stream = parser[key::REPLACE_COLON_FOR_ALT_STREAM].there_is;
                 if parser[key::KEEP_BROKEN].there_is {
                     nt.keep_broken = !parser[key::KEEP_BROKEN].with_minus;
                 }
@@ -1074,12 +1145,9 @@ impl ArcCmdLineParser {
                 }
                 eo.overwrite_mode = OverwriteMode::Ask;
                 if parser[key::OVERWRITE].there_is {
-                    eo.overwrite_mode = [
-                        OverwriteMode::Overwrite,
-                        OverwriteMode::Skip,
-                        OverwriteMode::Rename,
-                        OverwriteMode::RenameExisting,
-                    ][parser[key::OVERWRITE].post_char_index.unwrap_or(0)];
+                    eo.overwrite_mode =
+                        [OverwriteMode::Overwrite, OverwriteMode::Skip, OverwriteMode::Rename, OverwriteMode::RenameExisting]
+                            [parser[key::OVERWRITE].post_char_index.unwrap_or(0)];
                     options.overwrite_mode_force = true;
                 } else if options.yes_to_all {
                     eo.overwrite_mode = OverwriteMode::Overwrite;
@@ -1141,8 +1209,8 @@ impl ArcCmdLineParser {
             options.num_iterations = 1;
             options.num_iterations_defined = false;
             if cur < nss.len() {
-                options.num_iterations = string_to_u32(&nss[cur])
-                    .ok_or_else(|| ArcCmdLineError::new("Incorrect number of benchmark iterations", &nss[cur]))?;
+                options.num_iterations =
+                    string_to_u32(&nss[cur]).ok_or_else(|| ArcCmdLineError::new("Incorrect number of benchmark iterations", &nss[cur]))?;
                 options.num_iterations_defined = true;
             }
         } else if ct == CommandType::Hash {

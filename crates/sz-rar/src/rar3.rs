@@ -8,8 +8,7 @@
 use crate::huffman::{BuildMode, Huffman};
 use crate::in_buffer::{InBuffer, Rar3BitDecoder};
 use crate::rar3_vm::{
-    self as vm, BlockRef, MemBitDecoder, Program, ProgramInitState, Vm, K_FIXED_GLOBAL_SIZE, K_GLOBAL_OFFSET,
-    K_GLOBAL_SIZE, K_NUM_GP_REGS,
+    self as vm, BlockRef, K_FIXED_GLOBAL_SIZE, K_GLOBAL_OFFSET, K_GLOBAL_SIZE, K_NUM_GP_REGS, MemBitDecoder, Program, ProgramInitState, Vm,
 };
 use crate::{data_err, io_to_sz};
 use std::io::{BufRead, Write};
@@ -32,8 +31,8 @@ const K_SYMBOL_READ_TABLE: u32 = 256;
 const K_SYMBOL_REP: u32 = 259;
 
 static K_DIST_DIRECT_BITS: [u8; K_DIST_TABLE_SIZE] = [
-    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15,
-    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18,
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15, 16, 16, 16, 16, 16,
+    16, 16, 16, 16, 16, 16, 16, 16, 16, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18, 18,
 ];
 static K_LEN2_DIST_STARTS: [u8; K_NUM_LEN2_SYMBOLS] = [0, 4, 8, 16, 32, 64, 128, 192];
 static K_LEN2_DIST_DIRECT_BITS: [u8; K_NUM_LEN2_SYMBOLS] = [2, 2, 3, 4, 5, 6, 6, 6];
@@ -304,10 +303,7 @@ impl Run<'_, '_> {
                     self.execute_filter(i, &mut out_block);
                     while i + 1 < self.st.temp_filters.len() {
                         match &self.st.temp_filters[i + 1] {
-                            Some(nf)
-                                if nf.block_start == block_start
-                                    && nf.block_size == out_block.size
-                                    && !nf.next_window => {}
+                            Some(nf) if nf.block_start == block_start && nf.block_size == out_block.size && !nf.next_window => {}
                             _ => break,
                         }
                         self.st.vm.move_memory(0, out_block.offset, out_block.size);
@@ -533,8 +529,7 @@ impl Run<'_, '_> {
             return Err(data_err());
         }
         loop {
-            if (self.st.wr_ptr.wrapping_sub(self.st.win_pos) & K_WINDOW_MASK) < 260 && self.st.wr_ptr != self.st.win_pos
-            {
+            if (self.st.wr_ptr.wrapping_sub(self.st.win_pos) & K_WINDOW_MASK) < 260 && self.st.wr_ptr != self.st.win_pos {
                 self.write_buf()?;
                 if self.st.written_file_size > self.st.unpack_size {
                     return Ok(false);
@@ -718,8 +713,7 @@ impl Run<'_, '_> {
         let mut len = self.st.last_length;
         let keep;
         loop {
-            if (self.st.wr_ptr.wrapping_sub(self.st.win_pos) & K_WINDOW_MASK) < 260 && self.st.wr_ptr != self.st.win_pos
-            {
+            if (self.st.wr_ptr.wrapping_sub(self.st.win_pos) & K_WINDOW_MASK) < 260 && self.st.wr_ptr != self.st.win_pos {
                 self.write_buf()?;
                 if self.st.written_file_size > self.st.unpack_size {
                     return Ok(false);
@@ -778,8 +772,7 @@ impl Run<'_, '_> {
                 rep1 = rep0;
                 if sym < 271 {
                     sym -= 263;
-                    rep0 = K_LEN2_DIST_STARTS[sym as usize] as u32
-                        + bits.read_bits_upto8(K_LEN2_DIST_DIRECT_BITS[sym as usize] as u32);
+                    rep0 = K_LEN2_DIST_STARTS[sym as usize] as u32 + bits.read_bits_upto8(K_LEN2_DIST_DIRECT_BITS[sym as usize] as u32);
                     len = 2;
                 } else if sym < 299 {
                     sym -= 271;
@@ -973,10 +966,10 @@ impl Decoder for Rar3Decoder {
             // _solidAllowed = true; WriteBuf()
             self.solid_allowed = true;
             res = run.write_buf().map(|_| true);
-            if res.is_ok() {
-                if let Some(p) = progress {
-                    res = p.progress(run.bits.processed_size(), run.st.written_file_size).map(|_| true);
-                }
+            if res.is_ok()
+                && let Some(p) = progress
+            {
+                res = p.progress(run.bits.processed_size(), run.st.written_file_size).map(|_| true);
             }
         } else if let Ok(true) = res {
             self.solid_allowed = true;

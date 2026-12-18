@@ -104,7 +104,11 @@ impl BenchmarkDialog {
     }
 
     fn request(&self) -> BenchRequest {
-        BenchRequest { dict_size: self.dicts[self.dict_sel].1, threads: self.threads[self.thread_sel].1, passes: self.passes[self.pass_sel].1 }
+        BenchRequest {
+            dict_size: self.dicts[self.dict_sel].1,
+            threads: self.threads[self.thread_sel].1,
+            passes: self.passes[self.pass_sel].1,
+        }
     }
 
     /// Starts (or restarts) the benchmark in the engine.
@@ -112,7 +116,12 @@ impl BenchmarkDialog {
         if let Some(s) = &self.shared {
             s.cancel.store(true, Ordering::SeqCst);
         }
-        let shared = Arc::new(BenchShared { ctx: ctx.clone(), progress: Mutex::new(BenchProgress::default()), cancel: AtomicBool::new(false), done: AtomicBool::new(false) });
+        let shared = Arc::new(BenchShared {
+            ctx: ctx.clone(),
+            progress: Mutex::new(BenchProgress::default()),
+            cancel: AtomicBool::new(false),
+            done: AtomicBool::new(false),
+        });
         self.shared = Some(shared.clone());
         self.start = Instant::now();
         self.stopped_elapsed = None;
@@ -123,10 +132,10 @@ impl BenchmarkDialog {
                 Some(ops) => ops.benchmark(req, ui),
                 None => Err(sz_core::SzError::Other(crate::ops::NO_ENGINE_MESSAGE.into())),
             };
-            if let Err(e) = r {
-                if !matches!(e, sz_core::SzError::Aborted) {
-                    shared.progress.lock().unwrap_or_else(|e| e.into_inner()).error = Some(e.to_string());
-                }
+            if let Err(e) = r
+                && !matches!(e, sz_core::SzError::Aborted)
+            {
+                shared.progress.lock().unwrap_or_else(|e| e.into_inner()).error = Some(e.to_string());
             }
             shared.done.store(true, Ordering::SeqCst);
             shared.ctx.request_repaint();
@@ -177,7 +186,7 @@ impl BenchmarkDialog {
             let g7xs = bx1 - M - g0xs - g1xs - M;
             label(ui, dlu(o, M, M + 1.0, g0xs, 8.0), "&Dictionary size:", egui::Align::Min, true);
             let dn: Vec<String> = me.dicts.iter().map(|d| d.0.clone()).collect();
-            if let Some(i) = combo(ui, dlu(o, g1x, M, g1xs, 14.0), Id::new("b_dict"), &dn, Some(me.dict_sel), true) {
+            if let Some(i) = combo(ui, dlu(o, g1x, M, g1xs, 14.0), Id::unique("b_dict"), &dn, Some(me.dict_sel), true) {
                 me.dict_sel = i;
                 action = Some(0);
             }
@@ -186,7 +195,7 @@ impl BenchmarkDialog {
             value_text(ui, dlu(o, gc2x, M + 8.0, g7xs, 8.0), &format!("{} MB", mem.div_ceil(1 << 20)), Align2::LEFT_CENTER);
             label(ui, dlu(o, M, 30.0, g0xs, 8.0), "&Number of CPU threads:", egui::Align::Min, true);
             let tn: Vec<String> = me.threads.iter().map(|d| d.0.clone()).collect();
-            if let Some(i) = combo(ui, dlu(o, g1x, 29.0, g1xs, 14.0), Id::new("b_thr"), &tn, Some(me.thread_sel), true) {
+            if let Some(i) = combo(ui, dlu(o, g1x, 29.0, g1xs, 14.0), Id::unique("b_thr"), &tn, Some(me.thread_sel), true) {
                 me.thread_sel = i;
                 action = Some(0);
             }
@@ -232,13 +241,23 @@ impl BenchmarkDialog {
             label(ui, dlu(o, M, 176.0, 60.0, 8.0), "Passes:", egui::Align::Min, true);
             value_text(ui, dlu(o, M + 60.0, 176.0, 64.0, 8.0), &format!("{} /", prog.passes_done), Align2::RIGHT_CENTER);
             let pn: Vec<String> = me.passes.iter().map(|d| d.0.clone()).collect();
-            if let Some(i) = combo(ui, dlu(o, M, 187.0, 60.0, 14.0), Id::new("b_pass"), &pn, Some(me.pass_sel), true) {
+            if let Some(i) = combo(ui, dlu(o, M, 187.0, 60.0, 14.0), Id::unique("b_pass"), &pn, Some(me.pass_sel), true) {
                 me.pass_sel = i;
             }
             let cpu = cpu_name();
             value_text(ui, dlu(o, M, 202.0, XC, 8.0), &cpu, Align2::RIGHT_CENTER);
-            value_text(ui, dlu(o, M + XC - 100.0, 222.0, 100.0, 8.0), &format!("RustyZip {}", env!("CARGO_PKG_VERSION")), Align2::RIGHT_CENTER);
-            value_text(ui, dlu(o, M, 238.0, XC - 140.0, 8.0), &format!("{} {}", std::env::consts::OS, std::env::consts::ARCH), Align2::LEFT_CENTER);
+            value_text(
+                ui,
+                dlu(o, M + XC - 100.0, 222.0, 100.0, 8.0),
+                &format!("RustyZip {}", env!("CARGO_PKG_VERSION")),
+                Align2::RIGHT_CENTER,
+            );
+            value_text(
+                ui,
+                dlu(o, M, 238.0, XC - 140.0, 8.0),
+                &format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+                Align2::LEFT_CENTER,
+            );
             // log on the right
             let log: String = prog.log.join("\n");
             label_raw(ui, dlu(o, M + XC + M, M, S_LOG - M, YC), &log, egui::Align::Min);
@@ -271,7 +290,119 @@ fn cpu_name() -> String {
     .clone()
 }
 
-#[allow(dead_code)]
-fn unused() -> egui::Color32 {
-    TEXT
+// ---------------------------------------------------------------------------
+// "Benchmark 2" (TotalMode): IDD_BENCH_TOTAL with the text of Bench() (`-mm=*`).
+// ---------------------------------------------------------------------------
+
+/// CBenchProgressSync for TotalMode: Text / TextWasChanged under the lock, Exit.
+struct Bench2Shared {
+    ctx: Context,
+    text: Mutex<String>,
+    exit: AtomicBool,
+    done: AtomicBool,
+}
+
+/// CBenchCallback2 (TotalMode = true).
+impl sz_ui_common::bench_print::BenchPrintCallback for Bench2Shared {
+    fn print(&self, s: &str) {
+        self.text.lock().unwrap_or_else(|e| e.into_inner()).push_str(s);
+        self.ctx.request_repaint();
+    }
+    // NewLine prints "\r\n" for the Windows edit control; egui wants "\n".
+    fn check_break(&self) -> sz_core::Result<()> {
+        if self.exit.load(Ordering::SeqCst) { Err(sz_core::SzError::Aborted) } else { Ok(()) }
+    }
+}
+
+const B2_XC: f32 = 332.0;
+const B2_YC: f32 = 228.0;
+
+/// CBenchmarkDialog with TotalMode = true.
+pub struct Bench2Dialog {
+    pub win: DlgWin,
+    shared: Arc<Bench2Shared>,
+    start: Instant,
+    finish: Option<Duration>,
+}
+
+impl Bench2Dialog {
+    /// Benchmark(true) (CompressCall2.cpp): props = { m=* }, one pass; the thread runs
+    /// Bench(callback2, props, 1, false) once and stops (TotalMode breaks after the first pass).
+    pub fn new(ctx: &Context) -> Bench2Dialog {
+        let (xs, ys) = client(B2_XC, B2_YC);
+        // bd.Bench2Text = "7-Zip " MY_VERSION_CPU; Add_LF()
+        let cpu = if cfg!(target_arch = "aarch64") { "arm64" } else { std::env::consts::ARCH };
+        let head = format!("RustyZip {} ({cpu})\n", env!("CARGO_PKG_VERSION"));
+        let shared =
+            Arc::new(Bench2Shared { ctx: ctx.clone(), text: Mutex::new(head), exit: AtomicBool::new(false), done: AtomicBool::new(false) });
+        let s2 = shared.clone();
+        std::thread::spawn(move || {
+            let props = [sz_ui_common::bench_print::BenchProperty { name: "m".into(), value: "*".into() }];
+            let r = sz_ui_common::bench_print::run_total_benchmark(&props, &*s2);
+            if let Err(e) = r
+                && !matches!(e, sz_core::SzError::Aborted)
+            {
+                // MessageBoxError_Status: "ERROR: " + message
+                let mut t = s2.text.lock().unwrap_or_else(|e| e.into_inner());
+                t.push_str(&format!("\nERROR: {e}\n"));
+            }
+            s2.done.store(true, Ordering::SeqCst);
+            s2.ctx.request_repaint();
+        });
+        Bench2Dialog {
+            win: DlgWin::new("bench2", "Benchmark", xs, ys).resizable(egui::vec2(300.0, 200.0)),
+            shared,
+            start: Instant::now(),
+            finish: None,
+        }
+    }
+
+    fn stop(&mut self) {
+        self.shared.exit.store(true, Ordering::SeqCst);
+    }
+
+    pub fn show(&mut self, ctx: &Context, enabled: bool) -> Option<()> {
+        let done = self.shared.done.load(Ordering::SeqCst);
+        if done && self.finish.is_none() {
+            self.finish = Some(self.start.elapsed());
+        }
+        if !done {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+        // PrintTime: seconds while running, seconds.milliseconds after the finish.
+        let elapsed = match self.finish {
+            Some(d) => format!("{}.{:03} s", d.as_secs(), d.subsec_millis()),
+            None => format!("{} s", self.start.elapsed().as_secs()),
+        };
+        let text = self.shared.text.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut win = self.win.clone();
+        let r = show(ctx, &mut win, enabled, (), |ui, full| {
+            let o = full.min;
+            let xc = full.width() / DLU_X - 2.0 * M;
+            let ys = full.height() / DLU_Y;
+            let bx1 = M + xc - BXS;
+            let bx2 = bx1 - M - BXS;
+            let by = ys - M - BYS;
+            label(ui, dlu(o, M, M, 58.0, 8.0), "Elapsed time:", egui::Align::Min, true);
+            value_text(ui, dlu(o, M + 58.0, M, 38.0, 8.0), &elapsed, Align2::RIGHT_CENTER);
+            // IDE_BENCH2_EDIT: ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_HSCROLL
+            let edit = dlu(o, M, M + 14.0, xc, (ys - 2.0 * M) - BYS - M - 14.0);
+            super::white_box(ui, edit);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(edit.shrink(2.0)), |ui| {
+                egui::ScrollArea::both().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(&text).monospace().color(TEXT)).extend());
+                });
+            });
+            button(ui, dlu(o, bx2, by, BXS, BYS), "&Help", false, false);
+            if button(ui, dlu(o, bx1, by, BXS, BYS), "Cancel", true, false).clicked() || super::escape_pressed(ui) {
+                return Some(());
+            }
+            None
+        });
+        self.win = win;
+        if r.is_some() {
+            self.stop();
+        }
+        r
+    }
 }

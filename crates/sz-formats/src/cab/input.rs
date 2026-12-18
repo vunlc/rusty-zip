@@ -1,6 +1,6 @@
 //! Port of 7z2606-src/CPP/7zip/Archive/Cab/CabIn.{h,cpp}.
 
-use super::header::{arc_flags, MARKER, MARKER_SIZE};
+use super::header::{MARKER, MARKER_SIZE, arc_flags};
 use super::item::{Folder, Item};
 use std::cmp::Ordering;
 use sz_core::util::{get_u16, get_u32};
@@ -134,8 +134,7 @@ impl MvDatabaseEx {
     /// out: -1 is possible, if `mvi` refers to a previous volume that is missing or contains an error.
     pub fn get_global_folder_index(&self, mvi: &MvItem) -> i32 {
         let db = &self.volumes[mvi.volume_index as usize];
-        db.start_global_folder_index
-            .wrapping_add(db.items[mvi.item_index as usize].get_folder_index(db.folders.len()) as i32)
+        db.start_global_folder_index.wrapping_add(db.items[mvi.item_index as usize].get_folder_index(db.folders.len()) as i32)
     }
 
     fn compare_mv_items(&self, p1: &MvItem, p2: &MvItem) -> Ordering {
@@ -226,9 +225,7 @@ impl MvDatabaseEx {
             let item = self.item(mvi);
             if folder_index != prev_folder {
                 prev_folder = folder_index;
-            } else if (item.offset as u64) < prev_offs as u64 + prev_size as u64
-                && (item.offset != prev_offs || item.size != prev_size)
-            {
+            } else if (item.offset as u64) < prev_offs as u64 + prev_size as u64 && (item.offset != prev_offs || item.size != prev_size) {
                 return false;
             }
             prev_offs = item.offset;
@@ -448,12 +445,7 @@ impl InArchive {
         db.folders.reserve(num_folders as usize);
         for _ in 0..num_folders {
             tryue!(self, r.read(&mut p[..8]));
-            db.folders.push(Folder {
-                data_start: get_u32(&p, 0),
-                num_data_blocks: get_u16(&p, 4),
-                method_major: p[6],
-                method_minor: p[7],
-            });
+            db.folders.push(Folder { data_start: get_u32(&p, 0), num_data_blocks: get_u16(&p, 4), method_major: p[6], method_minor: p[7] });
             let n = db.arc_info.per_folder_area_size as usize;
             tryue!(self, r.skip(n));
         }

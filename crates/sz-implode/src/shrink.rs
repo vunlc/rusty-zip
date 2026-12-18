@@ -82,20 +82,20 @@ impl ShrinkDecoder {
 
         'outer: loop {
             let mut eof_check = false;
-            if let Some(os) = out_size {
-                if out_processed >= os {
-                    if !self.full_stream_mode || more_out {
-                        res = Ok(true);
-                        break;
-                    }
-                    eof_check = true;
+            if let Some(os) = out_size
+                && out_processed >= os
+            {
+                if !self.full_stream_mode || more_out {
+                    res = Ok(true);
+                    break;
                 }
+                eof_check = true;
             }
-            if let Some(p) = progress {
-                if progress_counter >= (1 << 12) {
-                    progress_counter = 0;
-                    p.progress(self.in_processed, out_processed)?;
-                }
+            if let Some(p) = progress
+                && progress_counter >= (1 << 12)
+            {
+                progress_counter = 0;
+                p.progress(self.in_processed, out_processed)?;
             }
             {
                 let rem = src_end - src;
@@ -154,9 +154,7 @@ impl ShrinkDecoder {
                     break; // ERROR: unsupported control code
                 }
                 // ---------- Free leaf nodes ----------
-                for i in 256..NUM_ITEMS {
-                    stack[i] = 0;
-                }
+                stack[256..NUM_ITEMS].fill(0);
                 for i in 257..NUM_ITEMS {
                     stack[parents[i] as usize] = 1;
                 }
@@ -238,10 +236,10 @@ impl ShrinkDecoder {
         // loop_exit:
         {
             let res2 = output.write_all(&out_buf[..out_pos]);
-            if matches!(res, Ok(true)) {
-                if let Err(e) = res2 {
-                    res = Err(e.into());
-                }
+            if matches!(res, Ok(true))
+                && let Err(e) = res2
+            {
+                res = Err(e.into());
             }
         }
         src += ((bit_pos + 7) >> 3) as usize;
@@ -253,10 +251,10 @@ impl ShrinkDecoder {
             if more_out {
                 res = Ok(false);
             }
-            if let Some(os) = out_size {
-                if os != out_processed {
-                    res = Ok(false);
-                }
+            if let Some(os) = out_size
+                && os != out_processed
+            {
+                res = Ok(false);
             }
         }
         match res {

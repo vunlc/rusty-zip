@@ -54,14 +54,8 @@ fn check_filter(mf: &str, method_id: &[u8], mut make: impl FnMut(bool) -> Box<dy
     let props = info.coder_props(method_id);
     assert_eq!(packed.len(), data.len());
     let changed = packed.iter().zip(&data).filter(|(a, b)| a != b).count();
-    eprintln!(
-        "{mf}: {} bytes, {changed} changed by 7zz's filter",
-        data.len()
-    );
-    assert!(
-        changed > 0,
-        "{mf}: filter changed nothing; test data is not exercising it"
-    );
+    eprintln!("{mf}: {} bytes, {changed} changed by 7zz's filter", data.len());
+    assert!(changed > 0, "{mf}: filter changed nothing; test data is not exercising it");
 
     struct BoxF(Box<dyn Filter>);
     impl Filter for BoxF {
@@ -134,8 +128,7 @@ fn ref_arm64_offset() {
     check_filter("ARM64:4096", &[0xa], |enc| {
         let mut f = BranchFilter::new(BranchKind::Arm64, enc);
         if enc {
-            f.set_props(&[(CoderPropId::DefaultProp, PropValue::U32(4096))])
-                .unwrap();
+            f.set_props(&[(CoderPropId::DefaultProp, PropValue::U32(4096))]).unwrap();
         }
         Box::new(f)
     });
@@ -145,8 +138,7 @@ fn ref_riscv_offset() {
     check_filter("RISCV:1026", &[0xb], |enc| {
         let mut f = BranchFilter::new(BranchKind::RiscV, enc);
         if enc {
-            f.set_props(&[(CoderPropId::BranchOffset, PropValue::U32(1026))])
-                .unwrap();
+            f.set_props(&[(CoderPropId::BranchOffset, PropValue::U32(1026))]).unwrap();
         }
         Box::new(f)
     });
@@ -154,16 +146,11 @@ fn ref_riscv_offset() {
 #[test]
 fn ref_delta() {
     for d in [1u32, 2, 4, 7, 256] {
-        let mf = if d == 1 {
-            "Delta".to_string()
-        } else {
-            format!("Delta:{d}")
-        };
+        let mf = if d == 1 { "Delta".to_string() } else { format!("Delta:{d}") };
         check_filter(&mf, &[3], |enc| {
             let mut f = DeltaFilter::new(enc);
             if enc {
-                f.set_props(&[(CoderPropId::DefaultProp, PropValue::U32(d))])
-                    .unwrap();
+                f.set_props(&[(CoderPropId::DefaultProp, PropValue::U32(d))]).unwrap();
             }
             Box::new(f)
         });
@@ -208,31 +195,13 @@ struct Bcj2Out {
 fn bcj2_encode(data: &[u8], sub: Option<Vec<u64>>, relat: Option<u32>) -> Bcj2Out {
     let mut e = Bcj2Encoder::new();
     if let Some(r) = relat {
-        e.set_props(&[(CoderPropId::DictionarySize, PropValue::U32(r))])
-            .unwrap();
+        e.set_props(&[(CoderPropId::DictionarySize, PropValue::U32(r))]).unwrap();
     }
     e.set_sub_stream_sizes(sub);
     let (mut m, mut c, mut j, mut r) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut input = data;
-    e.encode(
-        &mut input,
-        &mut m,
-        &mut c,
-        &mut j,
-        &mut r,
-        Some(data.len() as u64),
-        None,
-    )
-    .unwrap();
-    assert_eq!(
-        e.out_sizes(),
-        [
-            m.len() as u64,
-            c.len() as u64,
-            j.len() as u64,
-            r.len() as u64
-        ]
-    );
+    e.encode(&mut input, &mut m, &mut c, &mut j, &mut r, Some(data.len() as u64), None).unwrap();
+    assert_eq!(e.out_sizes(), [m.len() as u64, c.len() as u64, j.len() as u64, r.len() as u64]);
     Bcj2Out { s: [m, c, j, r] }
 }
 
@@ -241,22 +210,9 @@ fn bcj2_decode(s: [&[u8]; 4], out_size: u64) -> Vec<u8> {
     d.set_finish_mode(true);
     let mut out = Vec::new();
     let [mut a, mut b, mut c, mut e] = s;
-    d.decode(
-        &mut a,
-        &mut b,
-        &mut c,
-        &mut e,
-        &mut out,
-        Some(out_size),
-        None,
-    )
-    .unwrap();
+    d.decode(&mut a, &mut b, &mut c, &mut e, &mut out, Some(out_size), None).unwrap();
     for (i, st) in s.iter().enumerate() {
-        assert_eq!(
-            d.in_processed(i),
-            st.len() as u64,
-            "stream {i} not fully consumed"
-        );
+        assert_eq!(d.in_processed(i), st.len() as u64, "stream {i} not fully consumed");
     }
     out
 }
@@ -293,28 +249,21 @@ fn check_bcj2(tag: &str, args: &[&str], files: &[(&str, Vec<u8>)], relat: Option
         streams[2].len(),
         streams[3].len()
     );
-    assert!(streams[1].len() > 0 && streams[2].len() > 0);
+    assert!(!streams[1].is_empty() && !streams[2].is_empty());
     // decode 7zz output
     let back = bcj2_decode(streams, data.len() as u64);
     assert!(back == data, "{tag}: decoding 7zz BCJ2 output failed");
     // encoder identity
     let ours = bcj2_encode(&data, Some(sizes.clone()), relat);
     for i in 0..4 {
-        assert_eq!(
-            ours.s[i].len(),
-            streams[i].len(),
-            "{tag}: stream {i} size differs"
-        );
+        assert_eq!(ours.s[i].len(), streams[i].len(), "{tag}: stream {i} size differs");
         assert!(ours.s[i] == streams[i], "{tag}: stream {i} differs");
     }
     if sizes.len() == 1 {
         // a single file needs no sub-stream info
         let plain = bcj2_encode(&data, None, relat);
         for i in 0..4 {
-            assert!(
-                plain.s[i] == streams[i],
-                "{tag}: stream {i} differs (no sub sizes)"
-            );
+            assert!(plain.s[i] == streams[i], "{tag}: stream {i} differs (no sub sizes)");
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
@@ -329,9 +278,7 @@ fn ref_bcj2_single() {
 fn ref_bcj2_with_copy_coders() {
     check_bcj2(
         "bcj2-copy",
-        &[
-            "-m0=BCJ2", "-m1=Copy", "-m2=Copy", "-m3=Copy", "-mb0s0:1", "-mb0s1:2", "-mb0s2:3",
-        ],
+        &["-m0=BCJ2", "-m1=Copy", "-m2=Copy", "-m3=Copy", "-mb0s0:1", "-mb0s1:2", "-mb0s2:3"],
         &[("f.bin", corpus(22))],
         None,
     );
@@ -339,12 +286,7 @@ fn ref_bcj2_with_copy_coders() {
 
 #[test]
 fn ref_bcj2_relat_limit() {
-    check_bcj2(
-        "bcj2-d",
-        &["-m0=BCJ2:d=1m"],
-        &[("f.bin", corpus(23))],
-        Some(1 << 20),
-    );
+    check_bcj2("bcj2-d", &["-m0=BCJ2:d=1m"], &[("f.bin", corpus(23))], Some(1 << 20));
 }
 
 #[test]
@@ -386,10 +328,7 @@ fn ref_bcj_x86_large_real_binary() {
     if data.is_empty() {
         return;
     }
-    for (mf, kind, id) in [
-        ("BCJ", BranchKind::X86, vec![3u8, 3, 1, 3]),
-        ("ARM64", BranchKind::Arm64, vec![0xa]),
-    ] {
+    for (mf, kind, id) in [("BCJ", BranchKind::X86, vec![3u8, 3, 1, 3]), ("ARM64", BranchKind::Arm64, vec![0xa])] {
         let dir = scratch_dir(&format!("big-{mf}"));
         std::fs::write(dir.join("f.bin"), &data).unwrap();
         let arc = make_7z(&dir, &["-m0=Copy", &format!("-mf={mf}")], &["f.bin"]);

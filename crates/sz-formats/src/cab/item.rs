@@ -1,6 +1,6 @@
 //! Port of 7z2606-src/CPP/7zip/Archive/Cab/CabItem.h.
 
-use super::header::{folder_index, FILE_NAME_IS_UTF8_MASK};
+use super::header::{FILE_NAME_IS_UTF8_MASK, folder_index};
 
 pub const NUM_METHODS_MAX: usize = 16;
 
@@ -47,8 +47,7 @@ impl Item {
         self.attributes & FILE_NAME_IS_UTF8_MASK != 0
     }
     pub fn continued_from_prev(&self) -> bool {
-        self.folder_index == folder_index::CONTINUED_FROM_PREV
-            || self.folder_index == folder_index::CONTINUED_PREV_AND_NEXT
+        self.folder_index == folder_index::CONTINUED_FROM_PREV || self.folder_index == folder_index::CONTINUED_PREV_AND_NEXT
     }
     /// in: `num_folders > 0` is expected.
     pub fn get_folder_index(&self, num_folders: usize) -> usize {
@@ -64,12 +63,5 @@ impl Item {
 /// MultiByteToUnicodeString(CP_ACP) with a UTF-8 locale): bytes that are not part of a valid
 /// UTF-8 sequence are mapped to the escape points U+EF00 + byte.
 pub fn utf8_to_unicode_escaped(b: &[u8]) -> String {
-    let mut s = String::with_capacity(b.len());
-    for chunk in b.utf8_chunks() {
-        s.push_str(chunk.valid());
-        for &c in chunk.invalid() {
-            s.push(char::from_u32(0xEF00 + c as u32).unwrap_or('\u{FFFD}'));
-        }
-    }
-    s
+    crate::common::utf_convert::utf8_to_unicode(b)
 }

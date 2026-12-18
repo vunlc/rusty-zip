@@ -52,10 +52,7 @@ fn branch_roundtrip_and_chunk_invariance() {
             let n = f.filter(&mut whole);
             assert!(n <= d.len());
             let enc = chunked(&mut BranchFilter::new(kind, true), &d, &mut rng);
-            assert!(
-                enc == whole,
-                "{kind:?}: chunked encoding differs from whole-buffer encoding"
-            );
+            assert!(enc == whole, "{kind:?}: chunked encoding differs from whole-buffer encoding");
             let dec = chunked(&mut BranchFilter::new(kind, false), &enc, &mut rng);
             assert!(dec == d, "{kind:?}: round trip failed (len {})", d.len());
         }
@@ -69,24 +66,14 @@ fn branch_ids_and_props() {
         assert_eq!(BranchKind::from_name(k.name()), Some(k));
     }
     let mut f = BranchFilter::new(BranchKind::Arm64, true);
-    assert!(
-        f.set_props(&[(CoderPropId::BranchOffset, PropValue::U32(6))])
-            .is_err()
-    );
-    f.set_props(&[(CoderPropId::BranchOffset, PropValue::U32(0x1000))])
-        .unwrap();
+    assert!(f.set_props(&[(CoderPropId::BranchOffset, PropValue::U32(6))]).is_err());
+    f.set_props(&[(CoderPropId::BranchOffset, PropValue::U32(0x1000))]).unwrap();
     assert_eq!(f.props(), vec![0, 0x10, 0, 0]);
     let mut d = BranchFilter::new(BranchKind::Arm64, false);
     d.set_decoder_props(&[0, 0x10, 0, 0]).unwrap();
     assert_eq!(d.start_offset(), 0x1000);
-    assert!(matches!(
-        d.set_decoder_props(&[1, 0, 0, 0]),
-        Err(SzError::Unsupported(_))
-    ));
-    assert!(matches!(
-        d.set_decoder_props(&[1, 0]),
-        Err(SzError::Unsupported(_))
-    ));
+    assert!(matches!(d.set_decoder_props(&[1, 0, 0, 0]), Err(SzError::Unsupported(_))));
+    assert!(matches!(d.set_decoder_props(&[1, 0]), Err(SzError::Unsupported(_))));
     let mut x = BranchFilter::new(BranchKind::X86, false);
     assert!(x.set_decoder_props(&[]).is_ok());
     assert!(x.set_decoder_props(&[1]).is_err());
@@ -101,9 +88,7 @@ fn branch_ids_and_props() {
 }
 
 fn naive_delta_encode(data: &[u8], dist: usize) -> Vec<u8> {
-    (0..data.len())
-        .map(|i| data[i].wrapping_sub(if i >= dist { data[i - dist] } else { 0 }))
-        .collect()
+    (0..data.len()).map(|i| data[i].wrapping_sub(if i >= dist { data[i - dist] } else { 0 })).collect()
 }
 
 #[test]
@@ -114,8 +99,7 @@ fn delta_matches_naive_with_chunking() {
         let expect = naive_delta_encode(&data, dist);
         for _ in 0..3 {
             let mut e = DeltaFilter::new(true);
-            e.set_props(&[(CoderPropId::DefaultProp, PropValue::U32(dist as u32))])
-                .unwrap();
+            e.set_props(&[(CoderPropId::DefaultProp, PropValue::U32(dist as u32))]).unwrap();
             assert_eq!(e.props(), vec![(dist - 1) as u8]);
             // tiny chunks too (sizes below the distance)
             let mut out = Vec::new();
@@ -147,22 +131,10 @@ fn delta_matches_naive_with_chunking() {
         }
     }
     let mut e = DeltaFilter::new(true);
-    assert!(
-        e.set_props(&[(CoderPropId::DefaultProp, PropValue::U32(0))])
-            .is_err()
-    );
-    assert!(
-        e.set_props(&[(CoderPropId::DefaultProp, PropValue::U32(257))])
-            .is_err()
-    );
-    assert!(
-        e.set_props(&[(CoderPropId::DictionarySize, PropValue::U32(4))])
-            .is_err()
-    );
-    assert!(
-        e.set_props(&[(CoderPropId::ReduceSize, PropValue::U64(4))])
-            .is_ok()
-    );
+    assert!(e.set_props(&[(CoderPropId::DefaultProp, PropValue::U32(0))]).is_err());
+    assert!(e.set_props(&[(CoderPropId::DefaultProp, PropValue::U32(257))]).is_err());
+    assert!(e.set_props(&[(CoderPropId::DictionarySize, PropValue::U32(4))]).is_err());
+    assert!(e.set_props(&[(CoderPropId::ReduceSize, PropValue::U64(4))]).is_ok());
 }
 
 #[test]
@@ -226,27 +198,17 @@ fn enc_bcj2(data: &[u8], bufs: Option<(usize, usize)>) -> [Vec<u8>; 4] {
     let mut s: [Vec<u8>; 4] = Default::default();
     let [m, c, j, r] = &mut s;
     let mut inp = data;
-    e.encode(&mut inp, m, c, j, r, Some(data.len() as u64), None)
-        .unwrap();
+    e.encode(&mut inp, m, c, j, r, Some(data.len() as u64), None).unwrap();
     s
 }
 
-fn dec_bcj2(
-    s: &[Vec<u8>; 4],
-    caps: [usize; 4],
-    out_buf: usize,
-    out_size: Option<u64>,
-) -> sz_core::Result<Vec<u8>> {
+fn dec_bcj2(s: &[Vec<u8>; 4], caps: [usize; 4], out_buf: usize, out_size: Option<u64>) -> sz_core::Result<Vec<u8>> {
     let mut d = Bcj2Decoder::new();
     d.set_finish_mode(true);
     d.set_out_buf_size(out_buf);
-    let mut rs: Vec<BufReader<&[u8]>> = (0..4)
-        .map(|i| BufReader::with_capacity(caps[i], &s[i][..]))
-        .collect();
+    let mut rs: Vec<BufReader<&[u8]>> = (0..4).map(|i| BufReader::with_capacity(caps[i], &s[i][..])).collect();
     let mut out = Vec::new();
-    let [a, b, c, e] = &mut rs[..] else {
-        unreachable!()
-    };
+    let [a, b, c, e] = &mut rs[..] else { unreachable!() };
     d.decode(a, b, c, e, &mut out, out_size, None)?;
     Ok(out)
 }
@@ -273,8 +235,7 @@ fn bcj2_roundtrip_buffers() {
         let mut d = Bcj2Decoder::new();
         let mut out = Vec::new();
         let [mut a, mut b, mut c, mut e] = [&s[0][..], &s[1][..], &s[2][..], &s[3][..]];
-        d.decode(&mut a, &mut b, &mut c, &mut e, &mut out, None, None)
-            .unwrap();
+        d.decode(&mut a, &mut b, &mut c, &mut e, &mut out, None, None).unwrap();
         assert!(out == data);
         assert_eq!(d.out_processed(), data.len() as u64);
         assert!(a.is_empty() && b.is_empty() && c.is_empty());
@@ -285,19 +246,9 @@ fn bcj2_roundtrip_buffers() {
 fn bcj2_relat_limit_prop() {
     let data = gen_data(DataKind::Binary, 300_000, 5);
     let mut e = Bcj2Encoder::new();
-    assert!(
-        e.set_props(&[(CoderPropId::DictionarySize, PropValue::U32((1 << 31) + 1))])
-            .is_err()
-    );
-    assert!(
-        e.set_props(&[(CoderPropId::Order, PropValue::U32(1))])
-            .is_err()
-    );
-    e.set_props(&[
-        (CoderPropId::DictionarySize, PropValue::U32(0)),
-        (CoderPropId::Level, PropValue::U32(5)),
-    ])
-    .unwrap();
+    assert!(e.set_props(&[(CoderPropId::DictionarySize, PropValue::U32((1 << 31) + 1))]).is_err());
+    assert!(e.set_props(&[(CoderPropId::Order, PropValue::U32(1))]).is_err());
+    e.set_props(&[(CoderPropId::DictionarySize, PropValue::U32(0)), (CoderPropId::Level, PropValue::U32(5))]).unwrap();
     let mut s: [Vec<u8>; 4] = Default::default();
     let [m, c, j, r] = &mut s;
     let mut inp = &data[..];
@@ -305,10 +256,7 @@ fn bcj2_relat_limit_prop() {
     // relat limit 0 disables conversion
     assert!(s[1].is_empty() && s[2].is_empty());
     assert_eq!(s[0], data);
-    assert_eq!(
-        dec_bcj2(&s, [100; 4], 1000, Some(data.len() as u64)).unwrap(),
-        data
-    );
+    assert_eq!(dec_bcj2(&s, [100; 4], 1000, Some(data.len() as u64)).unwrap(), data);
 }
 
 #[test]
@@ -327,10 +275,7 @@ fn bcj2_corrupt_streams() {
     // bad RC header (first byte must be 0)
     let mut t = s.clone();
     t[3][0] = 1;
-    assert!(matches!(
-        dec_bcj2(&t, [64; 4], 64, Some(data.len() as u64)),
-        Err(SzError::Data(_))
-    ));
+    assert!(matches!(dec_bcj2(&t, [64; 4], 64, Some(data.len() as u64)), Err(SzError::Data(_))));
     // output size larger than the data
     assert!(dec_bcj2(&s, [64; 4], 64, Some(data.len() as u64 + 1)).is_err());
 }

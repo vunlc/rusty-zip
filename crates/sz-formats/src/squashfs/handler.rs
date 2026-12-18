@@ -10,8 +10,7 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 use sz_core::stream::MemInStream;
 use sz_core::{
-    AskMode, ExtractCallback, FileTime, InArchive, InStream, InStreamRef, OpResult, OpenCallback, PropId,
-    PropValue, Result, SzError,
+    AskMode, ExtractCallback, FileTime, InArchive, InStream, InStreamRef, OpResult, OpenCallback, PropId, PropValue, Result, SzError,
 };
 use sz_deflate::ZlibDecoder;
 use sz_lzma::lzma_dec::{FinishMode, LzmaDec, LzmaStatus, SRes};
@@ -51,10 +50,8 @@ const S_IFCHR: u32 = 0o020000;
 const S_IFIFO: u32 = 0o010000;
 const S_IFSOCK: u32 = 0o140000;
 
-const TYPE_TO_MODE: [u32; 15] = [
-    0, S_IFDIR, S_IFREG, S_IFLNK, S_IFBLK, S_IFCHR, S_IFIFO, S_IFSOCK, S_IFDIR, S_IFREG, S_IFLNK, S_IFBLK, S_IFCHR,
-    S_IFIFO, S_IFSOCK,
-];
+const TYPE_TO_MODE: [u32; 15] =
+    [0, S_IFDIR, S_IFREG, S_IFLNK, S_IFBLK, S_IFCHR, S_IFIFO, S_IFSOCK, S_IFDIR, S_IFREG, S_IFLNK, S_IFBLK, S_IFCHR, S_IFIFO, S_IFSOCK];
 
 const FLAG_CHECK: u32 = 2;
 
@@ -324,8 +321,7 @@ impl Node {
         self.frag != FRAG_EMPTY
     }
     fn num_blocks(&self, h: &Header) -> u64 {
-        (self.file_size >> h.block_size_log)
-            + (!self.there_are_frags() && (self.file_size & (h.block_size as u64 - 1)) != 0) as u64
+        (self.file_size >> h.block_size_log) + (!self.there_are_frags() && (self.file_size & (h.block_size as u64 - 1)) != 0) as u64
     }
 
     fn parse1(&mut self, p: &[u8], h: &Header) -> u32 {
@@ -539,8 +535,7 @@ impl Node {
         self.start_block = 0;
 
         if self.typ == TYPE_FILE || self.typ == TYPE_FILE + 7 {
-            let offset;
-            if self.typ == TYPE_FILE {
+            let offset = if self.typ == TYPE_FILE {
                 if size < 32 {
                     return 0;
                 }
@@ -548,7 +543,7 @@ impl Node {
                 self.frag = g32(&p[20..], be);
                 self.offset = g32(&p[24..], be);
                 self.file_size = g32(&p[28..], be) as u64;
-                offset = 32;
+                32
             } else {
                 if size < 40 {
                     return 0;
@@ -557,8 +552,8 @@ impl Node {
                 self.frag = g32(&p[24..], be);
                 self.offset = g32(&p[28..], be);
                 self.file_size = g64(&p[32..], be);
-                offset = 40;
-            }
+                40
+            };
             let pos = self.num_blocks(h).saturating_mul(4).saturating_add(offset);
             return if pos <= size as u64 { pos as u32 } else { 0 };
         }
@@ -642,8 +637,7 @@ impl Node {
         self.start_block = 0;
 
         if self.typ == TYPE_FILE || self.typ == TYPE_FILE + 7 {
-            let offset;
-            if self.typ == TYPE_FILE {
+            let offset = if self.typ == TYPE_FILE {
                 if size < 32 {
                     return 0;
                 }
@@ -651,7 +645,7 @@ impl Node {
                 self.frag = le32(&p[20..]);
                 self.offset = le32(&p[24..]);
                 self.file_size = le32(&p[28..]) as u64;
-                offset = 32;
+                32
             } else {
                 if size < 56 {
                     return 0;
@@ -660,8 +654,8 @@ impl Node {
                 self.file_size = le64(&p[24..]);
                 self.frag = le32(&p[44..]);
                 self.offset = le32(&p[48..]);
-                offset = 56;
-            }
+                56
+            };
             let pos = self.num_blocks(h).saturating_mul(4).saturating_add(offset);
             return if pos <= size as u64 { pos as u32 } else { 0 };
         }
@@ -823,6 +817,7 @@ pub(crate) struct Codec {
     lzma: Option<LzmaDec>,
     lzma_dic: Vec<u8>,
     zstd: Option<sz_zstd::ZstdDecoder>,
+    xz: Option<Box<sz_xz::XzUnpacker>>,
     in_buf: Vec<u8>,
     cached_block: Vec<u8>,
     cached_start: u64,
@@ -842,6 +837,7 @@ impl Codec {
             lzma: None,
             lzma_dic: Vec::new(),
             zstd: None,
+            xz: None,
             in_buf: Vec::new(),
             cached_block: Vec::new(),
             cached_start: 0,
@@ -968,7 +964,10 @@ impl Codec {
                     return Err(data_err());
                 }
             }
-            METHOD_XZ => return xz_decode(input, out, out_size_max as usize),
+            METHOD_XZ => {
+                let xz = self.xz.get_or_insert_with(|| Box::new(sz_xz::XzUnpacker::new()));
+                return xz_decode(xz, input, out, out_size_max as usize);
+            }
             _ => return Err(SzError::Unsupported(format!("SquashFS method {method}"))),
         }
         Ok(())
@@ -977,12 +976,32 @@ impl Codec {
 
 /// Whether XZ-compressed SquashFS blocks can be decoded (the sz-xz decoder is wired in).
 pub fn xz_available() -> bool {
-    false
+    true
 }
 
-/// XzUnpacker_CodeFull for one block (requires a finished stream that uses all input).
-fn xz_decode(_input: &[u8], _out: &mut Vec<u8>, _out_size_max: usize) -> Result<()> {
-    Err(SzError::Unsupported("SquashFS XZ: xz decoder not available yet".into()))
+/// XzUnpacker_CodeFull for one block: the xz stream must be finished and use all input.
+fn xz_decode(xz: &mut sz_xz::XzUnpacker, input: &[u8], out: &mut Vec<u8>, out_size_max: usize) -> Result<()> {
+    use sz_xz::{CoderFinishMode, CoderStatus, XzError};
+    xz.init();
+    let start = out.len();
+    out.resize(start + out_size_max, 0);
+    let r = xz.code(Some(&mut out[start..]), out_size_max, input, true, CoderFinishMode::End);
+    out.truncate(start + r.dest_len.min(out_size_max));
+    if let Err(e) = r.res {
+        return Err(match e {
+            XzError::Unsupported => SzError::Unsupported("xz".into()),
+            XzError::Mem => SzError::OutOfMemory,
+            XzError::Fail => SzError::Other("xz decoder failure".into()),
+            _ => data_err(),
+        });
+    }
+    if r.status != CoderStatus::NeedsMoreInput || !xz.is_stream_was_finished() {
+        return Err(data_err());
+    }
+    if r.src_len != input.len() {
+        return Err(data_err());
+    }
+    Ok(())
 }
 
 /// Block list of one file (`_blockCompressed`, `_blockOffsets` filled by GetPackSize).
@@ -1177,7 +1196,7 @@ impl Opener<'_> {
                 }
                 let num_files = self.items.len() as u64;
                 if num_files & 0xFFFF == 0 {
-                    self.cb.set_completed(num_files)?;
+                    self.cb.open_set_completed(Some(num_files), None)?;
                 }
                 let d = &self.dirs.data;
                 let item = Item { node: -1, parent, ptr: p as u32 };
@@ -1513,14 +1532,7 @@ impl Archive {
     }
 
     /// CHandler::ReadBlock.
-    fn read_block(
-        &self,
-        codec: &mut Codec,
-        node: &Node,
-        blocks: &BlockList,
-        block_index: u64,
-        dest: &mut [u8],
-    ) -> Result<()> {
+    fn read_block(&self, codec: &mut Codec, node: &Node, blocks: &BlockList, block_index: u64, dest: &mut [u8]) -> Result<()> {
         let mut offset_in_block = 0u32;
         let (compressed, mut block_offset, pack_block_size);
         if (block_index as usize) < blocks.compressed.len() {
@@ -1635,14 +1647,7 @@ impl Archive {
         }
     }
 
-    fn extract_one(
-        &self,
-        codec: &mut Codec,
-        index: u32,
-        test: bool,
-        cb: &dyn ExtractCallback,
-        buf: &mut Vec<u8>,
-    ) -> Result<()> {
+    fn extract_one(&self, codec: &mut Codec, index: u32, test: bool, cb: &dyn ExtractCallback, buf: &mut Vec<u8>) -> Result<()> {
         let mode = if test { AskMode::Test } else { AskMode::Extract };
         let mut out = cb.get_stream(index, mode)?;
         let node = *self.node_of(index as usize);
@@ -1677,6 +1682,28 @@ impl Archive {
     }
 }
 
+/// Splits `indices` into at most `n` contiguous chunks of roughly equal total size (contiguous
+/// runs keep fragment-block locality inside each worker's cache).
+pub(crate) fn balanced_chunks(indices: &[u32], n: usize, size_of: impl Fn(u32) -> u64) -> Vec<&[u32]> {
+    let total: u64 = indices.iter().map(|&i| size_of(i) + 1).sum();
+    let target = total.div_ceil(n.max(1) as u64).max(1);
+    let mut out = Vec::with_capacity(n + 1);
+    let mut start = 0;
+    let mut acc = 0u64;
+    for (k, &i) in indices.iter().enumerate() {
+        acc += size_of(i) + 1;
+        if acc >= target {
+            out.push(&indices[start..=k]);
+            start = k + 1;
+            acc = 0;
+        }
+    }
+    if start < indices.len() {
+        out.push(&indices[start..]);
+    }
+    out
+}
+
 /// Source of an item's data.
 enum ItemSource {
     Mem(Vec<u8>),
@@ -1706,16 +1733,8 @@ impl InStream for FileStream {
     }
 }
 
-const ITEM_PROPS: &[PropId] = &[
-    PropId::Path,
-    PropId::IsDir,
-    PropId::Size,
-    PropId::PackSize,
-    PropId::MTime,
-    PropId::PosixAttrib,
-    PropId::UserId,
-    PropId::GroupId,
-];
+const ITEM_PROPS: &[PropId] =
+    &[PropId::Path, PropId::IsDir, PropId::Size, PropId::PackSize, PropId::MTime, PropId::PosixAttrib, PropId::UserId, PropId::GroupId];
 
 const ARC_PROPS: &[PropId] = &[
     PropId::HeadersSize,
@@ -1773,12 +1792,10 @@ impl InArchive for SquashfsHandler {
         let be = a.h.be;
         Ok(match prop {
             PropId::Path => {
+                // 7-Zip on macOS converts both CP_UTF8 and CP_OEMCP names with
+                // ConvertUTF8ToUnicode (g_ForceToUTF8): invalid bytes become U+EF00 + byte.
                 let b = a.path_bytes(index);
-                PropValue::Str(if a.utf8 {
-                    String::from_utf8_lossy(&b).into_owned()
-                } else {
-                    sz_core::util::codepage_to_string(&b, 1)
-                })
+                PropValue::Str(crate::common::utf_convert::utf8_to_unicode(&b))
             }
             PropId::IsDir => PropValue::Bool(is_dir),
             PropId::Size if !is_dir => PropValue::U64(node.get_size()),
@@ -1840,11 +1857,7 @@ impl InArchive for SquashfsHandler {
                     }
                 }
                 let offset = id as usize * 4;
-                if offset < ids.len() {
-                    PropValue::U32(g32(&ids[offset..], be))
-                } else {
-                    PropValue::Empty
-                }
+                if offset < ids.len() { PropValue::U32(g32(&ids[offset..], be)) } else { PropValue::Empty }
             }
             _ => PropValue::Empty,
         })
@@ -1879,9 +1892,7 @@ impl InArchive for SquashfsHandler {
             PropId::CTime if h.ctime != 0 => PropValue::Time(FileTime::from_unix_secs(h.ctime as i64)),
             PropId::Characts => PropValue::Str(flags_to_string(&FLAG_NAMES, h.flags as u32)),
             PropId::PhySize => PropValue::U64(a.size_calculated),
-            PropId::HeadersSize if a.size_calculated >= h.inode_table => {
-                PropValue::U64(a.size_calculated - h.inode_table)
-            }
+            PropId::HeadersSize if a.size_calculated >= h.inode_table => PropValue::U64(a.size_calculated - h.inode_table),
             PropId::CodePage => PropValue::Str(if a.utf8 { "UTF-8" } else { "OEM" }.into()),
             _ => PropValue::Empty,
         })
@@ -1915,12 +1926,11 @@ impl InArchive for SquashfsHandler {
         if cb.allow_parallel() && threads > 1 && indices.len() > 1 && total >= (4 << 20) {
             // Contiguous chunks keep fragment-block locality inside each worker's cache.
             use rayon::prelude::*;
-            let n_chunks = (threads * 4).min(indices.len());
-            let chunk = indices.len().div_ceil(n_chunks);
-            return indices.par_chunks(chunk).try_for_each(|ch| {
+            let chunks = balanced_chunks(indices, threads * 4, |i| a.node_of(i as usize).get_size());
+            return chunks.par_iter().try_for_each(|ch| {
                 let mut codec = a.new_codec();
                 let mut buf = Vec::new();
-                for &i in ch {
+                for &i in ch.iter() {
                     a.extract_one(&mut codec, i, test, cb, &mut buf)?;
                     cb.add_completed(a.node_of(i as usize).get_size())?;
                 }

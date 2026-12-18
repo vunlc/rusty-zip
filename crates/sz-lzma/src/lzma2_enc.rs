@@ -4,7 +4,7 @@
 //! incompressible data and optional block-level multithreading through [`crate::mtcoder`].
 
 use crate::lzma_enc::{EncInput, EncRes, LzmaEnc, LzmaEncProps};
-use crate::mtcoder::{self, BlockProgress, MtInput, MTCODER_THREADS_MAX};
+use crate::mtcoder::{self, BlockProgress, MTCODER_THREADS_MAX, MtInput};
 use std::io::{self, Read, Write};
 use sz_core::{CoderProgress, SzError};
 
@@ -118,12 +118,7 @@ impl Lzma2EncProps {
                 const K_MAX_SIZE: u64 = 1 << 28;
                 let dict_size = self.lzma_props.dict_size as u64;
                 let mut bs = dict_size << 2;
-                if bs < K_MIN_SIZE {
-                    bs = K_MIN_SIZE;
-                }
-                if bs > K_MAX_SIZE {
-                    bs = K_MAX_SIZE;
-                }
+                bs = bs.clamp(K_MIN_SIZE, K_MAX_SIZE);
                 if bs < dict_size {
                     bs = dict_size;
                 }
@@ -163,14 +158,7 @@ struct Lzma2EncInt {
 
 impl Lzma2EncInt {
     fn new() -> Self {
-        Lzma2EncInt {
-            enc: None,
-            props_are_set: false,
-            props_byte: 0,
-            need_init_state: false,
-            need_init_prop: false,
-            src_pos: 0,
-        }
+        Lzma2EncInt { enc: None, props_are_set: false, props_byte: 0, need_init_state: false, need_init_prop: false, src_pos: 0 }
     }
 
     /// `Lzma2EncInt_InitStream`.
@@ -212,9 +200,7 @@ impl Lzma2EncInt {
                 r => Err(enc.take_error(r)),
             };
         }
-        if res == EncRes::OutputEof
-            || (res == EncRes::Ok && (pack_size + 2 >= unpack_size as usize || pack_size > (1 << 16)))
-        {
+        if res == EncRes::OutputEof || (res == EncRes::Ok && (pack_size + 2 >= unpack_size as usize || pack_size > (1 << 16))) {
             let mut dest_pos = 0usize;
             while unpack_size != 0 {
                 let u = unpack_size.min(LZMA2_COPY_CHUNK_SIZE);
@@ -368,10 +354,10 @@ fn encode_mt1(
         p.props_are_set = false;
         p.enc = Some(Box::new(LzmaEnc::new()));
     }
-    if let Mt1Out::Stream(_, temp) = &mut out {
-        if temp.len() != LZMA2_CHUNK_SIZE_COMPRESSED_MAX {
-            temp.resize(LZMA2_CHUNK_SIZE_COMPRESSED_MAX, 0);
-        }
+    if let Mt1Out::Stream(_, temp) = &mut out
+        && temp.len() != LZMA2_CHUNK_SIZE_COMPRESSED_MAX
+    {
+        temp.resize(LZMA2_CHUNK_SIZE_COMPRESSED_MAX, 0);
     }
     p.init_stream(props)?;
 
@@ -511,12 +497,7 @@ impl Lzma2Enc {
     }
 
     /// `Lzma2Enc_Encode2` with stream input and stream output.
-    pub fn encode(
-        &mut self,
-        input: &mut dyn Read,
-        output: &mut dyn Write,
-        progress: Option<&dyn CoderProgress>,
-    ) -> Result<(), SzError> {
+    pub fn encode(&mut self, input: &mut dyn Read, output: &mut dyn Write, progress: Option<&dyn CoderProgress>) -> Result<(), SzError> {
         self.encode2(MtInput::Stream(input), output, progress)
     }
 
@@ -547,9 +528,7 @@ impl Lzma2Enc {
                 if out.capacity() < dest_block_size {
                     out.reserve_exact(dest_block_size);
                 }
-                encode_mt1(&props, u64::MAX, c, Mt1Out::Buf(out, dest_block_size), Mt1In::Mem(src), finished, &mut |i, o| {
-                    bp.progress(i, o)
-                })
+                encode_mt1(&props, u64::MAX, c, Mt1Out::Buf(out, dest_block_size), Mt1In::Mem(src), finished, &mut |i, o| bp.progress(i, o))
             };
             return mtcoder::mt_code(
                 input,
@@ -573,14 +552,6 @@ impl Lzma2Enc {
             MtInput::Stream(r) => Mt1In::Stream(r),
             MtInput::Mem(d) => Mt1In::Mem(d),
         };
-        encode_mt1(
-            &props,
-            expected,
-            &mut self.coders[0],
-            Mt1Out::Stream(output, &mut self.temp_buf_lzma),
-            mt1_in,
-            true,
-            &mut prog,
-        )
+        encode_mt1(&props, expected, &mut self.coders[0], Mt1Out::Stream(output, &mut self.temp_buf_lzma), mt1_in, true, &mut prog)
     }
 }

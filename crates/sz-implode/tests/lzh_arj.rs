@@ -11,10 +11,7 @@ fn corpus() -> Vec<(String, Vec<u8>)> {
         ("abab".to_string(), b"abababababababababababababababababab".to_vec()),
         ("aaaa".to_string(), vec![b'a'; 1000]),
     ];
-    for (i, k) in [DataKind::Text, DataKind::Mixed, DataKind::Random, DataKind::Zeros, DataKind::Binary]
-        .into_iter()
-        .enumerate()
-    {
+    for (i, k) in [DataKind::Text, DataKind::Mixed, DataKind::Random, DataKind::Zeros, DataKind::Binary].into_iter().enumerate() {
         for (j, &n) in [100usize, 5000, 70_000, 250_000].iter().enumerate() {
             v.push((format!("{k:?}_{n}"), gen_data(k, n, (i * 10 + j) as u64 + 7)));
         }
@@ -86,8 +83,7 @@ fn arj_roundtrip_and_7zz() {
         let mut d = ArjDecoder::new();
         let mut out = Vec::new();
         let mut src: &[u8] = &packed;
-        d.code(&mut src, &mut out, data.len() as u32, None)
-            .unwrap_or_else(|e| panic!("{name} arj4: {e}"));
+        d.code(&mut src, &mut out, data.len() as u32, None).unwrap_or_else(|e| panic!("{name} arj4: {e}"));
         assert!(out == data, "arj4 mismatch {name}");
         assert_eq!(d.input_processed_size(), packed.len() as u64, "{name}");
         let mut d2 = ArjDecoder::new();

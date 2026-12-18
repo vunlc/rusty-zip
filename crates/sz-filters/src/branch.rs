@@ -71,9 +71,7 @@ impl BranchKind {
     }
 
     pub fn from_name(name: &str) -> Option<BranchKind> {
-        BranchKind::ALL
-            .into_iter()
-            .find(|k| k.name().eq_ignore_ascii_case(name))
+        BranchKind::ALL.into_iter().find(|k| k.name().eq_ignore_ascii_case(name))
     }
 
     /// Alignment mask for the start-offset property (only ARM64 and RISCV have that property:
@@ -114,11 +112,7 @@ pub fn branch_convert(kind: BranchKind, data: &mut [u8], pc: u32, encode: bool) 
 
 /// x86 BCJ conversion (z7_BranchConvSt_X86_Enc/_Dec). `state` starts at 0.
 pub fn x86_convert(data: &mut [u8], pc: u32, state: &mut u32, encode: bool) -> usize {
-    if encode {
-        bra86::x86_enc(data, pc, state)
-    } else {
-        bra86::x86_dec(data, pc, state)
-    }
+    if encode { bra86::x86_enc(data, pc, state) } else { bra86::x86_dec(data, pc, state) }
 }
 
 /// A branch filter (encoder or decoder) for one [`BranchKind`]. Port of NBcj::CCoder2 (x86),
@@ -133,13 +127,7 @@ pub struct BranchFilter {
 
 impl BranchFilter {
     pub fn new(kind: BranchKind, encode: bool) -> Self {
-        BranchFilter {
-            kind,
-            encode,
-            pc: 0,
-            pc_init: 0,
-            state: bra86::X86_STATE_INIT,
-        }
+        BranchFilter { kind, encode, pc: 0, pc_init: 0, state: bra86::X86_STATE_INIT }
     }
     pub fn kind(&self) -> BranchKind {
         self.kind
@@ -180,17 +168,11 @@ impl Filter for BranchFilter {
                 let mut val = 0u32;
                 if !props.is_empty() {
                     if props.len() != 4 {
-                        return Err(SzError::Unsupported(format!(
-                            "{} props size",
-                            self.kind.name()
-                        )));
+                        return Err(SzError::Unsupported(format!("{} props size", self.kind.name())));
                     }
                     val = u32::from_le_bytes([props[0], props[1], props[2], props[3]]);
                     if val & align != 0 {
-                        return Err(SzError::Unsupported(format!(
-                            "{} start offset alignment",
-                            self.kind.name()
-                        )));
+                        return Err(SzError::Unsupported(format!("{} start offset alignment", self.kind.name())));
                     }
                 }
                 self.pc_init = val;
@@ -198,10 +180,7 @@ impl Filter for BranchFilter {
                 Ok(())
             }
             None if props.is_empty() => Ok(()),
-            None => Err(SzError::Unsupported(format!(
-                "{} has no properties",
-                self.kind.name()
-            ))),
+            None => Err(SzError::Unsupported(format!("{} has no properties", self.kind.name()))),
         }
     }
 
@@ -230,10 +209,6 @@ impl Filter for BranchFilter {
 
     /// CEncoder::WriteCoderProperties: 4-byte LE offset if non-zero, else nothing.
     fn props(&self) -> Vec<u8> {
-        if self.kind.offset_alignment_mask().is_some() && self.pc_init != 0 {
-            self.pc_init.to_le_bytes().to_vec()
-        } else {
-            Vec::new()
-        }
+        if self.kind.offset_alignment_mask().is_some() && self.pc_init != 0 { self.pc_init.to_le_bytes().to_vec() } else { Vec::new() }
     }
 }

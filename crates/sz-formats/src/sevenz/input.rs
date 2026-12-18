@@ -2,7 +2,7 @@
 //! (database) reading, including packed / encrypted headers.
 
 use super::decode::{DecodeParams, FolderDecoder};
-use super::header::{nid, HEADER_SIZE, K_LZMA, K_LZMA2, MAJOR_VERSION};
+use super::header::{HEADER_SIZE, K_LZMA, K_LZMA2, MAJOR_VERSION, nid};
 use super::item::*;
 use crate::common::crc::crc32;
 use std::rc::Rc;
@@ -345,12 +345,14 @@ impl InArchive {
             // The area after the data holds stale bytes, so a candidate must fit inside the data.
             let filled = HEADER_SIZE + processed;
             for pos in 1..processed + 1 {
-                if buf[pos] == b'7' && pos + HEADER_SIZE <= filled && is_signature(&buf[pos..]) {
-                    if test_start_crc(&buf[pos..pos + HEADER_SIZE]) {
-                        self.header.copy_from_slice(&buf[pos..pos + HEADER_SIZE]);
-                        self.arhive_begin_stream_position += offset + pos as u64;
-                        return Ok(true);
-                    }
+                if buf[pos] == b'7'
+                    && pos + HEADER_SIZE <= filled
+                    && is_signature(&buf[pos..])
+                    && test_start_crc(&buf[pos..pos + HEADER_SIZE])
+                {
+                    self.header.copy_from_slice(&buf[pos..pos + HEADER_SIZE]);
+                    self.arhive_begin_stream_position += offset + pos as u64;
+                    return Ok(true);
                 }
             }
             offset += processed as u64;
@@ -397,10 +399,8 @@ impl InArchive {
             self.there_is_header_error = true;
         }
         let child = self.bufs.pop().unwrap();
-        if need_update_pos {
-            if let Some(parent) = self.bufs.last_mut() {
-                parent.pos += child.pos;
-            }
+        if need_update_pos && let Some(parent) = self.bufs.last_mut() {
+            parent.pos += child.pos;
         }
     }
 
@@ -555,10 +555,10 @@ impl InArchive {
                         id = (id << 8) | b as u64;
                     }
                     inb.skip_data_no_check(id_size as u64);
-                    if folders.parsed_methods.ids.len() < 128 {
-                        if let Err(p) = folders.parsed_methods.ids.binary_search(&id) {
-                            folders.parsed_methods.ids.insert(p, id);
-                        }
+                    if folders.parsed_methods.ids.len() < 128
+                        && let Err(p) = folders.parsed_methods.ids.binary_search(&id)
+                    {
+                        folders.parsed_methods.ids.insert(p, id);
                     }
                     let mut coder_in_streams: CNum = 1;
                     let inb = self.back();
@@ -692,12 +692,7 @@ impl InArchive {
         }
     }
 
-    fn read_sub_streams_info(
-        &mut self,
-        folders: &mut Folders,
-        unpack_sizes: &mut Vec<u64>,
-        digests: &mut UInt32DefVector,
-    ) -> HResult<()> {
+    fn read_sub_streams_info(&mut self, folders: &mut Folders, unpack_sizes: &mut Vec<u64>, digests: &mut UInt32DefVector) -> HResult<()> {
         let nf = folders.num_folders as usize;
         folders.num_unpack_streams_vector = vec![0; nf];
         let mut filled = false;
@@ -711,9 +706,9 @@ impl InArchive {
                 }
                 filled = true;
                 num_unpack_streams = 0;
-                for i in 0..nf {
+                for slot in folders.num_unpack_streams_vector.iter_mut().take(nf) {
                     let num = self.read_num()?;
-                    folders.num_unpack_streams_vector[i] = num;
+                    *slot = num;
                     num_unpack_streams = num_unpack_streams.wrapping_add(num);
                     if num_unpack_streams < num {
                         return Err(HdrErr::Unsupported);
@@ -1231,9 +1226,7 @@ impl InArchive {
         }
         let size = usize::try_from(next_header_size).map_err(|_| HdrErr::Other(SzError::OutOfMemory))?;
         let mut buffer2 = vec![0u8; size];
-        stream
-            .read_exact_at(db.arc_info.start_position_after_header + next_header_offset, &mut buffer2)
-            .map_err(SzError::from)?;
+        stream.read_exact_at(db.arc_info.start_position_after_header + next_header_offset, &mut buffer2).map_err(SzError::from)?;
         if crc32(&buffer2) != next_header_crc {
             return Err(HdrErr::Incorrect);
         }

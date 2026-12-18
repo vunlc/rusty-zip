@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use sz_core::time::{local_offset_secs, prec, TICKS_PER_SEC};
+use sz_core::time::{TICKS_PER_SEC, local_offset_secs, prec};
 use sz_core::{
-    AskMode, ExtractCallback, FileTime, InArchive, InStreamRef, OpResult, OpenCallback, Progress, PropId, PropValue,
-    Result, SzError, UpdateCallback, UpdateItem,
+    AskMode, ExtractCallback, FileTime, InArchive, InStreamRef, OpResult, OpenCallback, Progress, PropId, PropValue, Result, SzError,
+    UpdateCallback, UpdateItem,
 };
 
 pub fn have_7zz() -> bool {
@@ -156,8 +156,8 @@ pub fn extract_all(h: &mut dyn InArchive, parallel: bool) -> (BTreeMap<u32, Vec<
 pub fn test_all(h: &mut dyn InArchive) -> BTreeMap<u32, OpResult> {
     let cb = MemExtract::new(false);
     h.extract(None, true, &cb).unwrap();
-    let r = cb.results.lock().unwrap().clone();
-    r
+
+    cb.results.lock().unwrap().clone()
 }
 
 pub fn all_ok(r: &BTreeMap<u32, OpResult>) -> bool {
@@ -370,7 +370,8 @@ pub fn fmt_prop(id: PropId, v: &PropValue) -> String {
     }
 }
 
-/// Compares every item property in `ids` (plus Path) with 7zz's listing of the same archive.
+/// Compares every item property in `item_prop_ids()` and `raw_prop_ids()` with 7zz's listing
+/// of the same archive.
 /// Returns a list of mismatches.
 pub fn compare_items(h: &dyn InArchive, items: &[BTreeMap<String, String>], skip: &[PropId]) -> Vec<String> {
     let mut diffs = Vec::new();
@@ -379,7 +380,7 @@ pub fn compare_items(h: &dyn InArchive, items: &[BTreeMap<String, String>], skip
         return diffs;
     }
     for (i, it) in items.iter().enumerate() {
-        for &id in h.item_prop_ids() {
+        for &id in h.item_prop_ids().iter().chain(h.raw_prop_ids()) {
             if skip.contains(&id) {
                 continue;
             }
@@ -435,7 +436,7 @@ pub fn sz_error_is_not_arc(e: &SzError) -> bool {
 /// Builds the standard source tree used by the iso/udf/dmg/hfs/apfs/xar tests: nested folders,
 /// long and unicode names, an empty file, a symlink (`with_link`), and a ~1.2 MB file.
 pub fn make_src_tree(dir: &Path, with_link: bool) {
-    use sz_testutil::{gen_data, DataKind};
+    use sz_testutil::{DataKind, gen_data};
     let w = |rel: &str, data: &[u8]| {
         let p = dir.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -545,4 +546,49 @@ pub fn slt_comment(arc: &Path, ty: &str) -> Option<String> {
     } else {
         Some(rest.lines().next()?.to_string())
     }
+}
+
+/// Checks `InArchive::item_parent` (IArchiveGetRawProps::GetParent) against the item paths:
+/// the parent's path followed by `/` (`:` for an alternate stream) prefixes the item's path.
+/// Returns the number of items that have a parent.
+pub fn check_item_parents(h: &dyn sz_core::InArchive) -> usize {
+    let path = |i: u32| match h.item_property(i, sz_core::PropId::Path) {
+        Ok(sz_core::PropValue::Str(s)) => s,
+        _ => String::new(),
+    };
+    let mut n = 0;
+    for i in 0..h.num_items() {
+        if let Some((p, alt)) = h.item_parent(i) {
+            let want = format!("{}{}", path(p), if alt { ':' } else { '/' });
+            assert!(path(i).starts_with(&want), "item {i} {:?}: parent {p} {:?} (alt: {alt})", path(i), path(p));
+            n += 1;
+        }
+    }
+    n
+}
+
+/// The handler's property layouts (kArcProps / kProps order) list exactly the standard ids of
+/// `archive_prop_ids` / `item_prop_ids`, in order, and every user-defined property the handler
+/// reports (for the archive and for item `item`) has a slot. Returns the user slot names
+/// (archive, item).
+pub fn check_prop_layouts(h: &dyn sz_core::InArchive, item: Option<u32>) -> (Vec<&'static str>, Vec<&'static str>) {
+    use sz_core::PropSlot;
+    fn split(l: &[PropSlot]) -> (Vec<sz_core::PropId>, Vec<&'static str>) {
+        let std = l.iter().filter_map(|s| if let PropSlot::Std(p) = s { Some(*p) } else { None }).collect();
+        let user = l.iter().filter_map(|s| if let PropSlot::User(n) = s { Some(*n) } else { None }).collect();
+        (std, user)
+    }
+    let (std_a, user_a) = split(&h.archive_prop_layout());
+    assert_eq!(std_a, h.archive_prop_ids(), "archive layout vs archive_prop_ids");
+    for (n, _) in h.user_archive_props() {
+        assert!(user_a.contains(&n), "archive user prop {n} has no slot in {user_a:?}");
+    }
+    let (std_i, user_i) = split(&h.item_prop_layout());
+    assert_eq!(std_i, h.item_prop_ids(), "item layout vs item_prop_ids");
+    if let Some(i) = item {
+        for (n, _) in h.user_item_props(i) {
+            assert!(user_i.contains(&n), "item user prop {n} has no slot in {user_i:?}");
+        }
+    }
+    (user_a, user_i)
 }

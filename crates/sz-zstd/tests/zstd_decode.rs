@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use sz_core::{Decoder, SzError};
-use sz_testutil::{gen_data, reference_7zz, small_corpus, DataKind};
+use sz_testutil::{DataKind, gen_data, reference_7zz, small_corpus};
 use sz_zstd::ZstdDecoder;
 
 fn zstd_bin() -> Option<PathBuf> {
@@ -21,14 +21,8 @@ fn zstd_bin() -> Option<PathBuf> {
 /// Compresses `data` with the zstd CLI through stdin (=> no content size unless given).
 fn zstd_compress(data: &[u8], args: &[&str]) -> Option<Vec<u8>> {
     let bin = zstd_bin()?;
-    let mut child = Command::new(bin)
-        .args(args)
-        .args(["-c", "-q"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+    let mut child =
+        Command::new(bin).args(args).args(["-c", "-q"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let mut stdin = child.stdin.take().unwrap();
     let d = data.to_vec();
     let t = std::thread::spawn(move || {
@@ -220,12 +214,8 @@ fn crafted_frames() {
     };
     // single segment, 1-byte FCS: raw "abc" + RLE 'x'*5 + empty raw last
     let exp: Vec<u8> = b"abcxxxxx".to_vec();
-    let f = frame(
-        0x20 | 0x04,
-        &[8],
-        &[(0, false, b"abc".to_vec(), 3), (1, false, b"x".to_vec(), 5), (0, true, vec![], 0)],
-        Some(xxh(&exp)),
-    );
+    let f =
+        frame(0x20 | 0x04, &[8], &[(0, false, b"abc".to_vec(), 3), (1, false, b"x".to_vec(), 5), (0, true, vec![], 0)], Some(xxh(&exp)));
     assert_eq!(decode(&f), exp);
     // window descriptor, no FCS, no checksum
     let big: Vec<u8> = (0..100_000u32).map(|i| (i * 7 % 251) as u8).collect();
@@ -322,13 +312,8 @@ fn matches_reference_7zz() {
     let data = gen_data(DataKind::Mixed, 2_000_000, 21);
     let c = zstd_compress(&data, &["-4"]).unwrap();
     std::fs::write(d.join("a.zst"), &c).unwrap();
-    let st = Command::new(z7)
-        .args(["x", "-y", "-so", "a.zst"])
-        .current_dir(&d)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .unwrap();
+    let st =
+        Command::new(z7).args(["x", "-y", "-so", "a.zst"]).current_dir(&d).stdout(Stdio::piped()).stderr(Stdio::null()).output().unwrap();
     assert!(st.status.success());
     assert_eq!(st.stdout, data);
     assert_eq!(decode(&c), st.stdout);

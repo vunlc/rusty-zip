@@ -12,7 +12,7 @@ pub mod time;
 pub mod util;
 
 pub use archive::{
-    AskMode, ExtractCallback, InArchive, NoOpenCallback, OpenCallback, OutArchive, Progress, UpdateCallback,
+    AskMode, ExternalFile, ExtractCallback, InArchive, NoOpenCallback, OpenCallback, OutArchive, Progress, PropSlot, UpdateCallback,
     UpdateItem,
 };
 pub use codec::{CoderProgress, CoderPropId, Decoder, Encoder, Filter, Hasher};

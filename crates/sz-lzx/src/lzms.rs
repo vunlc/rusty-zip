@@ -29,13 +29,11 @@ const FRONT_PAD: usize = 8;
 /// Bytes of padding after the input (the range decoder may read ahead before a limit check).
 const BACK_PAD: usize = 32;
 
-const POS_RUNS: [u8; 31] = [
-    8, 0, 9, 7, 10, 15, 15, 20, 20, 30, 33, 40, 42, 45, 60, 73, 80, 85, 95, 105, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
-];
+const POS_RUNS: [u8; 31] = [8, 0, 9, 7, 10, 15, 15, 20, 20, 30, 33, 40, 42, 45, 60, 73, 80, 85, 95, 105, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
 
 const LEN_DIRECT_BITS: [u8; NUM_LEN_SYMS] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2,
-    3, 3, 3, 3, 4, 4, 4, 4, 4, 5, 5, 6, 7, 8, 9, 10, 16, 30,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 4,
+    5, 5, 6, 7, 8, 9, 10, 16, 30,
 ];
 
 const fn make_pos_direct_bits() -> [u8; NUM_POS_SYMS] {
@@ -474,11 +472,7 @@ impl LzmsDecoder {
         self.in_buf = in_buf;
         let pos = self.pos;
         x86_filter(out, pos, &mut self.x86_history);
-        if ok {
-            Ok(())
-        } else {
-            Err(SzError::Data(String::new()))
-        }
+        if ok { Ok(()) } else { Err(SzError::Data(String::new())) }
     }
 
     fn code_real(&mut self, data: &[u8], in_size: usize, win: &mut [u8]) -> bool {
@@ -487,11 +481,8 @@ impl LzmsDecoder {
         if in_size < 8 || (in_size & 1) != 0 {
             return false;
         }
-        let mut rc = RangeDecoder {
-            range: 0xFFFF_FFFF,
-            code: (get_u16(data, FRONT_PAD) << 16) | get_u16(data, FRONT_PAD + 2),
-            cur: FRONT_PAD + 4,
-        };
+        let mut rc =
+            RangeDecoder { range: 0xFFFF_FFFF, code: (get_u16(data, FRONT_PAD) << 16) | get_u16(data, FRONT_PAD + 2), cur: FRONT_PAD + 4 };
         if rc.code >= rc.range {
             return false;
         }
@@ -548,9 +539,8 @@ impl LzmsDecoder {
                 self.pos = pos;
                 prev_type = 0;
             } else if rc.decode(data, &mut self.match_state, NUM_MATCH_PROBS, &mut self.match_probs) == 0 {
-                let distance: u32;
                 let reps = &mut self.reps;
-                if rc.decode(data, &mut self.lz_rep_states[0], NUM_REP_PROBS, &mut self.lz_rep_probs[0]) == 0 {
+                let distance: u32 = if rc.decode(data, &mut self.lz_rep_states[0], NUM_REP_PROBS, &mut self.lz_rep_probs[0]) == 0 {
                     let number = self.pos_decoder.decode(&mut bs, data);
                     limit_check!();
                     let ndb = POS_DIRECT_BITS[number] as u32;
@@ -561,13 +551,11 @@ impl LzmsDecoder {
                     reps[2] = reps[1];
                     reps[1] = reps[0];
                     reps[0] = d;
-                    distance = d;
+                    d
                 } else {
                     let k = if rc.decode(data, &mut self.lz_rep_states[1], NUM_REP_PROBS, &mut self.lz_rep_probs[1]) == 0 {
                         0
-                    } else if rc.decode(data, &mut self.lz_rep_states[2], NUM_REP_PROBS, &mut self.lz_rep_probs[2])
-                        == 0
-                    {
+                    } else if rc.decode(data, &mut self.lz_rep_states[2], NUM_REP_PROBS, &mut self.lz_rep_probs[2]) == 0 {
                         1
                     } else {
                         2
@@ -581,8 +569,8 @@ impl LzmsDecoder {
                         j -= 1;
                     }
                     reps[0] = d;
-                    distance = d;
-                }
+                    d
+                };
 
                 let len_slot = self.len_decoder.decode(&mut bs, data);
                 limit_check!();
@@ -624,17 +612,9 @@ impl LzmsDecoder {
                     dreps[1] = dreps[0];
                     dreps[0] = distance;
                 } else {
-                    let k = if rc.decode(data, &mut self.delta_rep_states[1], NUM_REP_PROBS, &mut self.delta_rep_probs[1])
-                        == 0
-                    {
+                    let k = if rc.decode(data, &mut self.delta_rep_states[1], NUM_REP_PROBS, &mut self.delta_rep_probs[1]) == 0 {
                         0
-                    } else if rc.decode(
-                        data,
-                        &mut self.delta_rep_states[2],
-                        NUM_REP_PROBS,
-                        &mut self.delta_rep_probs[2],
-                    ) == 0
-                    {
+                    } else if rc.decode(data, &mut self.delta_rep_states[2], NUM_REP_PROBS, &mut self.delta_rep_probs[2]) == 0 {
                         1
                     } else {
                         2
@@ -675,8 +655,7 @@ impl LzmsDecoder {
                 let dest = pos - span;
                 let src = dest - dist;
                 for k in 0..len {
-                    win[dest + span + k] =
-                        win[dest + k].wrapping_add(win[src + span + k]).wrapping_sub(win[src + k]);
+                    win[dest + span + k] = win[dest + k].wrapping_add(win[src + span + k]).wrapping_sub(win[src + k]);
                 }
                 pos += len;
                 self.pos = pos;

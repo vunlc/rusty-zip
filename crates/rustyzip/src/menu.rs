@@ -3,13 +3,14 @@
 //! time popup, CFileMenu::Load rules) and PanelMenu.cpp (context menu = file menu items).
 
 use egui::containers::menu::{MenuButton, MenuConfig, SubMenu};
-use egui::{Align2, Color32, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align2, Color32, Response, Sense, Stroke, Ui, pos2, vec2};
 use sz_core::PropId;
 
 use crate::format;
 use crate::ops::HashMethod;
 use crate::settings::ViewMode;
 use crate::theme::*;
+use crate::ver_ctrl::VerCtrlCmd;
 use crate::widgets::strip_amp;
 
 /// Menu / toolbar / keyboard commands (IDM_* identifiers).
@@ -26,7 +27,9 @@ pub enum Cmd {
     Rename,
     CopyTo,
     MoveTo,
-    Delete { to_trash: bool },
+    Delete {
+        to_trash: bool,
+    },
     Split,
     Combine,
     Properties,
@@ -38,6 +41,8 @@ pub enum Cmd {
     Link,
     AltStreams,
     Exit,
+    /// IDM_VER_EDIT .. IDM_VER_DIFF (hidden, VerCtrl.cpp).
+    VerCtrl(VerCtrlCmd),
     // Edit
     SelectAll,
     DeselectAll,
@@ -52,6 +57,7 @@ pub enum Cmd {
     FlatView,
     TwoPanels,
     TimeLevel(i32),
+    TimeUtc,
     ArchiveToolbar,
     StandardToolbar,
     LargeButtons,
@@ -67,6 +73,8 @@ pub enum Cmd {
     // Tools
     Options,
     Benchmark,
+    /// IDM_BENCHMARK2: Benchmark(totalMode = true).
+    Benchmark2,
     DeleteTempFiles,
     // Help
     HelpContents,
@@ -75,13 +83,12 @@ pub enum Cmd {
     Add,
     Extract,
     Test,
-    Info,
 }
 
 /// State needed to build the menus (OnMenuActivating).
 pub struct MenuState<'a> {
     pub view_mode: ViewMode,
-    pub sort: Option<PropId>,
+    pub sort: Option<crate::folder::ColKey>,
     pub flat_view: bool,
     pub two_panels: bool,
     pub archive_toolbar: bool,
@@ -104,7 +111,9 @@ pub struct FileMenuState {
     pub is_hash_folder: bool,
     pub alt_streams_supported: bool,
     pub diff_available: bool,
-    pub has_focused: bool,
+    /// The version control items for the selected file (CFileMenu::Load, g_Zvc_IDs); empty
+    /// unless the Diff program and the 7vc folder are set.
+    pub ver_ctrl: Vec<(VerCtrlCmd, &'static str)>,
 }
 
 const ITEM_H: f32 = 22.0;
@@ -114,7 +123,7 @@ const GUTTER: f32 = 28.0;
 #[derive(Clone, Copy, PartialEq)]
 enum Check {
     None,
-    Check(bool),
+    Box(bool),
     Radio(bool),
 }
 
@@ -142,11 +151,11 @@ fn item_row(ui: &mut Ui, text: &str, shortcut: &str, enabled: bool, check: Check
     let hot = resp.hovered();
     if hot {
         let r = rect.shrink2(vec2(1.0, 0.0));
-        p.rect_filled(r, 0.0, if enabled { Color32::from_rgb(0x91, 0xC9, 0xF7) } else { Color32::from_rgb(0xE6, 0xE6, 0xE6) });
+        p.rect_filled(r, 0.0, if enabled { MENU_HOT } else { Color32::from_rgb(0xE6, 0xE6, 0xE6) });
     }
     let col = if enabled { TEXT } else { DISABLED_TEXT };
     match check {
-        Check::Check(true) => {
+        Check::Box(true) => {
             let c = pos2(rect.min.x + GUTTER / 2.0, rect.center().y);
             p.line_segment([c + vec2(-4.0, 0.0), c + vec2(-1.5, 3.0)], Stroke::new(1.4, col));
             p.line_segment([c + vec2(-1.5, 3.0), c + vec2(4.0, -3.5)], Stroke::new(1.4, col));
@@ -237,10 +246,8 @@ pub fn file_menu_items(ui: &mut Ui, st: &FileMenuState, program_menu: bool, out:
     if chosen.is_some() {
         *out = chosen;
     }
-    if st.diff_available {
-        if mi(ui, "Di&ff", !hash) {
-            *out = Some(Cmd::Diff);
-        }
+    if st.diff_available && mi(ui, "Di&ff", !hash) {
+        *out = Some(Cmd::Diff);
     }
     separator(ui);
     if mi(ui, "Create Folder\tF7", !ro && !hash) {
@@ -260,6 +267,12 @@ pub fn file_menu_items(ui: &mut Ui, st: &FileMenuState, program_menu: bool, out:
         separator(ui);
         if mi(ui, "E&xit\tAlt+F4", true) {
             *out = Some(Cmd::Exit);
+        }
+    }
+    // CFileMenu::Load appends the version control items after the last item.
+    for &(id, text) in &st.ver_ctrl {
+        if mi(ui, text, true) {
+            *out = Some(Cmd::VerCtrl(id));
         }
     }
 }
@@ -343,11 +356,11 @@ pub fn menu_bar(ui: &mut Ui, st: &MenuState) -> Option<Cmd> {
                 }
             }
             separator(ui);
-            let sort_idx = match st.sort {
-                Some(PropId::Name) => 0,
-                Some(PropId::Extension) => 1,
-                Some(PropId::MTime) => 2,
-                Some(PropId::Size) => 3,
+            let sort_idx = match st.sort.map(|k| k.std()) {
+                Some(Some(PropId::Name)) => 0,
+                Some(Some(PropId::Extension)) => 1,
+                Some(Some(PropId::MTime)) => 2,
+                Some(Some(PropId::Size)) => 3,
                 None => 4,
                 _ => 99,
             };
@@ -357,10 +370,10 @@ pub fn menu_bar(ui: &mut Ui, st: &MenuState) -> Option<Cmd> {
                 }
             }
             separator(ui);
-            if mi_full(ui, "Flat View", false, Check::Check(st.flat_view)) {
+            if mi_full(ui, "Flat View", true, Check::Box(st.flat_view)) {
                 out = Some(Cmd::FlatView);
             }
-            if mi_full(ui, "&2 Panels\tF9", true, Check::Check(st.two_panels)) {
+            if mi_full(ui, "&2 Panels\tF9", true, Check::Box(st.two_panels)) {
                 out = Some(Cmd::TwoPanels);
             }
             // Time popup: title is the current date, items show the current time at each level.
@@ -374,20 +387,22 @@ pub fn menu_bar(ui: &mut Ui, st: &MenuState) -> Option<Cmd> {
                     }
                 }
                 separator(ui);
-                mi_full(ui, "UTC", false, Check::Check(false));
+                if mi_full(ui, "UTC", true, Check::Box(format::show_utc())) {
+                    out = Some(Cmd::TimeUtc);
+                }
             });
             submenu(ui, "Toolbars", true, |ui| {
-                if mi_full(ui, "Archive Toolbar", true, Check::Check(st.archive_toolbar)) {
+                if mi_full(ui, "Archive Toolbar", true, Check::Box(st.archive_toolbar)) {
                     out = Some(Cmd::ArchiveToolbar);
                 }
-                if mi_full(ui, "Standard Toolbar", true, Check::Check(st.standard_toolbar)) {
+                if mi_full(ui, "Standard Toolbar", true, Check::Box(st.standard_toolbar)) {
                     out = Some(Cmd::StandardToolbar);
                 }
                 separator(ui);
-                if mi_full(ui, "Large Buttons", true, Check::Check(st.large_buttons)) {
+                if mi_full(ui, "Large Buttons", true, Check::Box(st.large_buttons)) {
                     out = Some(Cmd::LargeButtons);
                 }
-                if mi_full(ui, "Show Buttons Text", true, Check::Check(st.buttons_text)) {
+                if mi_full(ui, "Show Buttons Text", true, Check::Box(st.buttons_text)) {
                     out = Some(Cmd::ButtonsText);
                 }
             });
@@ -403,7 +418,7 @@ pub fn menu_bar(ui: &mut Ui, st: &MenuState) -> Option<Cmd> {
             if mi(ui, "&Refresh\tCtrl+R", true) {
                 out = Some(Cmd::Refresh);
             }
-            if mi_full(ui, "Auto Refresh", true, Check::Check(st.auto_refresh)) {
+            if mi_full(ui, "Auto Refresh", true, Check::Box(st.auto_refresh)) {
                 out = Some(Cmd::AutoRefresh);
             }
         });
@@ -418,7 +433,7 @@ pub fn menu_bar(ui: &mut Ui, st: &MenuState) -> Option<Cmd> {
             separator(ui);
             for i in 0..10 {
                 let path = st.favorites.get(i).map(|s| s.as_str()).unwrap_or("");
-                let text = if path.is_empty() { "-".to_string() } else { path.to_string() };
+                let text = if path.is_empty() { "-".to_string() } else { shorten_favorite(path) };
                 let text = format!("{}\tAlt+{i}", text.replace('&', "&&"));
                 if mi(ui, &text, !path.is_empty()) {
                     out = Some(Cmd::OpenFavorite(i));
@@ -432,6 +447,11 @@ pub fn menu_bar(ui: &mut Ui, st: &MenuState) -> Option<Cmd> {
             separator(ui);
             if mi(ui, "&Benchmark", true) {
                 out = Some(Cmd::Benchmark);
+            }
+            // IDM_BENCHMARK2 ("Benchmark 2"): shown only in "super mode" (Diff program set),
+            // as CFileMenu::Load / MyChangeMenu treat it.
+            if st.file.diff_available && mi(ui, "Benchmark 2", true) {
+                out = Some(Cmd::Benchmark2);
             }
             separator(ui);
             if mi(ui, "Delete Temporary Files...", true) {
@@ -453,11 +473,11 @@ pub fn menu_bar(ui: &mut Ui, st: &MenuState) -> Option<Cmd> {
 
 /// Context menu of the list header: list of columns with check marks (7-Zip shows the
 /// "Columns" ListViewDialog via right-click on the header).
-pub fn columns_menu(ui: &mut Ui, columns: &[(PropId, bool)]) -> Option<usize> {
+pub fn columns_menu(ui: &mut Ui, columns: &[(String, bool, bool)]) -> Option<usize> {
     let mut out = None;
     ui.set_min_width(160.0);
-    for (i, (p, vis)) in columns.iter().enumerate() {
-        if mi_full(ui, p.name(), *p != PropId::Name, Check::Check(*vis)) {
+    for (i, (name, vis, is_name)) in columns.iter().enumerate() {
+        if mi_full(ui, name, !*is_name, Check::Box(*vis)) {
             out = Some(i);
         }
     }
@@ -482,5 +502,27 @@ pub fn context_menu(resp: &Response, content: impl FnOnce(&mut Ui)) {
         });
 }
 
-#[allow(dead_code)]
-fn unused(_r: Rect) {}
+/// Favorites menu text: paths longer than 100 characters keep the first 50 and the last 50
+/// with " ... " between them (OnMenuActivating, k_MenuIndex_Bookmarks).
+fn shorten_favorite(path: &str) -> String {
+    const MAX: usize = 100;
+    const FIRST: usize = MAX / 2;
+    let chars: Vec<char> = path.chars().collect();
+    if chars.len() <= MAX {
+        return path.to_string();
+    }
+    let head: String = chars[..FIRST].iter().collect();
+    let tail: String = chars[chars.len() - (MAX - FIRST)..].iter().collect();
+    format!("{head} ... {tail}")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn favorite_text_is_shortened() {
+        let long = "a".repeat(60) + &"b".repeat(60);
+        let s = super::shorten_favorite(&long);
+        assert_eq!(s, "a".repeat(50) + " ... " + &"b".repeat(50));
+        assert_eq!(super::shorten_favorite("/x/y"), "/x/y");
+    }
+}

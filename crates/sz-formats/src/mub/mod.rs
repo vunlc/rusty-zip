@@ -2,7 +2,7 @@
 
 pub(crate) mod cont;
 
-use cont::{extract_ranges, ExtractInfo};
+use cont::{ExtractInfo, extract_ranges};
 use std::sync::Arc;
 use sz_core::registry::arc_flags;
 use sz_core::stream::SubInStream;
@@ -72,7 +72,7 @@ impl InArchive for MubHandler {
             return Err(SzError::NotArchive);
         }
         let mut end_pos_max = (PRE * 4) as u64;
-        for i in 0..num {
+        for (i, slot) in self.items.iter_mut().enumerate().take(num) {
             let p = PRE + i * REC;
             let sb = Item { type_: w(p), sub_type: w(p + 1), offset: w(p + 2), size: w(p + 3), align: w(p + 4) };
             if sb.align >= 32
@@ -86,7 +86,7 @@ impl InArchive for MubHandler {
             if end_pos_max < end {
                 end_pos_max = end;
             }
-            self.items[i] = sb;
+            *slot = sb;
         }
         self.num_items = num as u32;
         self.phy_size = end_pos_max;
@@ -122,9 +122,7 @@ impl InArchive for MubHandler {
         }
         let item = &self.items[index as usize];
         Ok(match prop {
-            PropId::Path if !self.arc_name.is_empty() => {
-                PropValue::Str(format!("{}.{}", self.arc_name, item.type_string()))
-            }
+            PropId::Path if !self.arc_name.is_empty() => PropValue::Str(format!("{}.{}", self.arc_name, item.type_string())),
             PropId::Extension if self.arc_name.is_empty() => PropValue::Str(item.type_string()),
             PropId::Size | PropId::PackSize => PropValue::U64(item.size as u64),
             PropId::Offset => PropValue::U64(item.offset as u64),

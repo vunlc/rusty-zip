@@ -4,15 +4,11 @@
 use sz_core::codec::{decode_to_vec, encode_to_vec};
 use sz_core::{CoderPropId, Decoder, Encoder, PropValue, SzError};
 use sz_ppmd::*;
-use sz_testutil::{gen_data, small_corpus, DataKind};
+use sz_testutil::{DataKind, gen_data, small_corpus};
 
 fn ppmd7_roundtrip(data: &[u8], mem: u32, order: u32) {
     let mut enc = Ppmd7Encoder::new();
-    enc.set_props(&[
-        (CoderPropId::UsedMemorySize, PropValue::U32(mem)),
-        (CoderPropId::Order, PropValue::U32(order)),
-    ])
-    .unwrap();
+    enc.set_props(&[(CoderPropId::UsedMemorySize, PropValue::U32(mem)), (CoderPropId::Order, PropValue::U32(order))]).unwrap();
     let packed = encode_to_vec(&mut enc, data).unwrap();
     let props = enc.props();
     assert_eq!(props[0] as u32, order);
@@ -298,10 +294,16 @@ fn fuzz_models_long() {
         let mut rc = RangeDec7::new();
         let mut inp = SliceIn::new(&buf);
         let rar = rng.below(2) == 0;
-        if rar { rc.init_7a(&mut inp); } else { rc.init_7z(&mut inp); }
+        if rar {
+            rc.init_7a(&mut inp);
+        } else {
+            rc.init_7z(&mut inp);
+        }
         for _ in 0..400_000 {
             let s = if rar { m7.decode_symbol_7a(&mut rc, &mut inp) } else { m7.decode_symbol_7z(&mut rc, &mut inp) };
-            if s < 0 || inp.extra { break; }
+            if s < 0 || inp.extra {
+                break;
+            }
         }
         // encoder on arbitrary data with tiny memory
         let mut out = Vec::new();
@@ -318,7 +320,9 @@ fn fuzz_models_long() {
         rc8.init(&mut inp);
         for _ in 0..400_000 {
             let s = m8.decode_symbol(&mut rc8, &mut inp);
-            if s < 0 || inp.extra { break; }
+            if s < 0 || inp.extra {
+                break;
+            }
         }
         let mut out = Vec::new();
         let mut re8 = RangeEnc8::new();

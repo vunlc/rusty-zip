@@ -145,10 +145,10 @@ impl KeyInfoCache {
         self.add(key);
     }
     fn add(&mut self, key: &KeyInfo) {
-        if self.keys.len() >= self.size {
-            if let Some(mut k) = self.keys.pop() {
-                k.wipe();
-            }
+        if self.keys.len() >= self.size
+            && let Some(mut k) = self.keys.pop()
+        {
+            k.wipe();
         }
         self.keys.insert(0, key.clone());
     }
@@ -337,15 +337,11 @@ impl Filter for SevenZAesEncoder {
     fn props(&self) -> Vec<u8> {
         let b = &self.base;
         let k = &b.key;
-        let mut props = vec![
-            (k.num_cycles_power
-                | if k.salt_size == 0 { 0 } else { 1 << 7 }
-                | if b.iv_size == 0 { 0 } else { 1 << 6 }) as u8,
-        ];
+        let mut props =
+            vec![(k.num_cycles_power | if k.salt_size == 0 { 0 } else { 1 << 7 } | if b.iv_size == 0 { 0 } else { 1 << 6 }) as u8];
         if k.salt_size != 0 || b.iv_size != 0 {
             props.push(
-                (((if k.salt_size == 0 { 0 } else { k.salt_size - 1 }) << 4)
-                    | (if b.iv_size == 0 { 0 } else { b.iv_size - 1 })) as u8,
+                (((if k.salt_size == 0 { 0 } else { k.salt_size - 1 }) << 4) | (if b.iv_size == 0 { 0 } else { b.iv_size - 1 })) as u8,
             );
             props.extend_from_slice(&k.salt[..k.salt_size]);
             props.extend_from_slice(&b.iv[..b.iv_size]);

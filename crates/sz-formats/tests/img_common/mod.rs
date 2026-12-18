@@ -10,10 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use sz_core::stream::{FileInStream, MemInStream};
-use sz_core::{
-    AskMode, ExtractCallback, InArchive, InStreamRef, OpResult, OpenCallback, Progress, PropId, PropValue, Result,
-    SzError,
-};
+use sz_core::{AskMode, ExtractCallback, InArchive, InStreamRef, OpResult, OpenCallback, Progress, PropId, PropValue, Result, SzError};
 
 pub fn have_7zz() -> bool {
     if sz_testutil::reference_7zz().is_none() {
@@ -128,8 +125,7 @@ pub fn extract(h: &mut dyn InArchive, indices: Option<&[u32]>) -> (BTreeMap<u32,
 pub fn test_all(h: &mut dyn InArchive) -> BTreeMap<u32, OpResult> {
     let cb = MemExtract::default();
     h.extract(None, true, &cb).unwrap();
-    let r = cb.results.lock().unwrap().clone();
-    r
+    cb.results.lock().unwrap().clone()
 }
 
 pub fn all_ok(r: &BTreeMap<u32, OpResult>) -> bool {
@@ -220,7 +216,7 @@ pub fn win_attrib_str(mut wa: u32) -> String {
 }
 
 fn time_str(t: sz_core::FileTime) -> String {
-    use sz_core::time::{local_offset_secs, prec, TICKS_PER_SEC};
+    use sz_core::time::{TICKS_PER_SEC, local_offset_secs, prec};
     let mut ns100 = 0u32;
     let mut level = 7i32;
     let p = t.prec;
@@ -273,7 +269,13 @@ pub fn prop_to_string(id: PropId, v: &PropValue) -> String {
         (_, PropValue::U32(x)) => x.to_string(),
         (_, PropValue::U64(x)) => x.to_string(),
         (_, PropValue::I64(x)) => x.to_string(),
-        (_, PropValue::Bool(b)) => if *b { "+".into() } else { "-".into() },
+        (_, PropValue::Bool(b)) => {
+            if *b {
+                "+".into()
+            } else {
+                "-".into()
+            }
+        }
         (_, PropValue::Bytes(b)) => b.iter().map(|x| format!("{x:02x}")).collect(),
     }
 }
@@ -304,10 +306,10 @@ pub fn parse_slt(out: &str) -> Slt {
             continue;
         }
         if line.is_empty() {
-            if section == 2 {
-                if let Some(b) = cur.take() {
-                    slt.items.push(b);
-                }
+            if section == 2
+                && let Some(b) = cur.take()
+            {
+                slt.items.push(b);
             }
             continue;
         }
@@ -367,7 +369,11 @@ pub fn compare_listing(h: &dyn InArchive, arc: &Path, ty: &str, skip: &[&str]) -
     for (i, b) in slt.items.iter().enumerate() {
         let i = i as u32;
         let path = ui_path(h, i, arc);
-        assert_eq!(Some(&path), b.get("Path"), "path of item {i}");
+        // 7zz prints no Path line for items without kpidPath (single-item images).
+        match (prop_str(h, i, PropId::Path), b.get("Path")) {
+            (Some(p), t) => assert_eq!(Some(&p), t, "path of item {i}"),
+            (None, t) => assert!(t.is_none() || t == Some(&path), "path of item {i}: {t:?} vs {path}"),
+        }
         for &id in h.item_prop_ids() {
             let name = id.name();
             if id == PropId::Path || skip.contains(&name) {
@@ -375,7 +381,8 @@ pub fn compare_listing(h: &dyn InArchive, arc: &Path, ty: &str, skip: &[&str]) -
             }
             let ours = prop_to_string(id, &h.item_property(i, id).unwrap());
             let theirs = b.get(name).cloned().unwrap_or_default();
-            assert_eq!(ours, theirs, "item {i} ({path}) property {name}");
+            // 7zz's multi-line printer drops a trailing LF.
+            assert_eq!(ours.trim_end_matches('\n'), theirs, "item {i} ({path}) property {name}");
         }
     }
     for &id in h.archive_prop_ids() {
@@ -385,7 +392,7 @@ pub fn compare_listing(h: &dyn InArchive, arc: &Path, ty: &str, skip: &[&str]) -
         }
         let ours = prop_to_string(id, &h.archive_property(id).unwrap());
         let theirs = slt.arc.get(name).cloned().unwrap_or_default();
-        assert_eq!(ours, theirs, "archive property {name}");
+        assert_eq!(ours.trim_end_matches('\n'), theirs, "archive property {name}");
     }
     slt
 }
@@ -467,11 +474,7 @@ pub fn hdiutil_create(out: &Path, size: &str, fs: &str, layout: &str, vol: &str)
 
 /// Attaches an image read-write, returns the device + first mount point.
 pub fn hdiutil_attach(img: &Path) -> Option<Attached> {
-    let o = std::process::Command::new("hdiutil")
-        .args(["attach", "-nobrowse", "-owners", "off"])
-        .arg(img)
-        .output()
-        .ok()?;
+    let o = std::process::Command::new("hdiutil").args(["attach", "-nobrowse", "-owners", "off"]).arg(img).output().ok()?;
     if !o.status.success() {
         eprintln!("hdiutil attach failed: {}", String::from_utf8_lossy(&o.stderr));
         return None;
@@ -484,10 +487,11 @@ pub fn hdiutil_attach(img: &Path) -> Option<Attached> {
         if dev.is_none() {
             dev = cols.first().map(|d| d.to_string());
         }
-        if let Some(m) = cols.last() {
-            if m.starts_with('/') && !m.starts_with("/dev/") {
-                mount = Some(PathBuf::from(m));
-            }
+        if let Some(m) = cols.last()
+            && m.starts_with('/')
+            && !m.starts_with("/dev/")
+        {
+            mount = Some(PathBuf::from(m));
         }
     }
     Some(Attached { dev: dev?, mount })
@@ -495,16 +499,57 @@ pub fn hdiutil_attach(img: &Path) -> Option<Attached> {
 
 /// `hdiutil convert -format UDTO` (raw); returns the path of the produced `.cdr`.
 pub fn hdiutil_to_raw(img: &Path, out_base: &Path) -> Option<PathBuf> {
-    let o = std::process::Command::new("hdiutil")
-        .args(["convert", "-quiet", "-format", "UDTO", "-o"])
-        .arg(out_base)
-        .arg(img)
-        .output()
-        .ok()?;
+    let o =
+        std::process::Command::new("hdiutil").args(["convert", "-quiet", "-format", "UDTO", "-o"]).arg(out_base).arg(img).output().ok()?;
     if !o.status.success() {
         eprintln!("hdiutil convert failed: {}", String::from_utf8_lossy(&o.stderr));
         return None;
     }
     let p = out_base.with_extension("cdr");
     p.exists().then_some(p)
+}
+
+/// Checks `InArchive::item_parent` (IArchiveGetRawProps::GetParent) against the item paths:
+/// the parent's path followed by `/` (`:` for an alternate stream) prefixes the item's path.
+/// Returns the number of items that have a parent.
+pub fn check_item_parents(h: &dyn sz_core::InArchive) -> usize {
+    let path = |i: u32| match h.item_property(i, sz_core::PropId::Path) {
+        Ok(sz_core::PropValue::Str(s)) => s,
+        _ => String::new(),
+    };
+    let mut n = 0;
+    for i in 0..h.num_items() {
+        if let Some((p, alt)) = h.item_parent(i) {
+            let want = format!("{}{}", path(p), if alt { ':' } else { '/' });
+            assert!(path(i).starts_with(&want), "item {i} {:?}: parent {p} {:?} (alt: {alt})", path(i), path(p));
+            n += 1;
+        }
+    }
+    n
+}
+
+/// The handler's property layouts (kArcProps / kProps order) list exactly the standard ids of
+/// `archive_prop_ids` / `item_prop_ids`, in order, and every user-defined property the handler
+/// reports (for the archive and for item `item`) has a slot. Returns the user slot names
+/// (archive, item).
+pub fn check_prop_layouts(h: &dyn sz_core::InArchive, item: Option<u32>) -> (Vec<&'static str>, Vec<&'static str>) {
+    use sz_core::PropSlot;
+    fn split(l: &[PropSlot]) -> (Vec<sz_core::PropId>, Vec<&'static str>) {
+        let std = l.iter().filter_map(|s| if let PropSlot::Std(p) = s { Some(*p) } else { None }).collect();
+        let user = l.iter().filter_map(|s| if let PropSlot::User(n) = s { Some(*n) } else { None }).collect();
+        (std, user)
+    }
+    let (std_a, user_a) = split(&h.archive_prop_layout());
+    assert_eq!(std_a, h.archive_prop_ids(), "archive layout vs archive_prop_ids");
+    for (n, _) in h.user_archive_props() {
+        assert!(user_a.contains(&n), "archive user prop {n} has no slot in {user_a:?}");
+    }
+    let (std_i, user_i) = split(&h.item_prop_layout());
+    assert_eq!(std_i, h.item_prop_ids(), "item layout vs item_prop_ids");
+    if let Some(i) = item {
+        for (n, _) in h.user_item_props(i) {
+            assert!(user_i.contains(&n), "item user prop {n} has no slot in {user_i:?}");
+        }
+    }
+    (user_a, user_i)
 }

@@ -92,11 +92,7 @@ pub fn parse(arc: &[u8]) -> ArcInfo {
         let id_size = (b & 0xf) as usize;
         let id = hdr[r.p..r.p + id_size].to_vec();
         r.p += id_size;
-        let (ni, no) = if b & 0x10 != 0 {
-            (r.num() as usize, r.num() as usize)
-        } else {
-            (1, 1)
-        };
+        let (ni, no) = if b & 0x10 != 0 { (r.num() as usize, r.num() as usize) } else { (1, 1) };
         let mut props = Vec::new();
         if b & 0x20 != 0 {
             let ps = r.num() as usize;
@@ -105,12 +101,7 @@ pub fn parse(arc: &[u8]) -> ArcInfo {
         }
         tin += ni;
         tout += no;
-        coders.push(Coder {
-            id,
-            num_in: ni,
-            num_out: no,
-            props,
-        });
+        coders.push(Coder { id, num_in: ni, num_out: no, props });
     }
     let nbp = tout - 1;
     let mut bind_pairs = Vec::new();
@@ -131,14 +122,7 @@ pub fn parse(arc: &[u8]) -> ArcInfo {
             packed.push(r.num() as usize);
         }
     }
-    ArcInfo {
-        pack_streams,
-        folder: Folder {
-            coders,
-            bind_pairs,
-            packed,
-        },
-    }
+    ArcInfo { pack_streams, folder: Folder { coders, bind_pairs, packed } }
 }
 
 impl ArcInfo {
@@ -148,12 +132,7 @@ impl ArcInfo {
             let (o, s) = self.pack_streams[k];
             return &arc[o..o + s];
         }
-        let (_, out_idx) = *self
-            .folder
-            .bind_pairs
-            .iter()
-            .find(|bp| bp.0 == in_index)
-            .expect("bound");
+        let (_, out_idx) = *self.folder.bind_pairs.iter().find(|bp| bp.0 == in_index).expect("bound");
         // find the coder owning out_idx (must be Copy, 1 in / 1 out)
         let (mut bi, mut bo) = (0, 0);
         for c in &self.folder.coders {
@@ -180,12 +159,7 @@ impl ArcInfo {
     }
 
     pub fn coder_props(&self, id: &[u8]) -> Vec<u8> {
-        self.folder
-            .coders
-            .iter()
-            .find(|c| c.id == id)
-            .map(|c| c.props.clone())
-            .unwrap_or_default()
+        self.folder.coders.iter().find(|c| c.id == id).map(|c| c.props.clone()).unwrap_or_default()
     }
 }
 
@@ -194,15 +168,7 @@ impl ArcInfo {
 pub fn make_7z(dir: &Path, args: &[&str], files: &[&str]) -> Vec<u8> {
     let arc = dir.join("a.7z");
     let _ = std::fs::remove_file(&arc);
-    let mut a = vec![
-        "a",
-        "-t7z",
-        "-mhc=off",
-        "-mmt=1",
-        "-bd",
-        "-y",
-        arc.to_str().unwrap(),
-    ];
+    let mut a = vec!["a", "-t7z", "-mhc=off", "-mmt=1", "-bd", "-y", arc.to_str().unwrap()];
     a.extend_from_slice(args);
     a.extend_from_slice(files);
     sz_testutil::run_7zz(&a, Some(dir));
@@ -217,10 +183,10 @@ pub fn listing(dir: &Path) -> Vec<(String, u64)> {
     for line in out.lines() {
         if let Some(p) = line.strip_prefix("Path = ") {
             name = Some(p.to_string());
-        } else if let Some(s) = line.strip_prefix("Size = ") {
-            if let Some(n) = name.take() {
-                v.push((n, s.trim().parse().unwrap()));
-            }
+        } else if let Some(s) = line.strip_prefix("Size = ")
+            && let Some(n) = name.take()
+        {
+            v.push((n, s.trim().parse().unwrap()));
         }
     }
     v

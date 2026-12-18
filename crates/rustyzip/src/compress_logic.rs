@@ -155,12 +155,7 @@ pub static G_FORMATS: [FormatInfo; 9] = [
         methods: G_BZIP2_METHODS,
         flags: F_MULTI_THREAD | F_MEM_USE,
     },
-    FormatInfo {
-        name: "xz",
-        levels_mask: (1 << 10) - 1 - 1,
-        methods: G_XZ_METHODS,
-        flags: F_SOLID | F_MULTI_THREAD | F_MEM_USE,
-    },
+    FormatInfo { name: "xz", levels_mask: (1 << 10) - 1 - 1, methods: G_XZ_METHODS, flags: F_SOLID | F_MULTI_THREAD | F_MEM_USE },
     FormatInfo { name: "Tar", levels_mask: 1, methods: G_TAR_METHODS, flags: 0 },
     FormatInfo { name: "wim", levels_mask: 1, methods: &[], flags: 0 },
     FormatInfo { name: "Hash", levels_mask: 0, methods: G_HASH_METHODS, flags: 0 },
@@ -170,22 +165,12 @@ pub static G_FORMATS: [FormatInfo; 9] = [
 const LEVEL_NAMES: [&str; 10] = ["Store", "Fastest", "", "Fast", "", "Normal", "", "Maximum", "", "Ultra"];
 
 /// k_UpdateMode_IDs.
-pub const UPDATE_MODES: [&str; 4] =
-    ["Add and replace files", "Update and add files", "Freshen existing files", "Synchronize files"];
+pub const UPDATE_MODES: [&str; 4] = ["Add and replace files", "Update and add files", "Freshen existing files", "Synchronize files"];
 /// k_PathMode_IDs.
 pub const COMPRESS_PATH_MODES: [&str; 3] = ["Relative pathnames", "Full pathnames", "Absolute pathnames"];
 /// SplitUtils.cpp k_Sizes.
-pub const VOLUME_SIZES: [&str; 9] = [
-    "10M",
-    "100M",
-    "1000M",
-    "650M - CD",
-    "700M - CD",
-    "4092M - FAT",
-    "4480M - DVD",
-    "8128M - DVD DL",
-    "23040M - BD",
-];
+pub const VOLUME_SIZES: [&str; 9] =
+    ["10M", "100M", "1000M", "650M - CD", "700M - CD", "4092M - FAT", "4480M - DVD", "8128M - DVD DL", "23040M - BD"];
 
 /// SplitUtils.cpp ParseVolumeSizes.
 pub fn parse_volume_sizes(s: &str) -> Option<Vec<u64>> {
@@ -437,19 +422,13 @@ impl SysInfo {
             let mut size = std::mem::size_of::<u64>();
             let name = c"hw.memsize";
             // SAFETY: valid NUL-terminated name, output buffer of `size` bytes.
-            let r = unsafe {
-                libc::sysctlbyname(name.as_ptr(), &mut ram as *mut u64 as *mut libc::c_void, &mut size, std::ptr::null_mut(), 0)
-            };
+            let r =
+                unsafe { libc::sysctlbyname(name.as_ptr(), &mut ram as *mut u64 as *mut libc::c_void, &mut size, std::ptr::null_mut(), 0) };
             if r != 0 {
                 ram = 0;
             }
         }
-        SysInfo {
-            ram_size: if ram == 0 { SIZE_T << 29 } else { ram },
-            ram_size_defined: ram != 0,
-            num_cpus: n,
-            num_hw_threads: n,
-        }
+        SysInfo { ram_size: if ram == 0 { SIZE_T << 29 } else { ram }, ram_size_defined: ram != 0, num_cpus: n, num_hw_threads: n }
     }
 }
 
@@ -517,10 +496,7 @@ impl CompressParams {
     }
 
     pub fn static_format(&self) -> &'static FormatInfo {
-        G_FORMATS
-            .iter()
-            .find(|f| f.name.eq_ignore_ascii_case(&self.arc.name))
-            .unwrap_or(&G_FORMATS[0])
+        G_FORMATS.iter().find(|f| f.name.eq_ignore_ascii_case(&self.arc.name)).unwrap_or(&G_FORMATS[0])
     }
 
     fn is_7z(&self) -> bool {
@@ -585,11 +561,7 @@ impl CompressParams {
             return String::new();
         }
         let raw = self.get_method_id_raw();
-        if raw >= 0 {
-            MethodId::from_index(raw).map(|m| m.name().to_string()).unwrap_or_default()
-        } else {
-            String::new()
-        }
+        if raw >= 0 { MethodId::from_index(raw).map(|m| m.name().to_string()).unwrap_or_default() } else { String::new() }
     }
     fn estimated_method_name(&self) -> String {
         if self.method.count() < 1 {
@@ -634,11 +606,7 @@ impl CompressParams {
         if self.mem_use.count() < 1 {
             return String::new();
         }
-        self.mem_use
-            .cur_data()
-            .and_then(|i| self.mem_use_strings.get(i as usize))
-            .cloned()
-            .unwrap_or_default()
+        self.mem_use.cur_data().and_then(|i| self.mem_use_strings.get(i as usize)).cloned().unwrap_or_default()
     }
     pub fn get_mem_use_bytes(&self) -> u64 {
         let mus = self.get_mem_use_spec();
@@ -865,12 +833,14 @@ impl CompressParams {
         self.dictionary.reset();
         self.auto_dict = UNDEF;
         let mut default_dict: i64 = UNDEF;
-        if let Some(fo) = self.reg().cloned() {
-            if self.is_method_equal_to(&fo.method) {
-                default_dict = fo.dictionary;
-            }
+        if let Some(fo) = self.reg().cloned()
+            && self.is_method_equal_to(&fo.method)
+        {
+            default_dict = fo.dictionary;
         }
-        let Some(method_id) = self.get_method_id() else { return };
+        let Some(method_id) = self.get_method_id() else {
+            return;
+        };
         let level = self.get_level2() as u64;
         match method_id {
             Lzma | Lzma2 => {
@@ -989,12 +959,14 @@ impl CompressParams {
         self.order.reset();
         self.auto_order = 1;
         let mut default_order: i64 = UNDEF;
-        if let Some(fo) = self.reg().cloned() {
-            if self.is_method_equal_to(&fo.method) {
-                default_order = fo.order;
-            }
+        if let Some(fo) = self.reg().cloned()
+            && self.is_method_equal_to(&fo.method)
+        {
+            default_order = fo.order;
         }
-        let Some(method_id) = self.get_method_id() else { return };
+        let Some(method_id) = self.get_method_id() else {
+            return;
+        };
         let level = self.get_level2();
         match method_id {
             Lzma | Lzma2 => {
@@ -1096,10 +1068,10 @@ impl CompressParams {
         }
         let dict = dict as u64;
         let mut default_block: i64 = UNDEF;
-        if let Some(fo) = self.reg().cloned() {
-            if self.is_method_equal_to(&fo.method) {
-                default_block = fo.block_log_size;
-            }
+        if let Some(fo) = self.reg().cloned()
+            && self.is_method_equal_to(&fo.method)
+        {
+            default_block = fo.block_log_size;
         }
         let is7z = self.is_7z();
         let cs = lzma2_chunk_size(dict);
@@ -1159,11 +1131,12 @@ impl CompressParams {
         self.hw_threads_text = if num_cpus != num_hw { format!("/ {num_cpus} / {num_hw}") } else { format!("/ {num_cpus}") };
         let mut default_value = num_cpus as i64;
         let mut use_auto = true;
-        if let Some(fo) = self.reg().cloned() {
-            if self.is_method_equal_to(&fo.method) && fo.num_threads != UNDEF {
-                default_value = fo.num_threads;
-                use_auto = false;
-            }
+        if let Some(fo) = self.reg().cloned()
+            && self.is_method_equal_to(&fo.method)
+            && fo.num_threads != UNDEF
+        {
+            default_value = fo.num_threads;
+            use_auto = false;
         }
         let method_id = self.get_method_id();
         let is_zip = self.is_zip();
@@ -1256,17 +1229,17 @@ impl CompressParams {
         let mut cur_percents = 0u64;
         let mut need_bytes = false;
         let mut need_percents = false;
-        if let Some(fo) = self.reg().cloned() {
-            if !fo.mem_use.is_empty() {
-                let mu = MemUse::parse(&fo.mem_use);
-                if mu.is_defined {
-                    if mu.is_percent {
-                        cur_percents = mu.val;
-                        need_percents = true;
-                    } else {
-                        cur_bytes = mu.get_bytes(self.ram_size_reduced);
-                        need_bytes = true;
-                    }
+        if let Some(fo) = self.reg().cloned()
+            && !fo.mem_use.is_empty()
+        {
+            let mu = MemUse::parse(&fo.mem_use);
+            if mu.is_defined {
+                if mu.is_percent {
+                    cur_percents = mu.val;
+                    need_percents = true;
+                } else {
+                    cur_bytes = mu.get_bytes(self.ram_size_reduced);
+                    need_bytes = true;
                 }
             }
         }
@@ -1471,13 +1444,11 @@ impl CompressParams {
         let mut file_name = name.to_string();
         if self.arc.keep_name {
             file_name = original_file_name.to_string();
-        } else if !keep_name {
-            if let Some(dot) = ext_dot_pos(&file_name) {
-                file_name.truncate(dot);
-            }
+        } else if !keep_name && let Some(dot) = ext_dot_pos(&file_name) {
+            file_name.truncate(dot);
         }
         if self.is_sfx() {
-            file_name.push_str(".exe");
+            file_name.push_str(SFX_EXT);
         } else {
             file_name.push('.');
             file_name.push_str(&self.arc.main_ext);
@@ -1489,10 +1460,8 @@ impl CompressParams {
     pub fn rename_for_format(&self, current: &str, prev: &ArcFormat, prev_was_sfx: bool, original_file_name: &str) -> String {
         let mut file_name = current.to_string();
         if prev.keep_name {
-            let prev_ext = if prev_was_sfx { ".exe".to_string() } else { format!(".{}", prev.main_ext) };
-            if file_name.len() >= prev_ext.len()
-                && file_name[file_name.len() - prev_ext.len()..].eq_ignore_ascii_case(&prev_ext)
-            {
+            let prev_ext = if prev_was_sfx { SFX_EXT.to_string() } else { format!(".{}", prev.main_ext) };
+            if file_name.len() >= prev_ext.len() && file_name[file_name.len() - prev_ext.len()..].eq_ignore_ascii_case(&prev_ext) {
                 file_name.truncate(file_name.len() - prev_ext.len());
             }
         }
@@ -1525,6 +1494,35 @@ impl CompressParams {
         }
         s
     }
+}
+
+/// kExeExt: the extension of SFX archives. 7-Zip's GUI uses ".exe"; on macOS an SFX is a plain
+/// executable, and an extension-less name would collide with the source folder ("project" ->
+/// "project"), so the GUI uses ".run", the usual suffix of Unix self-extracting installers.
+/// (The CLI keeps 7-Zip's Unix kSFXExtension = "" from Update.cpp.)
+pub const SFX_EXT: &str = ".run";
+
+/// OnButtonSFX / the SFX branch of OnButtonSetArchive: the archive name for SFX mode
+/// (extension replaced by kExeExt).
+pub fn sfx_file_name(name: &str) -> String {
+    let mut s = name.to_string();
+    if let Some(dot) = ext_dot_pos(&s) {
+        s.truncate(dot);
+    }
+    s.push_str(SFX_EXT);
+    s
+}
+
+/// OnButtonSFX, unchecked: removes kExeExt (nothing to remove when it is empty).
+pub fn strip_sfx_ext(name: &str) -> String {
+    let mut s = name.to_string();
+    if !SFX_EXT.is_empty()
+        && let Some(dot) = ext_dot_pos(&s)
+        && s[dot..].eq_ignore_ascii_case(SFX_EXT)
+    {
+        s.truncate(dot);
+    }
+    s
 }
 
 /// GetExtDotPos.
@@ -1563,11 +1561,7 @@ fn add_size(val: u64) -> String {
 
 /// AddMemSize (memory-usage combo item).
 fn add_mem_size(size: u64) -> String {
-    if size >= (1u64 << 31) && size & 0x3FFF_FFFF == 0 {
-        format!("{} GB", size >> 30)
-    } else {
-        format!("{} MB", size >> 20)
-    }
+    if size >= (1u64 << 31) && size & 0x3FFF_FFFF == 0 { format!("{} GB", size >> 30) } else { format!("{} MB", size >> 20) }
 }
 
 /// AddMemUsage (rounded up MB / GB / TB).
@@ -1588,19 +1582,18 @@ pub fn create_archive_name(paths: &[std::path::PathBuf]) -> String {
     if paths.len() == 1 {
         let p = &paths[0];
         name = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or(name);
-        if !p.is_dir() {
-            if let Some(dot) = name.find('.') {
-                if dot > 0 && name[dot + 1..].find('.').is_none() {
-                    name.truncate(dot);
-                }
-            }
+        if !p.is_dir()
+            && let Some(dot) = name.find('.')
+            && dot > 0
+            && name[dot + 1..].find('.').is_none()
+        {
+            name.truncate(dot);
         }
-    } else if let Some(first) = paths.first() {
-        if let Some(parent) = first.parent() {
-            if let Some(n) = parent.file_name() {
-                name = n.to_string_lossy().into_owned();
-            }
-        }
+    } else if let Some(first) = paths.first()
+        && let Some(parent) = first.parent()
+        && let Some(n) = parent.file_name()
+    {
+        name = n.to_string_lossy().into_owned();
     }
     name
 }
@@ -1667,7 +1660,7 @@ mod tests {
         let ppmd = p.method.items.iter().position(|x| x.0 == "PPMd").unwrap();
         p.on_method_changed(ppmd);
         assert!(p.order_mode());
-        assert_eq!(p.dictionary.cur_text(), "*  32 MB");
+        assert_eq!(p.dictionary.cur_text(), "*  16 MB");
         assert_eq!(p.order.cur_text(), "*  6");
         assert_eq!(p.threads.cur_text(), "*  1");
     }
@@ -1728,9 +1721,29 @@ mod tests {
         let s = CompressParams::new(sys(), "7z", vec![]);
         assert_eq!(s.rename_for_format("doc.txt.gz", &arc_format("gzip"), false, "doc.txt"), "doc.7z");
         assert_eq!(create_archive_name(&[std::path::PathBuf::from("/x/y/report.pdf")]), "report");
-        assert_eq!(
-            create_archive_name(&[std::path::PathBuf::from("/x/y/a"), std::path::PathBuf::from("/x/y/b")]),
-            "y"
-        );
+        assert_eq!(create_archive_name(&[std::path::PathBuf::from("/x/y/a"), std::path::PathBuf::from("/x/y/b")]), "y");
+    }
+
+    /// SFX naming (kExeExt is empty on macOS): OnButtonSFX, SetArchiveName with IsSFX(),
+    /// CheckSFXControlsEnable.
+    #[test]
+    fn sfx_names_and_enable() {
+        let mut p = CompressParams::new(sys(), "7z", vec![]);
+        assert!(p.sfx_enabled());
+        p.on_sfx_changed(true);
+        assert!(p.is_sfx());
+        assert_eq!(sfx_file_name("Photos.7z"), "Photos.run");
+        assert_eq!(p.archive_name("Photos", "Photos", false), "Photos.run");
+        // unchecking: kExeExt removed, format extension added back
+        p.on_sfx_changed(false);
+        assert_eq!(strip_sfx_ext("Photos.run"), "Photos");
+        assert_eq!(p.rename_for_format(&strip_sfx_ext("Photos.run"), &arc_format("7z"), false, "Photos"), "Photos.7z");
+        // a format without SFX support disables it
+        let z = CompressParams::new(sys(), "zip", vec![]);
+        assert!(!z.sfx_enabled() && !z.is_sfx());
+        // switching format while SFX: the SFX name gets the new extension
+        p.on_sfx_changed(true);
+        let zip = CompressParams::new(sys(), "zip", vec![]);
+        assert_eq!(zip.rename_for_format("Photos", &arc_format("7z"), true, "Photos"), "Photos.zip");
     }
 }

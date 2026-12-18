@@ -184,16 +184,7 @@ fn sort_group(
     }
 
     let res = sort_group(ind, block_size, num_sorted_bytes, group_offset, i, num_ref_bits, left, mid - left);
-    res | sort_group(
-        ind,
-        block_size,
-        num_sorted_bytes,
-        group_offset + i,
-        group_size - i,
-        num_ref_bits,
-        mid,
-        range - (mid - left),
-    )
+    res | sort_group(ind, block_size, num_sorted_bytes, group_offset + i, group_size - i, num_ref_bits, mid, range - (mid - left))
 }
 
 /// BlockSort: sorts the rotations of `data` (`data.len() > 0`, `<= 1 << 20`).
@@ -303,8 +294,7 @@ pub fn block_sort(indices: &mut [u32], data: &[u8]) -> u32 {
                     let idx = ind[t] as usize;
                     ind[gb + idx] = t as u32;
                 }
-            } else if sort_group(ind, block_size, num_sorted_bytes, i, group_size, num_ref_bits, 0, block_size) != 0
-            {
+            } else if sort_group(ind, block_size, num_sorted_bytes, i, group_size, num_ref_bits, 0, block_size) != 0 {
                 new_limit = i + group_size;
             }
             i += group_size;

@@ -60,9 +60,7 @@ pub fn cont_extract(
         if op_res == OpResult::Ok {
             let mut done = 0u64;
             let base = in_size;
-            let r = copy_range(stream.as_ref(), pos, size, &mut buf, &mut out, &mut done, |d| {
-                cb.set_completed(base + d)
-            });
+            let r = copy_range(stream.as_ref(), pos, size, &mut buf, &mut out, &mut done, |d| cb.set_completed(base + d));
             match r {
                 Ok(()) => {
                     if done != size {
@@ -117,7 +115,12 @@ pub fn cont_get_stream(stream: &InStreamRef, info: (OpResult, u64, u64)) -> Resu
     Ok(Some(Arc::new(SubInStream::new(stream.clone(), pos, size))))
 }
 
-/// `CHandlerImg::_stream_*` flags, set by a virtual image stream during reads. Shared between the
+/// `CHandlerImg::_stream_*` flags, set by a virtual image stream during reads.
+///
+/// Convention (mirrors 7-Zip's `RINOK` in `CCopyCoder`): a virtual stream whose C++ `Read`
+/// returns S_FALSE must return `Err(SzError::Data)` (the item then gets kDataError whatever the
+/// flags say); when C++ `Read` returns S_OK with 0 bytes after setting a flag, return `Ok(0)`
+/// with the flag set (the flag then decides the result). Shared between the
 /// handler and the stream objects it hands out (`Arc`).
 #[derive(Debug, Default)]
 pub struct ImgStreamFlags {

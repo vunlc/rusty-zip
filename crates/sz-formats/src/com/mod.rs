@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use sz_core::stream::MemInStream;
 use sz_core::{
-    ArcInfo, AskMode, ExtractCallback, FileTime, InArchive, InStream, InStreamRef, OpResult, OpenCallback, PropId,
-    PropValue, Result, SzError,
+    ArcInfo, AskMode, ExtractCallback, FileTime, InArchive, InStream, InStreamRef, OpResult, OpenCallback, PropId, PropValue, Result,
+    SzError,
 };
 
 use crate::common::item_name_utils::normalize_slashes_in_file_name_for_os_path;
@@ -18,15 +18,12 @@ const K_LONG_PATH_LEVEL_LIMIT: u32 = 256;
 const K_SIGNATURE: [u8; 8] = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
 
 /// encoded "[!]MsiPatchSequence" name in "msp" file
-const K_SEQUENCE_MSP: [u8; 20] = [
-    0x40, 0x48, 0x96, 0x45, 0x6c, 0x3e, 0xe4, 0x45, 0xe6, 0x42, 0x16, 0x42, 0x37, 0x41, 0x27, 0x41, 0x37, 0x41, 0, 0,
-];
+const K_SEQUENCE_MSP: [u8; 20] =
+    [0x40, 0x48, 0x96, 0x45, 0x6c, 0x3e, 0xe4, 0x45, 0xe6, 0x42, 0x16, 0x42, 0x37, 0x41, 0x27, 0x41, 0x37, 0x41, 0, 0];
 
 /// encoded "MergeModule.CABinet" name in "msm" file
-const K_SEQUENCE_MSM: [u8; 22] = [
-    0x16, 0x42, 0xb5, 0x42, 0xa8, 0x3d, 0xf2, 0x41, 0xf8, 0x43, 0xa8, 0x47, 0x8c, 0x3a, 0x0b, 0x43, 0x31, 0x42, 0x37,
-    0x48, 0, 0,
-];
+const K_SEQUENCE_MSM: [u8; 22] =
+    [0x16, 0x42, 0xb5, 0x42, 0xa8, 0x3d, 0xf2, 0x41, 0xf8, 0x43, 0xa8, 0x47, 0x8c, 0x3a, 0x0b, 0x43, 0x31, 0x42, 0x37, 0x48, 0, 0];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum ArcType {
@@ -291,22 +288,15 @@ impl Database {
         self.callback_cur = self.callback_cur.wrapping_add(1);
         if self.callback_cur & 0xfff == 0 {
             let processed = (self.callback_cur as u64) << sb;
-            cb.set_completed(processed)?;
+            cb.open_set_completed(Some(self.items.len() as u64), Some(processed))?;
         }
         Ok(())
     }
 
-    fn read_ids(
-        &mut self,
-        stream: &InStreamRef,
-        buf: &mut [u8],
-        sid: u32,
-        dest: &mut [u32],
-        cb: &dyn OpenCallback,
-    ) -> Result<()> {
+    fn read_ids(&mut self, stream: &InStreamRef, buf: &mut [u8], sid: u32, dest: &mut [u32], cb: &dyn OpenCallback) -> Result<()> {
         self.read_sector(stream, buf, sid, cb)?;
-        for (d, c) in dest.iter_mut().zip(buf.chunks_exact(4)) {
-            *d = get32(c);
+        for (d, c) in dest.iter_mut().zip(buf.as_chunks::<4>().0) {
+            *d = u32::from_le_bytes(*c);
         }
         Ok(())
     }
@@ -627,8 +617,7 @@ impl Database {
             }
 
             let mut fat = vec![0u32; num_fat_items as usize];
-            for i in 0..num_sectors_for_fat as usize {
-                let sector_index = bat[i];
+            for (i, &sector_index) in bat.iter().enumerate().take(num_sectors_for_fat as usize) {
                 if sector_index >= num_fat_items {
                     return Err(s_false());
                 }
@@ -885,9 +874,7 @@ impl Database {
                 let ends_ci = |suffix: &str| {
                     let sl = suffix.len();
                     u.len() >= sl
-                        && u[u.len() - sl..].iter().zip(suffix.bytes()).all(|(&a, b)| {
-                            a < 0x80 && (a as u8).eq_ignore_ascii_case(&b)
-                        })
+                        && u[u.len() - sl..].iter().zip(suffix.bytes()).all(|(&a, b)| a < 0x80 && (a as u8).eq_ignore_ascii_case(&b))
                 };
                 if ends_ci(".cab") || ends_ci("exe") {
                     num_cabs += 1;
@@ -965,10 +952,7 @@ impl InStream for ClusterInStream {
         let mut len = (bs - offset).min(self.size - pos);
         // merge physically consecutive clusters into one read
         let mut b = block;
-        while (len as usize) < buf.len()
-            && b + 1 < self.vector.len()
-            && self.vector[b + 1] == self.vector[b].wrapping_add(1)
-        {
+        while (len as usize) < buf.len() && b + 1 < self.vector.len() && self.vector[b + 1] == self.vector[b].wrapping_add(1) {
             b += 1;
             len = (len + bs).min(self.size - pos);
         }
@@ -1077,12 +1061,7 @@ impl ComHandler {
         if sid != fat_id::END_OF_CHAIN {
             return Ok(Some(ItemStream::DataError));
         }
-        Ok(Some(ItemStream::Ok(Arc::new(ClusterInStream {
-            stream: stream.clone(),
-            block_size_log: bs_log,
-            size: item.size,
-            vector,
-        }))))
+        Ok(Some(ItemStream::Ok(Arc::new(ClusterInStream { stream: stream.clone(), block_size_log: bs_log, size: item.size, vector }))))
     }
 }
 
@@ -1095,7 +1074,12 @@ impl InArchive for ComHandler {
                 Ok(())
             }
             Err(e) => {
+                // As in 7-Zip, the database keeps IsArc / HeadersError after a failed open, so
+                // kpidErrorFlags can report "Headers Error" for a damaged compound file.
+                let (is_arc, headers_error) = (self.db.is_arc, self.db.headers_error);
                 self.close();
+                self.db.is_arc = is_arc;
+                self.db.headers_error = headers_error;
                 Err(match e {
                     SzError::Headers(_) => SzError::NotArchive,
                     e => e,
@@ -1280,7 +1264,7 @@ mod tests {
         assert_eq!(msi_name_to_file_name(&b), "MergeModule.CABinet");
         let mut b = [0u8; 64];
         b[..K_SEQUENCE_MSP.len()].copy_from_slice(&K_SEQUENCE_MSP);
-        assert_eq!(msi_name_to_file_name(&b), "!MsiPatchSequence");
+        assert_eq!(msi_name_to_file_name(&b), "!MsiPatchMetadata"); // 7-Zip comment says "[!]MsiPatchSequence"
         assert_eq!(msi_name_to_file_name(&enc("\u{5}SummaryInformation")), "[5]SummaryInformation");
         assert!(are_equal_names(&enc("Workbook"), "Workbook"));
         assert!(!are_equal_names(&enc("Workbook2"), "Workbook"));

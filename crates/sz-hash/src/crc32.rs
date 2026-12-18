@@ -62,14 +62,14 @@ fn rd32(p: &[u8], i: usize) -> u32 {
 
 /// `CrcUpdateT12` from 7zCrcOpt.c (raw register).
 pub fn crc_update_sw(mut v: u32, data: &[u8]) -> u32 {
-    let mut chunks = data.chunks_exact(NUM_TABLES);
-    for p in &mut chunks {
+    let (chunks, rem) = data.as_chunks::<NUM_TABLES>();
+    for p in chunks {
         // v ^= R(0); x = Q(1, R(1)); x ^= Q(0, R(2)); v = x ^ Q(2, v)
         let d0 = v ^ rd32(p, 0);
         let x = q(1, rd32(p, 4)) ^ q(0, rd32(p, 8));
         v = x ^ q(2, d0);
     }
-    for &b in chunks.remainder() {
+    for &b in rem {
         v = crc_update_byte(v, b);
     }
     v

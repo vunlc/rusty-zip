@@ -1,7 +1,9 @@
 //! Port of 7z2606-src/CPP/7zip/Archive/7z/*: the 7z archive handler (read, extract, update).
 //! Registration: port of 7zRegister.cpp.
 
+pub mod compression_mode;
 pub mod decode;
+pub mod encode;
 pub mod extract;
 pub mod handler;
 pub mod handler_out;
@@ -9,6 +11,8 @@ pub mod header;
 pub mod input;
 pub mod item;
 pub mod mixer;
+pub mod out;
+pub mod update;
 
 pub use handler::SevenZHandler;
 pub use input::is_arc_7z;

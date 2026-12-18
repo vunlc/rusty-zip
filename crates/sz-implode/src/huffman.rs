@@ -76,9 +76,9 @@ impl HuffmanDecoder {
             }
         }
         let mut sum2: usize = 0;
-        for i in 1..=tb {
-            let cnt = (counts[i] as usize) << (tb - i);
-            counts[i] = (sum2 >> (tb - i)) as u32;
+        for (i, c) in counts.iter_mut().enumerate().take(tb + 1).skip(1) {
+            let cnt = (*c as usize) << (tb - i);
+            *c = (sum2 >> (tb - i)) as u32;
             self.lens[sum2..sum2 + cnt].fill(i as u8);
             sum2 += cnt;
         }

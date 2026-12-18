@@ -6,10 +6,7 @@ use std::io::Write;
 use std::sync::Arc;
 
 use sz_core::stream::MemInStream;
-use sz_core::{
-    ArcInfo, AskMode, ExtractCallback, InArchive, InStreamRef, OpResult, OpenCallback, PropId, PropValue, Result,
-    SzError,
-};
+use sz_core::{ArcInfo, AskMode, ExtractCallback, InArchive, InStreamRef, OpResult, OpenCallback, PropId, PropValue, Result, SzError};
 
 // static const UInt32 kFileSizeMax = (UInt32)1 << 30;
 const K_NUM_CHUNKS_MAX: u32 = 1 << 23;
@@ -64,8 +61,8 @@ const AUDIO_TYPES: [&str; 16] = [
 ];
 
 const VIDEO_TYPES: [&str; 16] = [
-    "video0", "jpeg", "h263", "screen", "vp6", "vp6alpha", "screen2", "avc", "video8", "video9", "video10", "video11",
-    "video12", "video13", "video14", "video15",
+    "video0", "jpeg", "h263", "screen", "vp6", "vp6alpha", "screen2", "avc", "video8", "video9", "video10", "video11", "video12",
+    "video13", "video14", "video15",
 ];
 
 const RATES: [&str; 4] = ["5.5 kHz", "11 kHz", "22 kHz", "44 kHz"];
@@ -184,11 +181,8 @@ impl FlvHandler {
                     return Err(SzError::NotArchive);
                 }
                 let first_byte = data[K_TAG_HEADER_SIZE];
-                let (sub_type, props) = if type_ == K_TYPE_AUDIO {
-                    (first_byte >> 4, first_byte & 0xF)
-                } else {
-                    (first_byte & 0xF, first_byte >> 4)
-                };
+                let (sub_type, props) =
+                    if type_ == K_TYPE_AUDIO { (first_byte >> 4, first_byte & 0xF) } else { (first_byte & 0xF, first_byte >> 4) };
                 let last = lasts[type_ as usize];
                 if last < 0 {
                     self.items2.push(Item2 {
@@ -213,7 +207,7 @@ impl FlvHandler {
             }
             self.phy_size = offset;
             if items.len() & 0xFF == 0 {
-                cb.set_completed(offset)?;
+                cb.open_set_completed(None, Some(offset))?;
             }
         }
         if items.is_empty() {
@@ -254,11 +248,7 @@ impl FlvHandler {
 
     fn get_property(&self, index: u32, prop: PropId) -> Result<PropValue> {
         let item = self.items2.get(index as usize).ok_or_else(|| SzError::InvalidArg("index".into()))?;
-        let type_name = if item.is_audio() {
-            AUDIO_TYPES[item.sub_type as usize]
-        } else {
-            VIDEO_TYPES[item.sub_type as usize]
-        };
+        let type_name = if item.is_audio() { AUDIO_TYPES[item.sub_type as usize] } else { VIDEO_TYPES[item.sub_type as usize] };
         Ok(match prop {
             PropId::Extension => PropValue::Str(
                 if self.is_raw {

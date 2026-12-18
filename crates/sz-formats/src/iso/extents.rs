@@ -4,8 +4,8 @@
 
 use std::collections::HashSet;
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use sz_core::{AskMode, ExtractCallback, InStream, InStreamRef, OpResult, Result, SzError};
 
 /// CSeekExtent.
@@ -26,6 +26,24 @@ impl ExtentsInStream {
     pub fn new(stream: InStreamRef, extents: Vec<SeekExtent>) -> Self {
         debug_assert!(!extents.is_empty());
         ExtentsInStream { stream, extents }
+    }
+}
+
+impl ExtentsInStream {
+    /// Number of leading virtual bytes that exist in the underlying stream (what a sequential
+    /// copy would get before hitting the end of the image).
+    pub fn readable_prefix(&self) -> io::Result<u64> {
+        let stream_size = self.stream.size()?;
+        let mut done = 0u64;
+        for w in self.extents.windows(2) {
+            let len = w[1].virt - w[0].virt;
+            let avail = available(stream_size, w[0].phy, len);
+            done += avail;
+            if avail != len {
+                break;
+            }
+        }
+        Ok(done)
     }
 }
 
@@ -93,16 +111,15 @@ pub fn available(stream_size: u64, pos: u64, size: u64) -> u64 {
     stream_size.saturating_sub(pos).min(size)
 }
 
+/// Unpack size of an item (for progress).
+pub type SizeFn<'a> = dyn Fn(u32) -> u64 + Sync + 'a;
+/// Extracts one item: `(index, callback, progress base, scratch buffer)`.
+pub type ExtractOneFn<'a> = dyn Fn(u32, &dyn ExtractCallback, u64, &mut Vec<u8>) -> Result<()> + Sync + 'a;
+
 /// Drives `Extract()` for handlers whose items are independent byte ranges: calls
 /// `one(index, cb, base, buf)` for each index, in parallel when allowed (each index is
 /// processed by one thread). `sizes(index)` is the unpack size used for progress.
-pub fn run_extract(
-    indices: &[u32],
-    cb: &dyn ExtractCallback,
-    paths_unique: bool,
-    sizes: &(dyn Fn(u32) -> u64 + Sync),
-    one: &(dyn Fn(u32, &dyn ExtractCallback, u64, &mut Vec<u8>) -> Result<()> + Sync),
-) -> Result<()> {
+pub fn run_extract(indices: &[u32], cb: &dyn ExtractCallback, paths_unique: bool, sizes: &SizeFn, one: &ExtractOneFn) -> Result<()> {
     let total: u64 = indices.iter().map(|&i| sizes(i)).fold(0u64, |a, b| a.wrapping_add(b));
     cb.set_total(total);
     let threads = crate::common::sys::number_of_processors().min(8) as usize;
@@ -120,13 +137,7 @@ pub fn run_extract(
     Ok(())
 }
 
-fn run_parallel(
-    indices: &[u32],
-    cb: &dyn ExtractCallback,
-    sizes: &(dyn Fn(u32) -> u64 + Sync),
-    one: &(dyn Fn(u32, &dyn ExtractCallback, u64, &mut Vec<u8>) -> Result<()> + Sync),
-    workers: usize,
-) -> Result<()> {
+fn run_parallel(indices: &[u32], cb: &dyn ExtractCallback, sizes: &SizeFn, one: &ExtractOneFn, workers: usize) -> Result<()> {
     let next = AtomicUsize::new(0);
     let abort = AtomicBool::new(false);
     let first_error: Mutex<Option<SzError>> = Mutex::new(None);
@@ -146,8 +157,7 @@ fn run_parallel(
                     let index = indices[k];
                     pcb.reported.set(0);
                     let size = sizes(index);
-                    let r = one(index, &pcb, 0, &mut buf)
-                        .and_then(|_| cb.add_completed(size.saturating_sub(pcb.reported.get())));
+                    let r = one(index, &pcb, 0, &mut buf).and_then(|_| cb.add_completed(size.saturating_sub(pcb.reported.get())));
                     if let Err(e) = r {
                         abort.store(true, Ordering::Relaxed);
                         let mut fe = first_error.lock().unwrap_or_else(|e| e.into_inner());
@@ -167,7 +177,7 @@ fn run_parallel(
 }
 
 /// `true` when no path repeats (parallel extraction can't reorder overwrites).
-pub fn paths_unique<'a>(paths: impl Iterator<Item = String>) -> bool {
+pub fn paths_unique(paths: impl Iterator<Item = String>) -> bool {
     let mut seen = HashSet::new();
     for p in paths {
         if !seen.insert(p) {
@@ -224,14 +234,13 @@ impl ExtractCallback for ParallelCb<'_> {
 
 /// NWindows::NTime::GetSecondsSince1601.
 pub fn seconds_since_1601(year: u32, month: u32, day: u32, hour: u32, min: u32, sec: u32) -> Option<u64> {
-    if !(1601..10000).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || min > 59 || sec > 59
-    {
+    if !(1601..10000).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || min > 59 || sec > 59 {
         return None;
     }
     let num_years = year - 1601;
     let mut num_days: u32 = num_years * 365 + num_years / 4 - num_years / 100 + num_years / 400;
     let mut ms = [31u32, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) {
+    if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) {
         ms[1] = 29;
     }
     for m in ms.iter().take((month - 1) as usize) {

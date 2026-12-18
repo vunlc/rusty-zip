@@ -2,7 +2,7 @@
 //!
 //! LZMA2 chunk stream decoder on top of [`LzmaDec`](crate::lzma_dec::LzmaDec).
 
-use crate::lzma_dec::{DecodeResult, FinishMode, LzmaDec, LzmaProps, LzmaStatus, SRes, LZMA_DIC_MIN};
+use crate::lzma_dec::{DecodeResult, FinishMode, LZMA_DIC_MIN, LzmaDec, LzmaProps, LzmaStatus, SRes};
 use sz_core::{Result, SzError};
 
 const LZMA2_CONTROL_COPY_RESET_DIC: u8 = 1;
@@ -286,9 +286,7 @@ impl Lzma2Dec {
                 let b = src[consumed];
                 consumed += 1;
                 self.state = self.update_state(b);
-                if self.state == State::Unpack0
-                    && (self.control == LZMA2_CONTROL_COPY_RESET_DIC || self.control >= 0xE0)
-                {
+                if self.state == State::Unpack0 && (self.control == LZMA2_CONTROL_COPY_RESET_DIC || self.control >= 0xE0) {
                     return (Lzma2ParseStatus::NewBlock, consumed);
                 }
                 if out_size == 0 && self.state != State::Finished {

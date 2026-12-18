@@ -1,8 +1,8 @@
 //! Port of 7z2606-src/CPP/7zip/Compress/LzmaDecoder.cpp and Lzma2Decoder.cpp.
 
-use crate::lzma2_dec::lzma2_dic_size_from_prop;
-use crate::lzma2_dec_mt::{lzma2_decode, Lzma2DecMtProps, Lzma2DecodeStats};
 use crate::lzma_dec::{FinishMode, LzmaDec, LzmaStatus, SRes};
+use crate::lzma2_dec::lzma2_dic_size_from_prop;
+use crate::lzma2_dec_mt::{Lzma2DecMtProps, Lzma2DecodeStats, lzma2_decode};
 use std::io::{BufRead, Write};
 use sz_core::{CoderProgress, Decoder, Result, SzError};
 
@@ -66,8 +66,7 @@ impl LzmaDecoder {
 
     /// CDecoder::CheckFinishStatus.
     pub fn check_finish_status(&self, with_end_mark: bool) -> bool {
-        self.lzma_status
-            == if with_end_mark { LzmaStatus::FinishedWithMark } else { LzmaStatus::MaybeFinishedWithoutMark }
+        self.lzma_status == if with_end_mark { LzmaStatus::FinishedWithMark } else { LzmaStatus::MaybeFinishedWithoutMark }
     }
 
     fn set_out_stream_size_resume(&mut self, out_size: Option<u64>) {
@@ -91,12 +90,7 @@ impl LzmaDecoder {
     }
 
     /// CDecoder::CodeSpec.
-    fn code_spec(
-        &mut self,
-        input: &mut dyn BufRead,
-        output: &mut dyn Write,
-        progress: Option<&dyn CoderProgress>,
-    ) -> Result<()> {
+    fn code_spec(&mut self, input: &mut dyn BufRead, output: &mut dyn Write, progress: Option<&dyn CoderProgress>) -> Result<()> {
         if !self.props_were_set {
             return Err(SzError::Data("LZMA properties were not set".into()));
         }

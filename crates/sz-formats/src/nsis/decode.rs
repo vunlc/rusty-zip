@@ -11,8 +11,8 @@
 use super::bzip2::NsisBzip2Decoder;
 use crossbeam_channel::{Receiver, Sender};
 use std::io::{self, BufReader, Read, Write};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use sz_core::codec::FilterReader;
 use sz_core::{Decoder as _, InStreamRef, Result, SzError};
 use sz_filters::{BranchFilter, BranchKind};
@@ -79,6 +79,8 @@ const PIPE_CHUNK: usize = 1 << 18;
 
 struct ChanWriter {
     tx: Sender<std::result::Result<Vec<u8>, SzError>>,
+    /// Buffers given back by the reader (avoids allocating / faulting in fresh chunks).
+    recycled: Receiver<Vec<u8>>,
     buf: Vec<u8>,
 }
 
@@ -90,7 +92,14 @@ impl Write for ChanWriter {
             self.buf.extend_from_slice(&d[..n]);
             d = &d[n..];
             if self.buf.len() == PIPE_CHUNK {
-                let full = std::mem::replace(&mut self.buf, Vec::with_capacity(PIPE_CHUNK));
+                let next = match self.recycled.try_recv() {
+                    Ok(mut b) => {
+                        b.clear();
+                        b
+                    }
+                    Err(_) => Vec::with_capacity(PIPE_CHUNK),
+                };
+                let full = std::mem::replace(&mut self.buf, next);
                 self.tx.send(Ok(full)).map_err(|_| io::Error::from(SzError::Aborted))?;
             }
         }
@@ -104,6 +113,7 @@ impl Write for ChanWriter {
 /// Pull side of a push decoder running on a helper thread.
 pub(crate) struct PipeReader {
     rx: Receiver<std::result::Result<Vec<u8>, SzError>>,
+    recycle: Sender<Vec<u8>>,
     cur: Vec<u8>,
     pos: usize,
     eof: bool,
@@ -112,26 +122,27 @@ pub(crate) struct PipeReader {
 impl PipeReader {
     fn spawn_deflate(input: RawReader, nsis_mode: bool) -> Result<PipeReader> {
         let (tx, rx) = crossbeam_channel::bounded(4);
+        let (recycle, recycled) = crossbeam_channel::bounded(8);
         std::thread::Builder::new()
             .name("nsis-deflate".into())
             .spawn(move || {
                 let mut dec = sz_deflate::DeflateDecoder::new(false);
                 dec.set_nsis_mode(nsis_mode);
                 let mut inp = BufReader::with_capacity(1 << 16, input);
-                let mut w = ChanWriter { tx: tx.clone(), buf: Vec::with_capacity(PIPE_CHUNK) };
+                let mut w = ChanWriter { tx: tx.clone(), recycled, buf: Vec::with_capacity(PIPE_CHUNK) };
                 let r = dec.decode(&mut inp, &mut w, None, None);
                 let rest = std::mem::take(&mut w.buf);
                 if !rest.is_empty() {
                     let _ = tx.send(Ok(rest));
                 }
-                if let Err(e) = r {
-                    if !matches!(e, SzError::Aborted) {
-                        let _ = tx.send(Err(e));
-                    }
+                if let Err(e) = r
+                    && !matches!(e, SzError::Aborted)
+                {
+                    let _ = tx.send(Err(e));
                 }
             })
             .map_err(SzError::Io)?;
-        Ok(PipeReader { rx, cur: Vec::new(), pos: 0, eof: false })
+        Ok(PipeReader { rx, recycle, cur: Vec::new(), pos: 0, eof: false })
     }
 }
 
@@ -149,8 +160,11 @@ impl Read for PipeReader {
             }
             match self.rx.recv() {
                 Ok(Ok(v)) => {
-                    self.cur = v;
+                    let old = std::mem::replace(&mut self.cur, v);
                     self.pos = 0;
+                    if old.capacity() == PIPE_CHUNK {
+                        let _ = self.recycle.try_send(old);
+                    }
                 }
                 Ok(Err(e)) => {
                     self.eof = true;
@@ -195,8 +209,7 @@ impl Read for LzmaStream {
                 }
                 self.in_lim = n;
             }
-            let (written, r) =
-                self.dec.decode_to_buf(&mut data[done..], &self.in_buf[self.in_pos..self.in_lim], FinishMode::Any);
+            let (written, r) = self.dec.decode_to_buf(&mut data[done..], &self.in_buf[self.in_pos..self.in_lim], FinishMode::Any);
             self.in_pos += r.consumed;
             done += written;
             if r.res != SRes::Ok {
@@ -291,6 +304,7 @@ impl Default for Decoder {
             filter_flag: false,
             solid: true,
             is_nsis_deflate: true,
+            buffer: Vec::new(),
         }
     }
 }
@@ -302,10 +316,10 @@ impl Decoder {
     }
 
     fn release_codec(&mut self) {
-        if let Some(d) = self.dec.take() {
-            if let CodecStream::Lzma(l) = d.into_codec() {
-                self.lzma_cache = Some(l.dec);
-            }
+        if let Some(d) = self.dec.take()
+            && let CodecStream::Lzma(l) = d.into_codec()
+        {
+            self.lzma_cache = Some(l.dec);
         }
     }
 
@@ -338,9 +352,7 @@ impl Decoder {
         raw.counter = Some(self.in_counter.clone());
         let codec = match self.method {
             Method::Deflate => CodecStream::Deflate(PipeReader::spawn_deflate(raw, self.is_nsis_deflate)?),
-            Method::BZip2 => {
-                CodecStream::BZip2(Box::new(NsisBzip2Decoder::new(BufReader::with_capacity(1 << 17, raw))))
-            }
+            Method::BZip2 => CodecStream::BZip2(Box::new(NsisBzip2Decoder::new(BufReader::with_capacity(1 << 17, raw)))),
             Method::Lzma => {
                 let mut dec = self.lzma_cache.take().unwrap_or_else(|| Box::new(LzmaDec::new()));
                 dec.allocate(&props).map_err(|e| match e {

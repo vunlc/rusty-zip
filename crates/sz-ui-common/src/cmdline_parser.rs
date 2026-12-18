@@ -66,7 +66,7 @@ fn prefixed_nocase_ascii(s: &[char], key: &str) -> bool {
     if s.len() < k.len() {
         return false;
     }
-    s.iter().zip(k.iter()).all(|(a, b)| a.to_ascii_lowercase() == b.to_ascii_lowercase())
+    s.iter().zip(k.iter()).all(|(a, b)| a.eq_ignore_ascii_case(b))
 }
 
 impl Parser {
@@ -125,11 +125,11 @@ impl Parser {
             SwitchType::Char => {
                 if rem == 1 {
                     let c = chars[pos];
-                    if c.is_ascii() {
-                        if let Some(i) = form.post_char_set.find(c) {
-                            sw.post_char_index = Some(i);
-                            return true;
-                        }
+                    if c.is_ascii()
+                        && let Some(i) = form.post_char_set.find(c)
+                    {
+                        sw.post_char_index = Some(i);
+                        return true;
                     }
                     self.error_message = "Incorrect switch postfix:".into();
                     return false;
@@ -189,10 +189,8 @@ mod tests {
     #[test]
     fn parse() {
         let mut p = Parser::new();
-        let args: Vec<String> = ["x", "-y", "-aos", "-mx=9", "-mmt4", "-spe", "-r-", "a.zip", "--", "-b"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+        let args: Vec<String> =
+            ["x", "-y", "-aos", "-mx=9", "-mmt4", "-spe", "-r-", "a.zip", "--", "-b"].iter().map(|s| s.to_string()).collect();
         assert!(p.parse_strings(FORMS, &args));
         assert!(p[0].there_is);
         assert_eq!(p[1].post_char_index, Some(1));

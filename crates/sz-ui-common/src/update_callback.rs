@@ -17,6 +17,13 @@ use sz_core::{OpResult, Progress, PropId, PropValue, Result, SzError, UpdateCall
 const EMFILE: i32 = 24;
 
 /// Builds the item list for `OutArchive::update` (GetUpdateItemInfo + GetProperty).
+///
+/// `store_owner_id` is `-snoi` (kpidUserId / kpidGroupId); owner names (`-snon`) come from
+/// `dir_items` when it was scanned with `store_owner_name`. `store_hard_links` is `-snh`: the
+/// second and later items with the same (st_dev, st_ino) get `hard_link` = the path of the first
+/// one (7-Zip decides this in GetStream, in the order the handler opens the files, which is the
+/// item order).
+#[allow(clippy::too_many_arguments)]
 pub fn build_update_items(
     pairs: &[UpdatePair2],
     dir_items: &DirItems,
@@ -25,8 +32,11 @@ pub fn build_update_items(
     new_names: &[String],
     store_sym_links: bool,
     store_owner_id: bool,
+    store_hard_links: bool,
 ) -> Result<Vec<UpdateItem>> {
     let mut v = Vec::with_capacity(pairs.len());
+    // _map of CArchiveUpdateCallback: (VolID, FileID) -> first dir item with that file.
+    let mut hard_map: std::collections::HashMap<(u64, u64), usize> = std::collections::HashMap::new();
     for up in pairs {
         let index_in_archive = up.arc_index.map(|a| arc_items[a].index_in_server);
         let mut it = UpdateItem { new_data: up.new_data, new_props: up.new_props, index_in_archive, ..Default::default() };
@@ -68,6 +78,15 @@ pub fn build_update_items(
             if let PropValue::Str(s) = ar.item_property(a, PropId::Group)? {
                 it.group = Some(s);
             }
+            it.user_id = prop_u32(ar.item_property(a, PropId::UserId)?);
+            it.group_id = prop_u32(ar.item_property(a, PropId::GroupId)?);
+            it.dev_major = prop_u32(ar.item_property(a, PropId::DeviceMajor)?);
+            it.dev_minor = prop_u32(ar.item_property(a, PropId::DeviceMinor)?);
+            if up.new_data
+                && let PropValue::Str(s) = ar.item_property(a, PropId::HardLink)?
+            {
+                it.hard_link = Some(s);
+            }
         } else if let Some(d) = up.dir_index {
             let di = &dir_items.items[d];
             it.name = match up.new_name_index {
@@ -81,21 +100,45 @@ pub fn build_update_items(
             it.mtime = Some(di.mtime);
             it.attrib = di.attrib;
             it.posix_attrib = Some(di.mode);
-            if store_sym_links {
-                if let Some(rd) = &di.reparse_data {
-                    if let Ok(s) = std::str::from_utf8(rd) {
-                        if !s.is_empty() {
-                            it.symlink = Some(s.to_string());
-                        }
+            if store_sym_links && let Some(rd) = &di.reparse_data {
+                if let Ok(s) = std::str::from_utf8(rd)
+                    && !s.is_empty()
+                {
+                    it.symlink = Some(s.to_string());
+                }
+                it.size = rd.len() as u64;
+            }
+            if let Some((major, minor)) = di.device_numbers() {
+                it.dev_major = Some(major);
+                it.dev_minor = Some(minor);
+            }
+            if store_owner_id {
+                it.user_id = Some(di.uid);
+                it.group_id = Some(di.gid);
+            }
+            it.user = dir_items.owner_name(d).map(str::to_string);
+            it.group = dir_items.owner_group(d).map(str::to_string);
+            // GetStream + GetProps2: files opened as files (not dirs, not stored symlinks)
+            if store_hard_links && up.new_data && !di.is_dir() && di.reparse_data.is_none() && di.nlink > 1 {
+                match hard_map.entry((di.dev, di.ino)) {
+                    std::collections::hash_map::Entry::Occupied(e) => it.hard_link = Some(dir_items.get_log_path(*e.get())),
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        e.insert(d);
                     }
-                    it.size = rd.len() as u64;
                 }
             }
-            let _ = store_owner_id;
         }
         v.push(it);
     }
     Ok(v)
+}
+
+/// A VT_UI4 property value.
+fn prop_u32(v: PropValue) -> Option<u32> {
+    match v {
+        PropValue::U32(x) => Some(x),
+        _ => None,
+    }
 }
 
 /// CArchiveUpdateCallback.
@@ -203,6 +246,10 @@ impl Progress for ArchiveUpdateCallback<'_> {
     }
     fn check_break(&self) -> Result<()> {
         self.ui.check_break()
+    }
+    /// CArchiveUpdateCallback::SetRatioInfo -> Callback->SetRatioInfo
+    fn set_ratio_info(&self, in_size: u64, out_size: u64) -> Result<()> {
+        self.ui.set_ratio_info(in_size, out_size)
     }
 }
 

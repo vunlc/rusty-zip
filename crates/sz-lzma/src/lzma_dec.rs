@@ -45,8 +45,7 @@ const K_NUM_LEN_TO_POS_STATES: u32 = 4;
 const K_NUM_ALIGN_BITS: u32 = 4;
 const K_ALIGN_TABLE_SIZE: usize = 1 << K_NUM_ALIGN_BITS;
 const K_MATCH_MIN_LEN: u32 = 2;
-const K_MATCH_SPEC_LEN_START: u32 =
-    K_MATCH_MIN_LEN + (K_LEN_NUM_LOW_SYMBOLS * 2 + K_LEN_NUM_HIGH_SYMBOLS) as u32;
+const K_MATCH_SPEC_LEN_START: u32 = K_MATCH_MIN_LEN + (K_LEN_NUM_LOW_SYMBOLS * 2 + K_LEN_NUM_HIGH_SYMBOLS) as u32;
 const K_MATCH_SPEC_LEN_ERROR_DATA: u32 = 1 << 9;
 const K_MATCH_SPEC_LEN_ERROR_FAIL: u32 = K_MATCH_SPEC_LEN_ERROR_DATA - 1;
 
@@ -306,385 +305,416 @@ impl LzmaDec {
     unsafe fn decode_real(&mut self, limit: usize, mut buf: *const u8, buf_limit: *const u8) -> (*const u8, bool) {
         // SAFETY: see the function contract; every raw access below is debug_assert!-checked.
         unsafe {
-        debug_assert!(limit <= self.dic.len());
-        debug_assert!(self.probs.len() >= self.prop.num_probs());
-        let probs: *mut u16 = self.probs.as_mut_ptr();
-        let mut state = self.state;
-        let [mut rep0, mut rep1, mut rep2, mut rep3] = self.reps;
-        let pb_mask: u32 = (1u32 << self.prop.pb) - 1;
-        let lc = self.prop.lc as u32;
-        let lp_mask: u32 = (0x100u32 << self.prop.lp) - (0x100u32 >> lc);
+            debug_assert!(limit <= self.dic.len());
+            debug_assert!(self.probs.len() >= self.prop.num_probs());
+            let probs: *mut u16 = self.probs.as_mut_ptr();
+            let mut state = self.state;
+            let [mut rep0, mut rep1, mut rep2, mut rep3] = self.reps;
+            let pb_mask: u32 = (1u32 << self.prop.pb) - 1;
+            let lc = self.prop.lc as u32;
+            let lp_mask: u32 = (0x100u32 << self.prop.lp) - (0x100u32 >> lc);
 
-        let dic: *mut u8 = self.dic.as_mut_ptr();
-        let dic_buf_size = self.dic.len();
-        let mut dic_pos = self.dic_pos;
+            let dic: *mut u8 = self.dic.as_mut_ptr();
+            let dic_buf_size = self.dic.len();
+            let mut dic_pos = self.dic_pos;
 
-        let mut processed_pos = self.processed_pos;
-        let check_dic_size = self.check_dic_size;
-        let mut len: u32 = 0;
-        // last byte written to the dictionary (literal context); kept in a register
-        let mut prev_byte: u32 = if processed_pos != 0 || check_dic_size != 0 {
-            let prev_pos = if dic_pos == 0 { dic_buf_size } else { dic_pos } - 1;
-            debug_assert!(prev_pos < dic_buf_size);
-            *dic.add(prev_pos) as u32
-        } else {
-            0
-        };
-
-        let mut range = self.range;
-        let mut code = self.code;
-
-        // SAFETY (all macros below): `buf` stays within the bufLimit contract documented above,
-        // probability indices are bounded by the LZMA model layout (< num_probs), and dictionary
-        // indices are < dic_buf_size (checked by debug_assert!s at each access site).
-        macro_rules! normalize {
-            () => {
-                if range < K_TOP_VALUE {
-                    range <<= 8;
-                    code = (code << 8) | (*buf) as u32;
-                    buf = buf.add(1);
-                }
+            let mut processed_pos = self.processed_pos;
+            let check_dic_size = self.check_dic_size;
+            let mut len: u32 = 0;
+            // last byte written to the dictionary (literal context); kept in a register
+            let mut prev_byte: u32 = if processed_pos != 0 || check_dic_size != 0 {
+                let prev_pos = if dic_pos == 0 { dic_buf_size } else { dic_pos } - 1;
+                debug_assert!(prev_pos < dic_buf_size);
+                *dic.add(prev_pos) as u32
+            } else {
+                0
             };
-        }
-        macro_rules! prob_at {
-            ($i:expr) => {{
-                let i: usize = $i;
-                debug_assert!(i < self.probs.len());
-                probs.add(i)
-            }};
-        }
-        // IF_BIT_0 / UPDATE_0 / UPDATE_1, branchy (for state-machine decisions).
-        macro_rules! if_bit0 {
-            ($p:expr, $zero:block, $one:block) => {{
-                let p: *mut u16 = $p;
-                let ttt = *p as u32;
-                normalize!();
-                let bound = (range >> K_NUM_BIT_MODEL_TOTAL_BITS) * ttt;
-                if code < bound {
-                    range = bound;
-                    *p = (ttt + ((K_BIT_MODEL_TOTAL - ttt) >> K_NUM_MOVE_BITS)) as u16;
-                    $zero
-                } else {
-                    range -= bound;
-                    code -= bound;
-                    *p = (ttt - (ttt >> K_NUM_MOVE_BITS)) as u16;
-                    $one
-                }
-            }};
-        }
-        // Branchless bit decode (LzmaDecOpt.S CMOV style). Returns the bit (0/1).
-        macro_rules! bit_cmov {
-            ($p:expr) => {{
-                let p: *mut u16 = $p;
-                let ttt = *p as u32;
-                normalize!();
-                let bound = (range >> K_NUM_BIT_MODEL_TOTAL_BITS) * ttt;
-                let bit = (code >= bound) as u32;
-                let t = if bit != 0 { ttt } else { ttt.wrapping_sub(K_BIT_MODEL_OFFSET) };
-                range = if bit != 0 { range - bound } else { bound };
-                code = if bit != 0 { code - bound } else { code };
-                *p = (ttt as i32 - ((t as i32) >> K_NUM_MOVE_BITS)) as u16;
-                bit
-            }};
-        }
 
-        // Tree decode of `$n` bits starting at symbol `$i` (== 1), preloading both children
-        // probabilities before the bit is known (LzmaDecOpt.S BIT_1_R), which breaks the
-        // load -> compare -> load dependency chain. Child loads of the last level read
-        // in-bounds entries of the probs array that are not used.
-        macro_rules! tree_decode_pl {
-            ($base:expr, $i:ident, $n:expr) => {{
-                let base: usize = $base;
-                debug_assert!(base + (2usize << $n) <= self.probs.len());
-                let mut ttt = *prob_at!(base + $i as usize) as u32;
-                for _ in 0..$n {
+            let mut range = self.range;
+            let mut code = self.code;
+
+            // SAFETY (all macros below): `buf` stays within the bufLimit contract documented above,
+            // probability indices are bounded by the LZMA model layout (< num_probs), and dictionary
+            // indices are < dic_buf_size (checked by debug_assert!s at each access site).
+            macro_rules! normalize {
+                () => {
+                    if range < K_TOP_VALUE {
+                        range <<= 8;
+                        code = (code << 8) | (*buf) as u32;
+                        buf = buf.add(1);
+                    }
+                };
+            }
+            macro_rules! prob_at {
+                ($i:expr) => {{
+                    let i: usize = $i;
+                    debug_assert!(i < self.probs.len());
+                    probs.add(i)
+                }};
+            }
+            // IF_BIT_0 / UPDATE_0 / UPDATE_1, branchy (for state-machine decisions).
+            macro_rules! if_bit0 {
+                ($p:expr, $zero:block, $one:block) => {{
+                    let p: *mut u16 = $p;
+                    let ttt = *p as u32;
                     normalize!();
                     let bound = (range >> K_NUM_BIT_MODEL_TOTAL_BITS) * ttt;
-                    // Both children are loaded before the bit is known and selected with a
-                    // conditional move (volatile keeps LLVM from turning the two loads into one
-                    // load from a selected address, which would put the load latency back on
-                    // the critical path).
-                    let c0 = std::ptr::read_volatile(probs.add(base + 2 * $i as usize)) as u32;
-                    let c1 = std::ptr::read_volatile(probs.add(base + 2 * $i as usize + 1)) as u32;
+                    if code < bound {
+                        range = bound;
+                        *p = (ttt + ((K_BIT_MODEL_TOTAL - ttt) >> K_NUM_MOVE_BITS)) as u16;
+                        $zero
+                    } else {
+                        range -= bound;
+                        code -= bound;
+                        *p = (ttt - (ttt >> K_NUM_MOVE_BITS)) as u16;
+                        $one
+                    }
+                }};
+            }
+            // Branchless bit decode (LzmaDecOpt.S CMOV style). Returns the bit (0/1).
+            macro_rules! bit_cmov {
+                ($p:expr) => {{
+                    let p: *mut u16 = $p;
+                    let ttt = *p as u32;
+                    normalize!();
+                    let bound = (range >> K_NUM_BIT_MODEL_TOTAL_BITS) * ttt;
                     let bit = (code >= bound) as u32;
                     let t = if bit != 0 { ttt } else { ttt.wrapping_sub(K_BIT_MODEL_OFFSET) };
                     range = if bit != 0 { range - bound } else { bound };
                     code = if bit != 0 { code - bound } else { code };
-                    *probs.add(base + $i as usize) = (ttt as i32 - ((t as i32) >> K_NUM_MOVE_BITS)) as u16;
-                    $i = $i + $i + bit;
-                    ttt = if bit != 0 { c1 } else { c0 };
-                }
-            }};
-        }
+                    *p = (ttt as i32 - ((t as i32) >> K_NUM_MOVE_BITS)) as u16;
+                    bit
+                }};
+            }
 
-        loop {
-            let pos_state = ((processed_pos & pb_mask) << 4) as usize;
-            let prob = prob_at!(IS_MATCH + pos_state + state as usize);
-            let ttt = *prob as u32;
-            normalize!();
-            let bound = (range >> K_NUM_BIT_MODEL_TOTAL_BITS) * ttt;
-            if code < bound {
-                range = bound;
-                *prob = (ttt + ((K_BIT_MODEL_TOTAL - ttt) >> K_NUM_MOVE_BITS)) as u16;
-                // ---- literal ----
-                // prev_byte is 0 at the very start (processed_pos == 0 && check_dic_size == 0),
-                // which gives the same context as the C code's skipped addition.
-                let lit = LITERAL + 3 * ((((processed_pos << 8) + prev_byte) & lp_mask) << lc) as usize;
-                processed_pos = processed_pos.wrapping_add(1);
-                let mut symbol: u32 = 1;
-                if state < K_NUM_LIT_STATES {
-                    state -= if state < 4 { state } else { 3 };
-                    tree_decode_pl!(lit, symbol, 8);
-                } else {
-                    let mpos = dic_pos.wrapping_sub(rep0 as usize).wrapping_add(if dic_pos < rep0 as usize { dic_buf_size } else { 0 });
-                    debug_assert!(mpos < dic_buf_size);
-                    let mut match_byte = *dic.add(mpos) as u32;
-                    let mut offs: u32 = 0x100;
-                    state -= if state < 10 { 3 } else { 6 };
-                    // MATCHED_LITER_DEC x8. Both candidate probabilities of the next step are
-                    // loaded before the bit is known (LzmaDecOpt.S LITM); indices stay below
-                    // lit + 0x400 (< probs.len() thanks to PROBS_PAD).
-                    match_byte += match_byte;
-                    let mut bitv = offs;
-                    let mut o = offs & match_byte;
-                    let mut cur = lit + (o + bitv + symbol) as usize;
-                    let mut ttt = *prob_at!(cur) as u32;
-                    for _ in 0..8 {
+            // Tree decode of `$n` bits starting at symbol `$i` (== 1), preloading both children
+            // probabilities before the bit is known (LzmaDecOpt.S BIT_1_R), which breaks the
+            // load -> compare -> load dependency chain. Child loads of the last level read
+            // in-bounds entries of the probs array that are not used.
+            macro_rules! tree_decode_pl {
+                ($base:expr, $i:ident, $n:expr) => {{
+                    let base: usize = $base;
+                    debug_assert!(base + (2usize << $n) <= self.probs.len());
+                    let mut ttt = *prob_at!(base + $i as usize) as u32;
+                    for _ in 0..$n {
                         normalize!();
                         let bound = (range >> K_NUM_BIT_MODEL_TOTAL_BITS) * ttt;
-                        let mbn = match_byte + match_byte;
-                        let off0 = o ^ bitv;
-                        let off1 = o;
-                        let idx0 = lit + ((off0 & mbn) + off0 + symbol + symbol) as usize;
-                        let idx1 = lit + ((off1 & mbn) + off1 + symbol + symbol + 1) as usize;
-                        debug_assert!(idx0 < self.probs.len() && idx1 < self.probs.len());
-                        let c0 = std::ptr::read_volatile(probs.add(idx0)) as u32;
-                        let c1 = std::ptr::read_volatile(probs.add(idx1)) as u32;
-                        let b = (code >= bound) as u32;
-                        let t = if b != 0 { ttt } else { ttt.wrapping_sub(K_BIT_MODEL_OFFSET) };
-                        range = if b != 0 { range - bound } else { bound };
-                        code = if b != 0 { code - bound } else { code };
-                        *probs.add(cur) = (ttt as i32 - ((t as i32) >> K_NUM_MOVE_BITS)) as u16;
-                        symbol = symbol + symbol + b;
-                        offs = if b != 0 { off1 } else { off0 };
-                        cur = if b != 0 { idx1 } else { idx0 };
-                        ttt = if b != 0 { c1 } else { c0 };
-                        match_byte = mbn;
-                        bitv = offs;
-                        o = offs & match_byte;
+                        // Both children are loaded before the bit is known and selected with a
+                        // conditional move (volatile keeps LLVM from turning the two loads into one
+                        // load from a selected address, which would put the load latency back on
+                        // the critical path).
+                        let c0 = std::ptr::read_volatile(probs.add(base + 2 * $i as usize)) as u32;
+                        let c1 = std::ptr::read_volatile(probs.add(base + 2 * $i as usize + 1)) as u32;
+                        let bit = (code >= bound) as u32;
+                        let t = if bit != 0 { ttt } else { ttt.wrapping_sub(K_BIT_MODEL_OFFSET) };
+                        range = if bit != 0 { range - bound } else { bound };
+                        code = if bit != 0 { code - bound } else { code };
+                        *probs.add(base + $i as usize) = (ttt as i32 - ((t as i32) >> K_NUM_MOVE_BITS)) as u16;
+                        $i = $i + $i + bit;
+                        ttt = if bit != 0 { c1 } else { c0 };
                     }
-                    let _ = (bitv, o, cur);
+                }};
+            }
+
+            loop {
+                let pos_state = ((processed_pos & pb_mask) << 4) as usize;
+                let prob = prob_at!(IS_MATCH + pos_state + state as usize);
+                let ttt = *prob as u32;
+                normalize!();
+                let bound = (range >> K_NUM_BIT_MODEL_TOTAL_BITS) * ttt;
+                if code < bound {
+                    range = bound;
+                    *prob = (ttt + ((K_BIT_MODEL_TOTAL - ttt) >> K_NUM_MOVE_BITS)) as u16;
+                    // ---- literal ----
+                    // prev_byte is 0 at the very start (processed_pos == 0 && check_dic_size == 0),
+                    // which gives the same context as the C code's skipped addition.
+                    let lit = LITERAL + 3 * ((((processed_pos << 8) + prev_byte) & lp_mask) << lc) as usize;
+                    processed_pos = processed_pos.wrapping_add(1);
+                    let mut symbol: u32 = 1;
+                    if state < K_NUM_LIT_STATES {
+                        state -= if state < 4 { state } else { 3 };
+                        tree_decode_pl!(lit, symbol, 8);
+                    } else {
+                        let mpos = dic_pos.wrapping_sub(rep0 as usize).wrapping_add(if dic_pos < rep0 as usize { dic_buf_size } else { 0 });
+                        debug_assert!(mpos < dic_buf_size);
+                        let mut match_byte = *dic.add(mpos) as u32;
+                        let mut offs: u32 = 0x100;
+                        state -= if state < 10 { 3 } else { 6 };
+                        // MATCHED_LITER_DEC x8. Both candidate probabilities of the next step are
+                        // loaded before the bit is known (LzmaDecOpt.S LITM); indices stay below
+                        // lit + 0x400 (< probs.len() thanks to PROBS_PAD).
+                        match_byte += match_byte;
+                        let mut bitv = offs;
+                        let mut o = offs & match_byte;
+                        let mut cur = lit + (o + bitv + symbol) as usize;
+                        let mut ttt = *prob_at!(cur) as u32;
+                        for _ in 0..8 {
+                            normalize!();
+                            let bound = (range >> K_NUM_BIT_MODEL_TOTAL_BITS) * ttt;
+                            let mbn = match_byte + match_byte;
+                            let off0 = o ^ bitv;
+                            let off1 = o;
+                            let idx0 = lit + ((off0 & mbn) + off0 + symbol + symbol) as usize;
+                            let idx1 = lit + ((off1 & mbn) + off1 + symbol + symbol + 1) as usize;
+                            debug_assert!(idx0 < self.probs.len() && idx1 < self.probs.len());
+                            let c0 = std::ptr::read_volatile(probs.add(idx0)) as u32;
+                            let c1 = std::ptr::read_volatile(probs.add(idx1)) as u32;
+                            let b = (code >= bound) as u32;
+                            let t = if b != 0 { ttt } else { ttt.wrapping_sub(K_BIT_MODEL_OFFSET) };
+                            range = if b != 0 { range - bound } else { bound };
+                            code = if b != 0 { code - bound } else { code };
+                            *probs.add(cur) = (ttt as i32 - ((t as i32) >> K_NUM_MOVE_BITS)) as u16;
+                            symbol = symbol + symbol + b;
+                            offs = if b != 0 { off1 } else { off0 };
+                            cur = if b != 0 { idx1 } else { idx0 };
+                            ttt = if b != 0 { c1 } else { c0 };
+                            match_byte = mbn;
+                            bitv = offs;
+                            o = offs & match_byte;
+                        }
+                        let _ = (bitv, o, cur);
+                    }
+                    debug_assert!(dic_pos < dic_buf_size);
+                    *dic.add(dic_pos) = symbol as u8;
+                    prev_byte = symbol & 0xFF;
+                    dic_pos += 1;
+                    if dic_pos < limit && buf < buf_limit {
+                        continue;
+                    }
+                    break;
                 }
-                debug_assert!(dic_pos < dic_buf_size);
-                *dic.add(dic_pos) = symbol as u8;
-                prev_byte = symbol & 0xFF;
-                dic_pos += 1;
+
+                range -= bound;
+                code -= bound;
+                *prob = (ttt - (ttt >> K_NUM_MOVE_BITS)) as u16;
+
+                let len_probs: usize;
+                let mut go_copy = true;
+                if_bit0!(
+                    prob_at!(IS_REP + state as usize),
+                    {
+                        state += K_NUM_STATES;
+                        len_probs = LEN_CODER;
+                    },
+                    {
+                        if_bit0!(
+                            prob_at!(IS_REP_G0 + state as usize),
+                            {
+                                let mut short = false;
+                                if_bit0!(
+                                    prob_at!(IS_REP0_LONG + pos_state + state as usize),
+                                    {
+                                        let mpos = dic_pos.wrapping_sub(rep0 as usize).wrapping_add(if dic_pos < rep0 as usize {
+                                            dic_buf_size
+                                        } else {
+                                            0
+                                        });
+                                        debug_assert!(mpos < dic_buf_size && dic_pos < dic_buf_size);
+                                        let b = *dic.add(mpos);
+                                        *dic.add(dic_pos) = b;
+                                        prev_byte = b as u32;
+                                        dic_pos += 1;
+                                        processed_pos = processed_pos.wrapping_add(1);
+                                        state = if state < K_NUM_LIT_STATES { 9 } else { 11 };
+                                        short = true;
+                                    },
+                                    {}
+                                );
+                                if short {
+                                    if dic_pos < limit && buf < buf_limit {
+                                        continue;
+                                    }
+                                    break;
+                                }
+                            },
+                            {
+                                let distance;
+                                if_bit0!(
+                                    prob_at!(IS_REP_G1 + state as usize),
+                                    {
+                                        distance = rep1;
+                                    },
+                                    {
+                                        if_bit0!(
+                                            prob_at!(IS_REP_G2 + state as usize),
+                                            {
+                                                distance = rep2;
+                                            },
+                                            {
+                                                distance = rep3;
+                                                rep3 = rep2;
+                                            }
+                                        );
+                                        rep2 = rep1;
+                                    }
+                                );
+                                rep1 = rep0;
+                                rep0 = distance;
+                            }
+                        );
+                        state = if state < K_NUM_LIT_STATES { 8 } else { 11 };
+                        len_probs = REP_LEN_CODER;
+                    }
+                );
+
+                // ---- length ----
+                if_bit0!(
+                    prob_at!(len_probs + LEN_CHOICE),
+                    {
+                        let base = len_probs + LEN_LOW + pos_state;
+                        len = 1;
+                        tree_decode_pl!(base, len, 3);
+                        len -= 8;
+                    },
+                    {
+                        if_bit0!(
+                            prob_at!(len_probs + LEN_CHOICE2),
+                            {
+                                let base = len_probs + LEN_LOW + pos_state + (1 << K_LEN_NUM_LOW_BITS);
+                                len = 1;
+                                tree_decode_pl!(base, len, 3);
+                            },
+                            {
+                                let base = len_probs + LEN_HIGH;
+                                len = 1;
+                                tree_decode_pl!(base, len, 8);
+                                len -= 0x100;
+                                len += (K_LEN_NUM_LOW_SYMBOLS * 2) as u32;
+                            }
+                        );
+                    }
+                );
+
+                if state >= K_NUM_STATES {
+                    // ---- distance ----
+                    let base = POS_SLOT
+                        + ((if len < K_NUM_LEN_TO_POS_STATES { len } else { K_NUM_LEN_TO_POS_STATES - 1 }) << K_NUM_POS_SLOT_BITS) as usize;
+                    let mut distance: u32 = 1;
+                    tree_decode_pl!(base, distance, 6);
+                    distance -= 0x40;
+                    if distance >= K_START_POS_MODEL_INDEX {
+                        let pos_slot = distance;
+                        let mut num_direct_bits = (distance >> 1) - 1;
+                        distance = 2 | (distance & 1);
+                        if pos_slot < K_END_POS_MODEL_INDEX {
+                            distance <<= num_direct_bits;
+                            let mut m: u32 = 1;
+                            distance += 1;
+                            loop {
+                                // REV_BIT_VAR(prob, distance, m)
+                                let b = bit_cmov!(prob_at!(SPEC_POS + distance as usize));
+                                if b == 0 {
+                                    distance += m;
+                                    m += m;
+                                } else {
+                                    m += m;
+                                    distance += m;
+                                }
+                                num_direct_bits -= 1;
+                                if num_direct_bits == 0 {
+                                    break;
+                                }
+                            }
+                            distance -= m;
+                        } else {
+                            num_direct_bits -= K_NUM_ALIGN_BITS;
+                            loop {
+                                normalize!();
+                                range >>= 1;
+                                code = code.wrapping_sub(range);
+                                let t = 0u32.wrapping_sub(code >> 31);
+                                distance = (distance << 1).wrapping_add(t.wrapping_add(1));
+                                code = code.wrapping_add(range & t);
+                                num_direct_bits -= 1;
+                                if num_direct_bits == 0 {
+                                    break;
+                                }
+                            }
+                            distance <<= K_NUM_ALIGN_BITS;
+                            let mut i: u32 = 1;
+                            // REV_BIT_CONST(prob, i, 1/2/4), REV_BIT_LAST(prob, i, 8)
+                            let b = bit_cmov!(prob_at!(ALIGN + i as usize));
+                            i += if b == 0 { 1 } else { 2 };
+                            let b = bit_cmov!(prob_at!(ALIGN + i as usize));
+                            i += if b == 0 { 2 } else { 4 };
+                            let b = bit_cmov!(prob_at!(ALIGN + i as usize));
+                            i += if b == 0 { 4 } else { 8 };
+                            let b = bit_cmov!(prob_at!(ALIGN + i as usize));
+                            if b == 0 {
+                                i -= 8;
+                            }
+                            distance |= i;
+                            if distance == 0xFFFF_FFFF {
+                                len = K_MATCH_SPEC_LEN_START;
+                                state -= K_NUM_STATES;
+                                go_copy = false;
+                            }
+                        }
+                    }
+                    if !go_copy {
+                        break;
+                    }
+                    rep3 = rep2;
+                    rep2 = rep1;
+                    rep1 = rep0;
+                    rep0 = distance.wrapping_add(1);
+                    state = if state < K_NUM_STATES + K_NUM_LIT_STATES { K_NUM_LIT_STATES } else { K_NUM_LIT_STATES + 3 };
+                    if distance >= (if check_dic_size == 0 { processed_pos } else { check_dic_size }) {
+                        len += K_MATCH_SPEC_LEN_ERROR_DATA + K_MATCH_MIN_LEN;
+                        break;
+                    }
+                }
+
+                len += K_MATCH_MIN_LEN;
+
+                let rem = limit - dic_pos;
+                if rem == 0 {
+                    break;
+                }
+                let mut cur_len = if rem < len as usize { rem as u32 } else { len };
+                let mut pos = dic_pos.wrapping_sub(rep0 as usize).wrapping_add(if dic_pos < rep0 as usize { dic_buf_size } else { 0 });
+                debug_assert!(pos < dic_buf_size);
+                processed_pos = processed_pos.wrapping_add(cur_len);
+                len -= cur_len;
+                if cur_len as usize <= dic_buf_size - pos {
+                    let dest = dic.add(dic_pos);
+                    let src = dic.add(pos);
+                    let n = cur_len as usize;
+                    debug_assert!(dic_pos + n <= dic_buf_size);
+                    dic_pos += n;
+                    copy_match(dest, src, n);
+                } else {
+                    loop {
+                        *dic.add(dic_pos) = *dic.add(pos);
+                        dic_pos += 1;
+                        pos += 1;
+                        if pos == dic_buf_size {
+                            pos = 0;
+                        }
+                        cur_len -= 1;
+                        if cur_len == 0 {
+                            break;
+                        }
+                    }
+                }
+                debug_assert!(dic_pos >= 1);
+                prev_byte = *dic.add(dic_pos - 1) as u32;
                 if dic_pos < limit && buf < buf_limit {
                     continue;
                 }
                 break;
             }
 
-            range -= bound;
-            code -= bound;
-            *prob = (ttt - (ttt >> K_NUM_MOVE_BITS)) as u16;
+            normalize!();
 
-            let len_probs: usize;
-            let mut go_copy = true;
-            if_bit0!(prob_at!(IS_REP + state as usize), {
-                state += K_NUM_STATES;
-                len_probs = LEN_CODER;
-            }, {
-                if_bit0!(prob_at!(IS_REP_G0 + state as usize), {
-                    let mut short = false;
-                    if_bit0!(prob_at!(IS_REP0_LONG + pos_state + state as usize), {
-                        let mpos = dic_pos.wrapping_sub(rep0 as usize).wrapping_add(if dic_pos < rep0 as usize { dic_buf_size } else { 0 });
-                        debug_assert!(mpos < dic_buf_size && dic_pos < dic_buf_size);
-                        let b = *dic.add(mpos);
-                        *dic.add(dic_pos) = b;
-                        prev_byte = b as u32;
-                        dic_pos += 1;
-                        processed_pos = processed_pos.wrapping_add(1);
-                        state = if state < K_NUM_LIT_STATES { 9 } else { 11 };
-                        short = true;
-                    }, {});
-                    if short {
-                        if dic_pos < limit && buf < buf_limit {
-                            continue;
-                        }
-                        break;
-                    }
-                }, {
-                    let distance;
-                    if_bit0!(prob_at!(IS_REP_G1 + state as usize), {
-                        distance = rep1;
-                    }, {
-                        if_bit0!(prob_at!(IS_REP_G2 + state as usize), {
-                            distance = rep2;
-                        }, {
-                            distance = rep3;
-                            rep3 = rep2;
-                        });
-                        rep2 = rep1;
-                    });
-                    rep1 = rep0;
-                    rep0 = distance;
-                });
-                state = if state < K_NUM_LIT_STATES { 8 } else { 11 };
-                len_probs = REP_LEN_CODER;
-            });
-
-            // ---- length ----
-            if_bit0!(prob_at!(len_probs + LEN_CHOICE), {
-                let base = len_probs + LEN_LOW + pos_state;
-                len = 1;
-                tree_decode_pl!(base, len, 3);
-                len -= 8;
-            }, {
-                if_bit0!(prob_at!(len_probs + LEN_CHOICE2), {
-                    let base = len_probs + LEN_LOW + pos_state + (1 << K_LEN_NUM_LOW_BITS);
-                    len = 1;
-                    tree_decode_pl!(base, len, 3);
-                }, {
-                    let base = len_probs + LEN_HIGH;
-                    len = 1;
-                    tree_decode_pl!(base, len, 8);
-                    len -= 0x100;
-                    len += (K_LEN_NUM_LOW_SYMBOLS * 2) as u32;
-                });
-            });
-
-            if state >= K_NUM_STATES {
-                // ---- distance ----
-                let base = POS_SLOT
-                    + ((if len < K_NUM_LEN_TO_POS_STATES { len } else { K_NUM_LEN_TO_POS_STATES - 1 })
-                        << K_NUM_POS_SLOT_BITS) as usize;
-                let mut distance: u32 = 1;
-                tree_decode_pl!(base, distance, 6);
-                distance -= 0x40;
-                if distance >= K_START_POS_MODEL_INDEX {
-                    let pos_slot = distance;
-                    let mut num_direct_bits = (distance >> 1) - 1;
-                    distance = 2 | (distance & 1);
-                    if pos_slot < K_END_POS_MODEL_INDEX {
-                        distance <<= num_direct_bits;
-                        let mut m: u32 = 1;
-                        distance += 1;
-                        loop {
-                            // REV_BIT_VAR(prob, distance, m)
-                            let b = bit_cmov!(prob_at!(SPEC_POS + distance as usize));
-                            if b == 0 {
-                                distance += m;
-                                m += m;
-                            } else {
-                                m += m;
-                                distance += m;
-                            }
-                            num_direct_bits -= 1;
-                            if num_direct_bits == 0 {
-                                break;
-                            }
-                        }
-                        distance -= m;
-                    } else {
-                        num_direct_bits -= K_NUM_ALIGN_BITS;
-                        loop {
-                            normalize!();
-                            range >>= 1;
-                            code = code.wrapping_sub(range);
-                            let t = 0u32.wrapping_sub(code >> 31);
-                            distance = (distance << 1).wrapping_add(t.wrapping_add(1));
-                            code = code.wrapping_add(range & t);
-                            num_direct_bits -= 1;
-                            if num_direct_bits == 0 {
-                                break;
-                            }
-                        }
-                        distance <<= K_NUM_ALIGN_BITS;
-                        let mut i: u32 = 1;
-                        // REV_BIT_CONST(prob, i, 1/2/4), REV_BIT_LAST(prob, i, 8)
-                        let b = bit_cmov!(prob_at!(ALIGN + i as usize));
-                        i += if b == 0 { 1 } else { 2 };
-                        let b = bit_cmov!(prob_at!(ALIGN + i as usize));
-                        i += if b == 0 { 2 } else { 4 };
-                        let b = bit_cmov!(prob_at!(ALIGN + i as usize));
-                        i += if b == 0 { 4 } else { 8 };
-                        let b = bit_cmov!(prob_at!(ALIGN + i as usize));
-                        if b == 0 {
-                            i -= 8;
-                        }
-                        distance |= i;
-                        if distance == 0xFFFF_FFFF {
-                            len = K_MATCH_SPEC_LEN_START;
-                            state -= K_NUM_STATES;
-                            go_copy = false;
-                        }
-                    }
-                }
-                if !go_copy {
-                    break;
-                }
-                rep3 = rep2;
-                rep2 = rep1;
-                rep1 = rep0;
-                rep0 = distance.wrapping_add(1);
-                state = if state < K_NUM_STATES + K_NUM_LIT_STATES { K_NUM_LIT_STATES } else { K_NUM_LIT_STATES + 3 };
-                if distance >= (if check_dic_size == 0 { processed_pos } else { check_dic_size }) {
-                    len += K_MATCH_SPEC_LEN_ERROR_DATA + K_MATCH_MIN_LEN;
-                    break;
-                }
-            }
-
-            len += K_MATCH_MIN_LEN;
-
-            let rem = limit - dic_pos;
-            if rem == 0 {
-                break;
-            }
-            let mut cur_len = if rem < len as usize { rem as u32 } else { len };
-            let mut pos = dic_pos.wrapping_sub(rep0 as usize).wrapping_add(if dic_pos < rep0 as usize { dic_buf_size } else { 0 });
-            debug_assert!(pos < dic_buf_size);
-            processed_pos = processed_pos.wrapping_add(cur_len);
-            len -= cur_len;
-            if cur_len as usize <= dic_buf_size - pos {
-                let dest = dic.add(dic_pos);
-                let src = dic.add(pos);
-                let n = cur_len as usize;
-                debug_assert!(dic_pos + n <= dic_buf_size);
-                dic_pos += n;
-                copy_match(dest, src, n);
-            } else {
-                loop {
-                    *dic.add(dic_pos) = *dic.add(pos);
-                    dic_pos += 1;
-                    pos += 1;
-                    if pos == dic_buf_size {
-                        pos = 0;
-                    }
-                    cur_len -= 1;
-                    if cur_len == 0 {
-                        break;
-                    }
-                }
-            }
-            debug_assert!(dic_pos >= 1);
-            prev_byte = *dic.add(dic_pos - 1) as u32;
-            if dic_pos < limit && buf < buf_limit {
-                continue;
-            }
-            break;
-        }
-
-        normalize!();
-
-        self.range = range;
-        self.code = code;
-        self.remain_len = len;
-        self.dic_pos = dic_pos;
-        self.processed_pos = processed_pos;
-        self.reps = [rep0, rep1, rep2, rep3];
-        self.state = state;
-        (buf, len < K_MATCH_SPEC_LEN_ERROR_DATA)
+            self.range = range;
+            self.code = code;
+            self.remain_len = len;
+            self.dic_pos = dic_pos;
+            self.processed_pos = processed_pos;
+            self.reps = [rep0, rep1, rep2, rep3];
+            self.state = state;
+            (buf, len < K_MATCH_SPEC_LEN_ERROR_DATA)
         }
     }
 
@@ -840,19 +870,19 @@ impl LzmaDec {
                     state = K_NUM_STATES as usize;
                     len_base = REP_LEN_CODER;
                 }
-                let len;
-                if get_bit!(len_base + LEN_CHOICE) == 0 {
-                    len = tree_decode!(len_base + LEN_LOW + pos_state, 1 << K_LEN_NUM_LOW_BITS);
+
+                let len = if get_bit!(len_base + LEN_CHOICE) == 0 {
+                    tree_decode!(len_base + LEN_LOW + pos_state, 1 << K_LEN_NUM_LOW_BITS)
                 } else if get_bit!(len_base + LEN_CHOICE2) == 0 {
-                    len = tree_decode!(len_base + LEN_LOW + pos_state + (1 << K_LEN_NUM_LOW_BITS), 1 << K_LEN_NUM_LOW_BITS)
-                        + K_LEN_NUM_LOW_SYMBOLS as u32;
+                    tree_decode!(len_base + LEN_LOW + pos_state + (1 << K_LEN_NUM_LOW_BITS), 1 << K_LEN_NUM_LOW_BITS)
+                        + K_LEN_NUM_LOW_SYMBOLS as u32
                 } else {
-                    len = tree_decode!(len_base + LEN_HIGH, 1 << K_LEN_NUM_HIGH_BITS) + (K_LEN_NUM_LOW_SYMBOLS * 2) as u32;
-                }
+                    tree_decode!(len_base + LEN_HIGH, 1 << K_LEN_NUM_HIGH_BITS) + (K_LEN_NUM_LOW_SYMBOLS * 2) as u32
+                };
                 if state < 4 {
                     let base = POS_SLOT
-                        + ((if len < K_NUM_LEN_TO_POS_STATES - 1 { len } else { K_NUM_LEN_TO_POS_STATES - 1 })
-                            << K_NUM_POS_SLOT_BITS) as usize;
+                        + ((if len < K_NUM_LEN_TO_POS_STATES - 1 { len } else { K_NUM_LEN_TO_POS_STATES - 1 }) << K_NUM_POS_SLOT_BITS)
+                            as usize;
                     let pos_slot = tree_decode!(base, 1 << K_NUM_POS_SLOT_BITS);
                     if pos_slot >= K_START_POS_MODEL_INDEX {
                         let mut num_direct_bits = (pos_slot >> 1) - 1;
@@ -1116,11 +1146,8 @@ impl LzmaDec {
                 self.dic_pos = 0;
             }
             let dic_pos = self.dic_pos;
-            let (out_cur, cur_finish) = if out_size > self.dic.len() - dic_pos {
-                (self.dic.len(), FinishMode::Any)
-            } else {
-                (dic_pos + out_size, finish_mode)
-            };
+            let (out_cur, cur_finish) =
+                if out_size > self.dic.len() - dic_pos { (self.dic.len(), FinishMode::Any) } else { (dic_pos + out_size, finish_mode) };
             let r = self.decode_to_dic(out_cur, src, cur_finish);
             src = &src[r.consumed..];
             total.consumed += r.consumed;

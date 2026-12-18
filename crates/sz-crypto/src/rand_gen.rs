@@ -6,8 +6,8 @@
 
 use std::io::Read;
 use std::sync::Mutex;
-use sz_hash::sha256::SHA256_DIGEST_SIZE;
 use sz_hash::Sha256;
+use sz_hash::sha256::SHA256_DIGEST_SIZE;
 
 struct State {
     buff: [u8; SHA256_DIGEST_SIZE],

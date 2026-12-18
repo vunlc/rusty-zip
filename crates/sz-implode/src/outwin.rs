@@ -14,14 +14,7 @@ pub(crate) struct OutWindow<'a> {
 
 impl<'a> OutWindow<'a> {
     pub fn new(size: usize, out: &'a mut dyn Write) -> Self {
-        OutWindow {
-            buf: vec![0u8; size].into_boxed_slice(),
-            pos: 0,
-            stream_pos: 0,
-            over_dict: false,
-            processed: 0,
-            out,
-        }
+        OutWindow { buf: vec![0u8; size].into_boxed_slice(), pos: 0, stream_pos: 0, over_dict: false, processed: 0, out }
     }
 
     /// Total bytes put into the window (GetProcessedSize).

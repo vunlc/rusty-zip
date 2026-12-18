@@ -36,10 +36,6 @@ impl OptionsDialog {
         }
     }
 
-    pub fn page(&self) -> usize {
-        self.page
-    }
-
     fn result(&self) -> FmOptions {
         let mut o = self.opts.clone();
         o.mem_limit_gb = if self.mem_set { self.mem_text.trim().parse::<u32>().ok().filter(|v| *v > 0) } else { None };
@@ -56,7 +52,8 @@ impl OptionsDialog {
             let tab_y = o.y + 7.0;
             let mut x = o.x + 7.0;
             let tab_h = 21.0;
-            let page_rect = Rect::from_min_max(pos2(o.x + 7.0, tab_y + tab_h - 1.0), pos2(full.max.x - 7.0, full.max.y - 7.0 - BYS * DLU_Y - 10.0));
+            let page_rect =
+                Rect::from_min_max(pos2(o.x + 7.0, tab_y + tab_h - 1.0), pos2(full.max.x - 7.0, full.max.y - 7.0 - BYS * DLU_Y - 10.0));
             ui.painter().rect_filled(page_rect, 0.0, WINDOW);
             ui.painter().rect_stroke(page_rect, 0.0, Stroke::new(1.0, BORDER), StrokeKind::Inside);
             for (i, t) in PAGES.iter().enumerate() {
@@ -67,8 +64,14 @@ impl OptionsDialog {
                 } else {
                     Rect::from_min_size(pos2(x, tab_y), vec2(w, tab_h - 1.0))
                 };
-                let resp = ui.interact(r, Id::new(("opt_tab", i)), Sense::click());
-                let fill = if sel { WINDOW } else if resp.hovered() { HOT_BG } else { CHROME };
+                let resp = ui.interact(r, Id::unique(("opt_tab", i)), Sense::click());
+                let fill = if sel {
+                    WINDOW
+                } else if resp.hovered() {
+                    HOT_BG
+                } else {
+                    CHROME
+                };
                 ui.painter().rect_filled(r, 0.0, fill);
                 ui.painter().rect_stroke(r, 0.0, Stroke::new(1.0, BORDER), StrokeKind::Inside);
                 if sel {
@@ -112,7 +115,13 @@ impl OptionsDialog {
                     checkbox(ui, dlu(po, M, M, xc, 10.0), &mut f, "Integrate RustyZip to shell context menu", false);
                     checkbox(ui, dlu(po, M, M + 14.0, xc, 10.0), &mut f, "Cascaded context menu", false);
                     checkbox(ui, dlu(po, M, M + 28.0, xc, 10.0), &mut f, "Icons in context menu", false);
-                    label(ui, dlu(po, M, M + 50.0, xc, 24.0), "Context menu integration is provided by Windows Explorer and is not available on macOS.", egui::Align::Min, false);
+                    label(
+                        ui,
+                        dlu(po, M, M + 50.0, xc, 24.0),
+                        "Context menu integration is provided by Windows Explorer and is not available on macOS.",
+                        egui::Align::Min,
+                        false,
+                    );
                 }
                 2 => {
                     label(ui, dlu(po, M, M, xc, 8.0), "&Working folder", egui::Align::Min, true);
@@ -127,11 +136,18 @@ impl OptionsDialog {
                         me.opts.work_dir_mode = 2;
                     }
                     let spec = me.opts.work_dir_mode == 2;
-                    text_edit(ui, dlu(po, M + M, 62.0, xc - M - M - BXS_DOTS, 14.0), Id::new("work_path"), &mut me.opts.work_dir_path, false, spec);
-                    if button(ui, dlu(po, xs - M - BXS_DOTS, 61.0, BXS_DOTS, BYS), "...", spec, false).clicked() {
-                        if let Some(p) = rfd::FileDialog::new().set_title("Specify a location for temporary archive files.").pick_folder() {
-                            me.opts.work_dir_path = p.to_string_lossy().into_owned();
-                        }
+                    text_edit(
+                        ui,
+                        dlu(po, M + M, 62.0, xc - M - M - BXS_DOTS, 14.0),
+                        Id::unique("work_path"),
+                        &mut me.opts.work_dir_path,
+                        false,
+                        spec,
+                    );
+                    if button(ui, dlu(po, xs - M - BXS_DOTS, 61.0, BXS_DOTS, BYS), "...", spec, false).clicked()
+                        && let Some(p) = rfd::FileDialog::new().set_title("Specify a location for temporary archive files.").pick_folder()
+                    {
+                        me.opts.work_dir_path = p.to_string_lossy().into_owned();
                     }
                     checkbox(ui, dlu(po, M, 86.0, xc, 10.0), &mut me.opts.work_dir_removable_only, "Use for removable drives only", true);
                 }
@@ -144,11 +160,11 @@ impl OptionsDialog {
                             1 => &mut me.opts.editor,
                             _ => &mut me.opts.diff,
                         };
-                        text_edit(ui, dlu(po, M, y + 12.0, xc - M - BXS_DOTS, 14.0), Id::new(("edit_prog", k)), v, false, true);
-                        if button(ui, dlu(po, xs - M - BXS_DOTS, y + 11.0, BXS_DOTS, BYS), "...", true, false).clicked() {
-                            if let Some(p) = rfd::FileDialog::new().set_directory("/Applications").pick_file() {
-                                *v = p.to_string_lossy().into_owned();
-                            }
+                        text_edit(ui, dlu(po, M, y + 12.0, xc - M - BXS_DOTS, 14.0), Id::unique(("edit_prog", k)), v, false, true);
+                        if button(ui, dlu(po, xs - M - BXS_DOTS, y + 11.0, BXS_DOTS, BYS), "...", true, false).clicked()
+                            && let Some(p) = rfd::FileDialog::new().set_directory("/Applications").pick_file()
+                        {
+                            *v = p.to_string_lossy().into_owned();
                         }
                     }
                 }
@@ -162,15 +178,21 @@ impl OptionsDialog {
                     checkbox(ui, dlu(po, M, 78.0, xc, 10.0), &mut o2.alternative_selection, "&Alternative selection mode", true);
                     checkbox(ui, dlu(po, M, 100.0, xc, 10.0), &mut o2.show_system_menu, "Show system &menu", false);
                     checkbox(ui, dlu(po, M, 122.0, xc, 10.0), &mut o2.large_pages, "Use &large memory pages", false);
-                    label(ui, dlu(po, M, 144.0, xc, 8.0), "Maximum amount of RAM memory usage allowed to unpack archives:", egui::Align::Min, true);
+                    label(
+                        ui,
+                        dlu(po, M, 144.0, xc, 8.0),
+                        "Maximum amount of RAM memory usage allowed to unpack archives:",
+                        egui::Align::Min,
+                        true,
+                    );
                     checkbox(ui, dlu(po, M + 10.0, 157.0, 18.0, 10.0), &mut me.mem_set, ":", true);
-                    text_edit(ui, dlu(po, M + 30.0, 156.0, 50.0, 14.0), Id::new("mem_gb"), &mut me.mem_text, false, me.mem_set);
+                    text_edit(ui, dlu(po, M + 30.0, 156.0, 50.0, 14.0), Id::unique("mem_gb"), &mut me.mem_text, false, me.mem_set);
                     label(ui, dlu(po, M + 30.0 + 50.0 + 8.0, 158.0, 40.0, 8.0), "GB", egui::Align::Min, me.mem_set);
                 }
                 _ => {
                     label(ui, dlu(po, M, M, xc, 8.0), "Language:", egui::Align::Min, true);
                     let r = dlu(po, M, M + 12.0, 160.0, 14.0);
-                    crate::widgets::combo(ui, r, Id::new("lang"), &["English (English)".to_string()], Some(0), false);
+                    crate::widgets::combo(ui, r, Id::unique("lang"), &["English (English)".to_string()], Some(0), false);
                 }
             }
             // Buttons: OK Cancel Apply Help (property sheet)

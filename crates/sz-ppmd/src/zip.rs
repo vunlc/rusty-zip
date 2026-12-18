@@ -225,11 +225,7 @@ impl PpmdZipEncProps {
             self.order = 3 + level;
         }
         if self.restor == -1 {
-            self.restor = if level < 7 {
-                PPMD8_RESTORE_METHOD_RESTART as i32
-            } else {
-                PPMD8_RESTORE_METHOD_CUT_OFF as i32
-            };
+            self.restor = if level < 7 { PPMD8_RESTORE_METHOD_RESTART as i32 } else { PPMD8_RESTORE_METHOD_CUT_OFF as i32 };
         }
     }
 
@@ -338,9 +334,7 @@ impl Encoder for PpmdZipEncoder {
         self.ppmd.init(self.props.order as u32, self.props.restor as u32);
 
         {
-            let val = (self.props.order as u32 - 1)
-                + ((self.props.mem_size_mb - 1) << 4)
-                + ((self.props.restor as u32) << 12);
+            let val = (self.props.order as u32 - 1) + ((self.props.mem_size_mb - 1) << 4) + ((self.props.restor as u32) << 12);
             out.push((val & 0xFF) as u8);
             out.push((val >> 8) as u8);
         }

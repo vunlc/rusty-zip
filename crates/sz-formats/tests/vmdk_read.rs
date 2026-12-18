@@ -35,7 +35,7 @@ fn header(flags: u32, version: u32, capacity: u64, desc_off: u64, desc_size: u64
     put32(&mut h, 0x2C, 512);
     put64(&mut h, 0x38, gd_off);
     put64(&mut h, 0x40, overhead);
-    h[0x49..0x4D].copy_from_slice(&[b'\n', b' ', b'\r', b'\n']);
+    h[0x49..0x4D].copy_from_slice(b"\n \r\n");
     put16(&mut h, 0x4D, algo);
     h
 }
@@ -251,7 +251,7 @@ fn descriptor_multi_extent() {
     let (grains, sparse_expect) = sample_grains();
     std::fs::write(dir.path().join("disk-s001.vmdk"), build_sparse(&grains, None)).unwrap();
     let extents = format!(
-        "RW {} FLAT \"disk-flat.bin\" 4\nRW 64 ZERO\nRW {} SPARSE \"disk-s001.vmdk\"",
+        "RW {} FLAT \"disk-flat.bin\" 4\nRW {} SPARSE \"disk-s001.vmdk\"",
         flat.len() / SECTOR,
         grains.len() as u64 * GRAIN_SECTORS
     );
@@ -259,7 +259,6 @@ fn descriptor_multi_extent() {
     let path = dir.path().join("disk.vmdk");
     std::fs::write(&path, &desc).unwrap();
     let mut expect = flat.clone();
-    expect.resize(expect.len() + 64 * SECTOR, 0);
     expect.extend_from_slice(&sparse_expect);
     if let Ok(k) = std::env::var("SZ_KEEP_FIXTURES") {
         for n in ["disk.vmdk", "disk-flat.bin", "disk-s001.vmdk"] {
@@ -267,22 +266,134 @@ fn descriptor_multi_extent() {
         }
     }
     let mut h = open_path(vmdk::arc_info().create, &path).unwrap();
-    assert_eq!(h.archive_property(PropId::NumVolumes).unwrap(), PropValue::U32(3));
+    assert_eq!(h.archive_property(PropId::NumVolumes).unwrap(), PropValue::U32(2));
     let (data, res) = extract(h.as_mut(), None);
     assert_eq!(res.get(&0), Some(&OpResult::Ok));
     assert!(data[&0] == expect);
     check_vs_7zz(&path);
 
+    // A ZERO extent: 7-Zip's Read() returns S_FALSE for extents without a stream, so
+    // extraction reports a data error (faithfully reproduced).
+    let extents0 = format!("RW {} FLAT \"disk-flat.bin\" 4\nRW 64 ZERO", flat.len() / SECTOR);
+    let path0 = dir.path().join("zero.vmdk");
+    std::fs::write(&path0, descriptor("monolithicFlat", "abcdef02", &extents0)).unwrap();
+    let mut h = open_path(vmdk::arc_info().create, &path0).unwrap();
+    assert_eq!(h.item_property(0, PropId::Size).unwrap(), PropValue::U64((flat.len() + 64 * SECTOR) as u64));
+    assert_eq!(test_all(h.as_mut()).get(&0), Some(&OpResult::DataError));
+    if have_7zz() {
+        let (ok, out) = sz_testutil::try_7zz(&["t", "-tVMDK", path0.to_str().unwrap()], None);
+        assert!(!ok && out.contains("Data Error"), "{out}");
+    }
+
     // missing extent file
     std::fs::remove_file(dir.path().join("disk-s001.vmdk")).unwrap();
     let mut h = open_path(vmdk::arc_info().create, &path).unwrap();
     assert_eq!(h.archive_property(PropId::Error).unwrap(), PropValue::Str("Missing volume : disk-s001.vmdk".into()));
-    let r = test_all(h.as_mut());
-    assert_eq!(r.get(&0), Some(&OpResult::Unavailable));
+    assert_eq!(test_all(h.as_mut()).get(&0), Some(&OpResult::DataError));
+    if have_7zz() {
+        let (ok, out) = sz_testutil::try_7zz(&["t", "-tVMDK", path.to_str().unwrap()], None);
+        assert!(!ok && out.contains("Data Error"), "{out}");
+        let (_, out) = sz_testutil::try_7zz(&["l", "-slt", "-tVMDK", path.to_str().unwrap()], None);
+        let slt = parse_slt(&out);
+        assert_eq!(slt.arc.get("ERROR").map(|s| s.as_str()), Some("Missing volume : disk-s001.vmdk"));
+    }
+
+    // truncated FLAT extent: S_OK with 0 bytes and the "unavailable" flag
+    std::fs::write(dir.path().join("disk-flat.bin"), vec![0u8; 4 * SECTOR + 1000]).unwrap();
+    let mut h = open_path(vmdk::arc_info().create, &path0).unwrap();
+    assert_eq!(test_all(h.as_mut()).get(&0), Some(&OpResult::Unavailable));
+    if have_7zz() {
+        let (ok, out) = sz_testutil::try_7zz(&["t", "-tVMDK", path0.to_str().unwrap()], None);
+        assert!(!ok && out.contains("Unavailable data"), "{out}");
+    }
 }
 
 #[test]
 fn not_vmdk() {
     assert!(open_mem(vmdk::arc_info().create, b"KDMV".to_vec()).is_err());
     assert!(open_mem(vmdk::arc_info().create, vec![0u8; 4096]).is_err());
+}
+
+/// Throughput vs reference 7zz (`cargo test --release --test vmdk_read -- --ignored --nocapture`).
+#[test]
+#[ignore]
+fn bench_vs_7zz() {
+    if !have_7zz() {
+        return;
+    }
+    let dir = scratch("vmdk-bench");
+    let n = 4096; // 256 MiB
+    let grains: Vec<Option<Vec<u8>>> = (0..n).map(|i| Some(sz_testutil::gen_data(sz_testutil::DataKind::Text, GRAIN, i as u64))).collect();
+    for (name, img) in [("so.vmdk", build_stream_optimized_big(&grains)), ("sp.vmdk", build_sparse_big(&grains))] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, &img).unwrap();
+        let t = std::time::Instant::now();
+        let mut h = open_path(vmdk::arc_info().create, &path).unwrap();
+        assert!(all_ok(&test_all(h.as_mut())));
+        let ours = t.elapsed();
+        let t = std::time::Instant::now();
+        sz_testutil::run_7zz(&["t", "-tVMDK", path.to_str().unwrap()], None);
+        let theirs = t.elapsed();
+        eprintln!("{name}: {} MiB: ours {ours:?}, 7zz {theirs:?}", (n * GRAIN) >> 20);
+    }
+}
+
+fn build_stream_optimized_big(grains: &[Option<Vec<u8>>]) -> Vec<u8> {
+    // multiple grain tables: reuse the small writer per 512-grain group is not possible, so
+    // build it here.
+    let capacity = grains.len() as u64 * GRAIN_SECTORS;
+    let flags = 1 | (1 << 16) | (1 << 17);
+    let overhead = 128u64;
+    let mut f = header(flags, 3, capacity, 0, 0, u64::MAX, overhead, 1);
+    f.resize(overhead as usize * SECTOR, 0);
+    let mut gts = vec![vec![0u8; 512 * 4]; grains.len().div_ceil(512)];
+    for (i, g) in grains.iter().enumerate() {
+        if let Some(d) = g {
+            let sector = f.len() / SECTOR;
+            put32(&mut gts[i / 512], (i % 512) * 4, sector as u32);
+            let z = zlib(d);
+            let mut gh = vec![0u8; 12];
+            put64(&mut gh, 0, i as u64 * GRAIN_SECTORS);
+            put32(&mut gh, 8, z.len() as u32);
+            f.extend_from_slice(&gh);
+            f.extend_from_slice(&z);
+            pad(&mut f);
+        }
+    }
+    let mut gd = vec![0u8; (gts.len() * 4).div_ceil(SECTOR) * SECTOR];
+    for (k, gt) in gts.iter().enumerate() {
+        f.extend_from_slice(&marker(4, 1));
+        put32(&mut gd, k * 4, (f.len() / SECTOR) as u32);
+        f.extend_from_slice(gt);
+    }
+    f.extend_from_slice(&marker((gd.len() / SECTOR) as u64, 2));
+    let gd_sector = f.len() / SECTOR;
+    f.extend_from_slice(&gd);
+    f.extend_from_slice(&marker(1, 3));
+    f.extend_from_slice(&header(flags, 3, capacity, 0, 0, gd_sector as u64, overhead, 1));
+    f.extend_from_slice(&marker(0, 0));
+    f
+}
+
+fn build_sparse_big(grains: &[Option<Vec<u8>>]) -> Vec<u8> {
+    let capacity = grains.len() as u64 * GRAIN_SECTORS;
+    let num_gt = grains.len().div_ceil(512);
+    let gd = 1u64;
+    let gd_sectors = (num_gt * 4).div_ceil(SECTOR) as u64;
+    let gt0 = gd + gd_sectors;
+    let overhead = (gt0 + num_gt as u64 * 4).div_ceil(GRAIN_SECTORS) * GRAIN_SECTORS;
+    let mut f = header(1, 1, capacity, 0, 0, gd, overhead, 0);
+    f.resize(overhead as usize * SECTOR, 0);
+    for k in 0..num_gt {
+        put32(&mut f, gd as usize * SECTOR + k * 4, (gt0 + k as u64 * 4) as u32);
+    }
+    let mut next = overhead;
+    for (i, g) in grains.iter().enumerate() {
+        if let Some(d) = g {
+            put32(&mut f, gt0 as usize * SECTOR + i * 4, next as u32);
+            f.extend_from_slice(d);
+            next += GRAIN_SECTORS;
+        }
+    }
+    f
 }

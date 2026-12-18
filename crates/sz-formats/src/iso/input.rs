@@ -2,7 +2,7 @@
 
 use super::extents::seconds_since_1601;
 use super::item::*;
-use sz_core::time::{prec, FileTime};
+use sz_core::time::{FileTime, prec};
 use sz_core::{InStreamRef, OpenCallback, Result, SzError};
 
 pub const BLOCK_SIZE: u32 = 1 << 11;
@@ -56,13 +56,7 @@ pub struct DateTime {
 
 impl DateTime {
     pub fn not_specified(&self) -> bool {
-        self.year == 0
-            && self.month == 0
-            && self.day == 0
-            && self.hour == 0
-            && self.minute == 0
-            && self.second == 0
-            && self.gmt_offset == 0
+        self.year == 0 && self.month == 0 && self.day == 0 && self.hour == 0 && self.minute == 0 && self.second == 0 && self.gmt_offset == 0
     }
     pub fn get_file_time(&self) -> Option<FileTime> {
         let v = seconds_since_1601(
@@ -112,8 +106,7 @@ impl BootInitialEntry {
             vendor_spec: [0; 20],
         };
         e.vendor_spec.copy_from_slice(&p[12..32]);
-        let ok = p[5] == 0
-            && (p[0] == boot_entry_id::INITIAL_ENTRY_BOOTABLE || p[0] == boot_entry_id::INITIAL_ENTRY_NOT_BOOTABLE);
+        let ok = p[5] == 0 && (p[0] == boot_entry_id::INITIAL_ENTRY_BOOTABLE || p[0] == boot_entry_id::INITIAL_ENTRY_NOT_BOOTABLE);
         (e, ok)
     }
 
@@ -479,15 +472,7 @@ impl InArchive {
     fn read_recording_date_time(&mut self) -> R<RecordingDateTime> {
         let mut b = [0u8; 7];
         self.read_bytes(&mut b)?;
-        Ok(RecordingDateTime {
-            year: b[0],
-            month: b[1],
-            day: b[2],
-            hour: b[3],
-            minute: b[4],
-            second: b[5],
-            gmt_offset: b[6] as i8,
-        })
+        Ok(RecordingDateTime { year: b[0], month: b[1], day: b[2], hour: b[3], minute: b[4], second: b[5], gmt_offset: b[6] as i8 })
     }
 
     fn read_dir_record(&mut self, len: u32, is_joliet_descriptor: bool) -> R<DirRecord> {
@@ -581,11 +566,11 @@ impl InArchive {
         let dir_size = self.dirs[d].rec.size as u64;
         let mut first_item = true;
         loop {
-            if let Some(cb) = cb {
-                if self.processed_bytes - self.processed_bytes_prev >= (1 << 24) {
-                    self.processed_bytes_prev = self.processed_bytes;
-                    cb.set_completed(self.processed_bytes)?;
-                }
+            if let Some(cb) = cb
+                && self.processed_bytes - self.processed_bytes_prev >= (1 << 24)
+            {
+                self.processed_bytes_prev = self.processed_bytes;
+                cb.open_set_completed(Some(self.num_files), Some(self.processed_bytes))?;
             }
             if self.processed_bytes > self.file_size + (1 << 24) {
                 self.too_big_metadata = true;
@@ -973,7 +958,7 @@ impl InArchive {
         loop {
             let fid = &self.dirs[cur].rec.file_id;
             let mut units = Vec::with_capacity(fid.len() / 2);
-            for c in fid.chunks_exact(2) {
+            for c in fid.as_chunks::<2>().0 {
                 if c[0] == 0 && c[1] == 0 {
                     break;
                 }

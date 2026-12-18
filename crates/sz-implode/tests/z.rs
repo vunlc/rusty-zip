@@ -1,7 +1,7 @@
 use std::process::Command;
 
-use sz_core::codec::decode_to_vec;
 use sz_core::SzError;
+use sz_core::codec::decode_to_vec;
 use sz_implode::{ZDecoder, z};
 use sz_testutil::{DataKind, gen_data};
 
@@ -22,10 +22,7 @@ fn compress(data: &[u8], bits: u32, tag: &str) -> Option<Vec<u8>> {
 #[test]
 fn z_decode_compress_output() {
     let mut n = 0;
-    for (i, k) in [DataKind::Text, DataKind::Mixed, DataKind::Random, DataKind::Zeros, DataKind::Binary]
-        .into_iter()
-        .enumerate()
-    {
+    for (i, k) in [DataKind::Text, DataKind::Mixed, DataKind::Random, DataKind::Zeros, DataKind::Binary].into_iter().enumerate() {
         for &size in &[1usize, 1000, 100_000, 1_000_000] {
             let data = gen_data(k, size, i as u64 * 3 + size as u64);
             for &bits in &[9u32, 10, 12, 13, 16] {
@@ -34,8 +31,7 @@ fn z_decode_compress_output() {
                     return;
                 };
                 let mut d = ZDecoder::new();
-                let out = decode_to_vec(&mut d, &packed, None)
-                    .unwrap_or_else(|e| panic!("{k:?} {size} -b{bits}: {e}"));
+                let out = decode_to_vec(&mut d, &packed, None).unwrap_or_else(|e| panic!("{k:?} {size} -b{bits}: {e}"));
                 assert!(out == data, "Z mismatch {k:?} {size} -b{bits}");
                 // parse-only mode
                 let mut inp: &[u8] = &packed;

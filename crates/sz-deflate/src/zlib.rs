@@ -21,8 +21,8 @@ pub fn adler32_update(adler: u32, mut data: &[u8]) -> u32 {
     while !data.is_empty() {
         let cur = data.len().min(ADLER_LOOP_MAX);
         let (chunk, rest) = data.split_at(cur);
-        let mut it = chunk.chunks_exact(4);
-        for q in &mut it {
+        let (quads, tail) = chunk.as_chunks::<4>();
+        for q in quads {
             a += q[0] as u32;
             b += a;
             a += q[1] as u32;
@@ -32,7 +32,7 @@ pub fn adler32_update(adler: u32, mut data: &[u8]) -> u32 {
             a += q[3] as u32;
             b += a;
         }
-        for &x in it.remainder() {
+        for &x in tail {
             a += x as u32;
             b += a;
         }
@@ -57,7 +57,7 @@ pub fn is_zlib(p: &[u8]) -> bool {
     if (p[1] & 0x20) != 0 {
         return false;
     }
-    (((p[0] as u32) << 8) + p[1] as u32) % 31 == 0
+    (((p[0] as u32) << 8) + p[1] as u32).is_multiple_of(31)
 }
 
 /// IsZlib_3bytes: zlib header plus a plausible first Deflate block header.

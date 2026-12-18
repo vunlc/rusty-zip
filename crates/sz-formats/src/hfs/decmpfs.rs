@@ -152,14 +152,14 @@ pub fn methods_mask_to_prop(methods_mask: u32) -> PropValue {
     let mut s = String::new();
     for (i, name) in METHODS.iter().enumerate() {
         let flag = 1u32 << i;
-        if flags & flag != 0 {
-            if let Some(n) = name {
-                if !s.is_empty() {
-                    s.push(' ');
-                }
-                s.push_str(n);
-                flags &= !flag;
+        if flags & flag != 0
+            && let Some(n) = name
+        {
+            if !s.is_empty() {
+                s.push(' ');
             }
+            s.push_str(n);
+            flags &= !flag;
         }
     }
     if flags != 0 {
@@ -191,9 +191,7 @@ type FResult<T> = std::result::Result<T, Fail>;
 /// Maps a decoder error to S_FALSE (data errors) or a fatal error.
 fn dec_err(e: SzError) -> Fail {
     match e {
-        SzError::Data(_) | SzError::Crc | SzError::UnexpectedEnd | SzError::Headers(_) | SzError::NotArchive => {
-            Fail::False
-        }
+        SzError::Data(_) | SzError::Crc | SzError::UnexpectedEnd | SzError::Headers(_) | SzError::NotArchive => Fail::False,
         e => Fail::Fatal(e),
     }
 }
@@ -344,8 +342,7 @@ impl DecmpfsDecoder {
                     w.write_all(&buf[1..1 + block_size as usize])?;
                 }
             } else {
-                let (in_size, out_size) =
-                    zlib_code(&mut self.zlib, &buf[..size as usize], reb(&mut out), block_size as u64)?;
+                let (in_size, out_size) = zlib_code(&mut self.zlib, &buf[..size as usize], reb(&mut out), block_size as u64)?;
                 if out_size != block_size as u64 {
                     return Err(Fail::False);
                 }

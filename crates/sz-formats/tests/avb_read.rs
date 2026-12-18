@@ -3,7 +3,7 @@
 
 mod img_common;
 use img_common::*;
-use sz_core::{InArchive, OpResult, PropId, PropValue};
+use sz_core::{OpResult, PropId, PropValue};
 use sz_formats::avb;
 
 /// Builds: image data, vbmeta (header + aux block with a hashtree descriptor), padding, footer.
@@ -11,7 +11,7 @@ fn build(data: &[u8], name: &str, auth_size: usize) -> Vec<u8> {
     let mut desc = vec![0u8; 164];
     desc[88..92].copy_from_slice(&(name.len() as u32).to_be_bytes());
     desc.extend_from_slice(name.as_bytes());
-    while desc.len() % 8 != 0 {
+    while !desc.len().is_multiple_of(8) {
         desc.push(0);
     }
     let mut descs = Vec::new();
@@ -27,7 +27,7 @@ fn build(data: &[u8], name: &str, auth_size: usize) -> Vec<u8> {
     descs.extend_from_slice(&(prop.len() as u64).to_be_bytes());
     descs.extend_from_slice(&prop);
     let mut aux = descs.clone();
-    while aux.len() % 64 != 0 {
+    while !aux.len().is_multiple_of(64) {
         aux.push(0);
     }
     let mut hdr = vec![0u8; 256];

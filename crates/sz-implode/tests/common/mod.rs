@@ -186,7 +186,7 @@ pub fn shrink_encode(data: &[u8], clear_every: usize) -> Vec<u8> {
                 }
                 None
             };
-            let force = clear_every != 0 && codes_emitted % clear_every == 0;
+            let force = clear_every != 0 && codes_emitted.is_multiple_of(clear_every);
             if free_slot(&parents, head).is_none() || force {
                 // partial clear: 256, 2
                 emit(&mut w, &mut num_bits, 256);
@@ -438,7 +438,7 @@ pub fn huff_lengths(freqs: &[u32], max_len: u8) -> Vec<u8> {
         let mut nodes: Vec<(u64, Vec<usize>)> = used.iter().map(|&i| (f[i], vec![i])).collect();
         let mut lens = vec![0u8; f.len()];
         while nodes.len() > 1 {
-            nodes.sort_by(|a, b| b.0.cmp(&a.0));
+            nodes.sort_by_key(|n| std::cmp::Reverse(n.0));
             let a = nodes.pop().unwrap();
             let b = nodes.pop().unwrap();
             let mut syms = a.1;
@@ -453,7 +453,7 @@ pub fn huff_lengths(freqs: &[u32], max_len: u8) -> Vec<u8> {
         }
         for x in f.iter_mut() {
             if *x > 0 {
-                *x = (*x + 1) / 2;
+                *x = (*x).div_ceil(2);
             }
         }
     }
@@ -499,19 +499,19 @@ pub fn lz_tokens(data: &[u8], window: usize, min_len: usize, max_len: usize, max
     let mut pos = 0;
     while pos < data.len() {
         let mut best = (0usize, 0usize);
-        if pos + 3 <= data.len() {
-            if let Some(c) = head.get(&[data[pos], data[pos + 1], data[pos + 2]]) {
-                for &cand in c.iter().rev().take(24) {
-                    if pos - cand > window || pos - cand - 1 > max_dist_m1 {
-                        break;
-                    }
-                    let mut l = 0;
-                    while pos + l < data.len() && l < max_len && data[cand + l] == data[pos + l] {
-                        l += 1;
-                    }
-                    if l > best.0 {
-                        best = (l, pos - cand - 1);
-                    }
+        if pos + 3 <= data.len()
+            && let Some(c) = head.get(&[data[pos], data[pos + 1], data[pos + 2]])
+        {
+            for &cand in c.iter().rev().take(24) {
+                if pos - cand > window || pos - cand - 1 > max_dist_m1 {
+                    break;
+                }
+                let mut l = 0;
+                while pos + l < data.len() && l < max_len && data[cand + l] == data[pos + l] {
+                    l += 1;
+                }
+                if l > best.0 {
+                    best = (l, pos - cand - 1);
                 }
             }
         }
@@ -699,7 +699,7 @@ pub fn arj4_encode(data: &[u8]) -> Vec<u8> {
             Tok::Match(len, d) => {
                 // length: w ones (+ terminating zero if w < 7) then w bits
                 let mut wl = 1;
-                while wl < 7 && len >= (1 << (wl + 1)) + 1 {
+                while wl < 7 && len > (1 << (wl + 1)) {
                     wl += 1;
                 }
                 let base = (1u32 << wl) + 1;

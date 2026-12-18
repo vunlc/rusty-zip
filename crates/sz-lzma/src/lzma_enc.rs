@@ -583,12 +583,7 @@ impl LenPriceEnc {
     #[inline(always)]
     fn get(&self, pos_state: u32, len: u32) -> u32 {
         // SAFETY: pos_state < 16 and 2 <= len <= 273.
-        unsafe {
-            *self
-                .prices
-                .get_unchecked(pos_state as usize)
-                .get_unchecked((len - LZMA_MATCH_LEN_MIN) as usize)
-        }
+        unsafe { *self.prices.get_unchecked(pos_state as usize).get_unchecked((len - LZMA_MATCH_LEN_MIN) as usize) }
     }
 
     fn set_prices_3(probs: &[u16], start_price: u32, prices: &mut [u32], pp: &[u32; 128]) {
@@ -612,8 +607,7 @@ impl LenPriceEnc {
             b = price_1(pp, prob);
             let a = price_0(pp, prob);
             let c = b + price_0(pp, enc.low[K_LEN_NUM_LOW_SYMBOLS] as u32);
-            for pos_state in 0..num_pos_states as usize {
-                let prices = &mut self.prices[pos_state];
+            for (pos_state, prices) in self.prices.iter_mut().enumerate().take(num_pos_states as usize) {
                 let pos_state2 = pos_state << (1 + K_LEN_NUM_LOW_BITS);
                 let probs = &enc.low[pos_state2..];
                 Self::set_prices_3(probs, a, &mut prices[..], pp);
@@ -763,6 +757,9 @@ struct Core {
     save_lit_probs: Vec<u16>,
 }
 
+// Created once per encoder; boxing the big variant would add an indirection to every
+// match-finder call in the hot loop.
+#[allow(clippy::large_enum_variant)]
 enum Mf {
     St(MatchFinder),
     Mt(MatchFinderMt),
@@ -909,18 +906,14 @@ impl Core {
         let pp = self.prob_prices;
 
         {
-            let main_len;
-            let num_pairs;
             self.opt_cur = 0;
             self.opt_end = 0;
-            if self.additional_offset == 0 {
+            let (main_len, num_pairs) = if self.additional_offset == 0 {
                 let (l, n) = self.read_match_distances(mf);
-                main_len = l;
-                num_pairs = n;
+                (l, n)
             } else {
-                main_len = self.longest_match_len;
-                num_pairs = self.num_pairs;
-            }
+                (self.longest_match_len, self.num_pairs)
+            };
             let mut num_avail = self.num_avail;
             if num_avail < 2 {
                 self.back_res = MARK_LIT;
@@ -1009,8 +1002,8 @@ impl Core {
             self.opt[0].reps = reps;
 
             // ---------- REP ----------
-            for i in 0..LZMA_NUM_REPS {
-                let mut rep_len = rep_lens[i];
+            for (i, &rep_len0) in rep_lens.iter().enumerate() {
+                let mut rep_len = rep_len0;
                 if rep_len < 2 {
                     continue;
                 }
@@ -1112,29 +1105,21 @@ impl Core {
             let state: u32;
             if cur_opt.len == 1 {
                 let s = self.opt[prev as usize].state as usize;
-                state = if cur_opt.dist == 0 {
-                    K_SHORT_REP_NEXT_STATES[s] as u32
-                } else {
-                    K_LITERAL_NEXT_STATES[s] as u32
-                };
+                state = if cur_opt.dist == 0 { K_SHORT_REP_NEXT_STATES[s] as u32 } else { K_LITERAL_NEXT_STATES[s] as u32 };
             } else {
                 let dist = cur_opt.dist;
-                let st;
-                if cur_opt.extra != 0 {
+
+                let st = if cur_opt.extra != 0 {
                     prev -= cur_opt.extra as u32;
-                    st = if cur_opt.extra == 1 {
+                    if cur_opt.extra == 1 {
                         if (dist as usize) < LZMA_NUM_REPS { K_STATE_REP_AFTER_LIT } else { K_STATE_MATCH_AFTER_LIT }
                     } else {
                         K_STATE_REP_AFTER_LIT
-                    };
+                    }
                 } else {
                     let s = self.opt[prev as usize].state as usize;
-                    st = if (dist as usize) < LZMA_NUM_REPS {
-                        K_REP_NEXT_STATES[s] as u32
-                    } else {
-                        K_MATCH_NEXT_STATES[s] as u32
-                    };
-                }
+                    if (dist as usize) < LZMA_NUM_REPS { K_REP_NEXT_STATES[s] as u32 } else { K_MATCH_NEXT_STATES[s] as u32 }
+                };
                 state = st;
                 let prev_opt = &self.opt[prev as usize];
                 let mut b0 = prev_opt.reps[0];
@@ -1277,8 +1262,8 @@ impl Core {
             let mut start_len = 2u32;
             {
                 // ---------- REP ----------
-                for rep_index in 0..LZMA_NUM_REPS {
-                    let d2 = -(reps[rep_index] as isize);
+                for (rep_index, &rep) in reps.iter().enumerate() {
+                    let d2 = -(rep as isize);
                     unsafe {
                         if rd(data, 0) != rd(data, d2) || rd(data, 1) != rd(data, d2 + 1) {
                             continue;
@@ -1403,8 +1388,7 @@ impl Core {
                         if (dist as usize) < K_NUM_FULL_DISTANCES {
                             p += self.distances_prices[len_norm][dist as usize & (K_NUM_FULL_DISTANCES - 1)];
                         } else {
-                            p += self.pos_slot_prices[len_norm][pos_slot as usize]
-                                + self.align_prices[(dist & K_ALIGN_MASK) as usize];
+                            p += self.pos_slot_prices[len_norm][pos_slot as usize] + self.align_prices[(dist & K_ALIGN_MASK) as usize];
                         }
                         let opt = &mut self.opt[(cur + len) as usize];
                         if p < opt.price {
@@ -1584,8 +1568,8 @@ impl Core {
             }
         }
         data = unsafe { mf.get_pointer_to_current_pos().sub(1) };
-        for i in 0..LZMA_NUM_REPS {
-            let d2 = -(self.pm.reps[i] as isize);
+        for &rep in &self.pm.reps {
+            let d2 = -(rep as isize);
             unsafe {
                 if rd(data, 0) != rd(data, d2) || rd(data, 1) != rd(data, d2 + 1) {
                     continue;
@@ -1772,8 +1756,8 @@ impl Core {
             self.pm.is_rep_g1[i] = K_PROB_INIT_VALUE;
             self.pm.is_rep_g2[i] = K_PROB_INIT_VALUE;
         }
-        for i in 0..K_NUM_LEN_TO_POS_STATES {
-            self.pm.pos_slot_encoder[i].fill(K_PROB_INIT_VALUE);
+        for e in &mut self.pm.pos_slot_encoder {
+            e.fill(K_PROB_INIT_VALUE);
         }
         self.pm.pos_encoders.fill(K_PROB_INIT_VALUE);
         {
@@ -2166,14 +2150,7 @@ impl LzmaEnc {
         let c = &mut self.c;
         c.dict_size = props.dict_size;
         {
-            let mut fb = props.fb as u32;
-            if fb < 5 {
-                fb = 5;
-            }
-            if fb > LZMA_MATCH_LEN_MAX {
-                fb = LZMA_MATCH_LEN_MAX;
-            }
-            c.num_fast_bytes = fb;
+            c.num_fast_bytes = (props.fb as u32).clamp(5, LZMA_MATCH_LEN_MAX);
         }
         c.lc = props.lc as u32;
         c.lp = props.lp as u32;
@@ -2206,20 +2183,25 @@ impl LzmaEnc {
         self.mf_expected_data_size = expected_data_size;
     }
 
+    /// The expected data size set by [`set_data_size`](Self::set_data_size) (`u64::MAX` if unknown).
+    pub fn data_size(&self) -> u64 {
+        self.mf_expected_data_size
+    }
+
     /// `LzmaEnc_WriteProperties`.
     pub fn write_properties(&self) -> [u8; LZMA_PROPS_SIZE] {
         let c = &self.c;
         let dict_size = c.dict_size;
         let mut props = [0u8; 5];
         props[0] = ((c.pb * 5 + c.lp) * 9 + c.lc) as u8;
-        let v: u32;
-        if dict_size >= (1 << 21) {
+
+        let v: u32 = if dict_size >= (1 << 21) {
             let k_dict_mask = (1u32 << 20) - 1;
             let mut w = dict_size.wrapping_add(k_dict_mask) & !k_dict_mask;
             if w < dict_size {
                 w = dict_size;
             }
-            v = w;
+            w
         } else {
             let mut i = 11 * 2;
             let mut w;
@@ -2230,8 +2212,8 @@ impl LzmaEnc {
                     break;
                 }
             }
-            v = w;
-        }
+            w
+        };
         props[1..5].copy_from_slice(&v.to_le_bytes());
         props
     }
@@ -2325,13 +2307,7 @@ impl LzmaEnc {
             };
             mt.release_stream();
             {
-                let s = (
-                    self.mf_bt_mode,
-                    self.mf_num_hash_bytes,
-                    self.mf_num_hash_out_bits,
-                    self.mf_cut_value,
-                    self.mf_expected_data_size,
-                );
+                let s = (self.mf_bt_mode, self.mf_num_hash_bytes, self.mf_num_hash_out_bits, self.mf_cut_value, self.mf_expected_data_size);
                 let m = mt.mf_mut();
                 m.bt_mode = s.0;
                 m.num_hash_bytes = s.1;
@@ -2343,7 +2319,17 @@ impl LzmaEnc {
                     // SAFETY: the memory lives until encoding finishes (caller contract of
                     // the encode functions, which hold the borrow).
                     EncInput::Mem(d) => unsafe { m.set_direct_input(d.as_ptr(), d.len()) },
-                    EncInput::Stream(_) => m.clear_stream(),
+                    EncInput::Stream(_) => {
+                        // A memory encode before this one left the finder in direct-input mode
+                        // (LzmaEnc_MemPrepare sets directInput; the C stream path never clears
+                        // it, as 7-Zip does not mix both on one encoder object). Switch back to
+                        // stream mode (MatchFinder_SET_STREAM clears directInput); the real
+                        // stream is attached by `mt.set_stream` below.
+                        let mut none = std::io::empty();
+                        // SAFETY: the reader is forgotten by `clear_stream` right away.
+                        unsafe { m.set_stream(&mut none) };
+                        m.clear_stream();
+                    }
                 }
             }
             mt.create(dict_size, before_size, num_fast_bytes, LZMA_MATCH_LEN_MAX + 1)?;
@@ -2402,12 +2388,8 @@ impl LzmaEnc {
 
     fn run_block(&mut self, max_pack_size: u32, max_unpack_size: u32) -> EncRes {
         match &mut self.mf {
-            Mf::St(m) => self.c.code_one_block(m, max_pack_size, max_unpack_size, &|m: &MatchFinder| {
-                (false, m.has_error())
-            }),
-            Mf::Mt(m) => self.c.code_one_block(m, max_pack_size, max_unpack_size, &|m: &MatchFinderMt| {
-                (m.failure(), m.has_error())
-            }),
+            Mf::St(m) => self.c.code_one_block(m, max_pack_size, max_unpack_size, &|m: &MatchFinder| (false, m.has_error())),
+            Mf::Mt(m) => self.c.code_one_block(m, max_pack_size, max_unpack_size, &|m: &MatchFinderMt| (m.failure(), m.has_error())),
             Mf::None => EncRes::Fail,
         }
     }
@@ -2433,13 +2415,7 @@ impl LzmaEnc {
 
     /// `LzmaEnc_CodeOneMemBlock`. Writes at most `dest.len()` bytes; returns
     /// (result, bytes written, unpack size).
-    pub fn code_one_mem_block(
-        &mut self,
-        re_init: bool,
-        dest: &mut [u8],
-        desired_pack_size: u32,
-        unpack_size: u32,
-    ) -> (EncRes, usize, u32) {
+    pub fn code_one_mem_block(&mut self, re_init: bool, dest: &mut [u8], desired_pack_size: u32, unpack_size: u32) -> (EncRes, usize, u32) {
         let c = &mut self.c;
         c.write_end_mark = false;
         c.finished = false;
@@ -2478,11 +2454,11 @@ impl LzmaEnc {
             if self.c.finished {
                 break;
             }
-            if let Some(p) = progress {
-                if let Err(e) = p.progress(self.c.now_pos64, self.c.rc.get_processed()) {
-                    res = Err(e);
-                    break;
-                }
+            if let Some(p) = progress
+                && let Err(e) = p.progress(self.c.now_pos64, self.c.rc.get_processed())
+            {
+                res = Err(e);
+                break;
             }
         }
         self.finish();

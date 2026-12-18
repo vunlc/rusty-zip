@@ -14,13 +14,16 @@ sz-implode.workspace = true
 sz-lzma.workspace = true
 sz-ppmd.workspace = true
 sz-zstd.workspace = true
+sz-xz.workspace = true
 sz-codecs.workspace = true
 sz-filters.workspace = true
 sz-lzx.workspace = true
 rayon.workspace = true
 crossbeam-channel.workspace = true
 sz-lzfse.workspace = true
+sz-rar.workspace = true
 
 [dev-dependencies]
+sz-lzfind.workspace = true
 sz-testutil = { path = "../sz-testutil" }
 tempfile.workspace = true

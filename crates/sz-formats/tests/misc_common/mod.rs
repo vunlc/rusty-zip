@@ -10,11 +10,21 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
-use sz_core::time::{prec, TICKS_PER_SEC};
-use sz_core::{
-    AskMode, ExtractCallback, InArchive, InStreamRef, OpResult, OpenCallback, Progress, PropId, PropValue, Result,
-    SzError,
-};
+use sz_core::time::{TICKS_PER_SEC, prec};
+use sz_core::{AskMode, ExtractCallback, InArchive, InStreamRef, OpResult, OpenCallback, Progress, PropId, PropValue, Result, SzError};
+
+static LOCAL_TIME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Switches listings to local time: 7zz runs with the inherited time zone and our times are
+/// printed with the current local bias (as 7-Zip's FileTimeToLocalFileTime does). Needed for
+/// formats storing DOS (local) times, which handlers convert with the process time zone.
+pub fn set_local_time_mode(v: bool) {
+    LOCAL_TIME.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn local_mode() -> bool {
+    LOCAL_TIME.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 pub fn have_7zz() -> bool {
     if sz_testutil::reference_7zz().is_none() {
@@ -95,11 +105,7 @@ impl ExtractCallback for MemExtract {
 }
 
 /// Extracts (or tests) the given items; returns index -> data and index -> result.
-pub fn extract(
-    h: &mut dyn InArchive,
-    indices: Option<&[u32]>,
-    test: bool,
-) -> (BTreeMap<u32, Vec<u8>>, BTreeMap<u32, OpResult>) {
+pub fn extract(h: &mut dyn InArchive, indices: Option<&[u32]>, test: bool) -> (BTreeMap<u32, Vec<u8>>, BTreeMap<u32, OpResult>) {
     let cb = MemExtract { data: Mutex::new(BTreeMap::new()), results: Mutex::new(BTreeMap::new()) };
     h.extract(indices, test, &cb).unwrap();
     let d = cb.data.lock().unwrap().clone();
@@ -130,6 +136,12 @@ pub fn is_dir(h: &dyn InArchive, i: u32) -> bool {
 
 /// ConvertUtcFileTimeToString2 in UTC without 'Z'.
 fn time_utc(ticks: u64, ns100: u32, level: i32) -> String {
+    let ticks = if local_mode() {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        (ticks as i64 + sz_core::time::local_offset_secs(now) * TICKS_PER_SEC as i64) as u64
+    } else {
+        ticks
+    };
     let secs = (ticks / TICKS_PER_SEC) as i64 - 11_644_473_600;
     let days = secs.div_euclid(86400);
     let rem = secs.rem_euclid(86400);
@@ -337,7 +349,12 @@ fn parse_fields(lines: &mut std::iter::Peekable<std::str::Lines<'_>>, stop_at_bl
 
 pub fn run_7zz_utc(args: &[&str]) -> (bool, String) {
     let exe = sz_testutil::reference_7zz().expect("reference 7zz missing");
-    let out = Command::new(exe).args(args).env("TZ", "UTC").output().expect("run 7zz");
+    let mut c = Command::new(exe);
+    c.args(args);
+    if !local_mode() {
+        c.env("TZ", "UTC");
+    }
+    let out = c.output().expect("run 7zz");
     let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
     s.push_str(&String::from_utf8_lossy(&out.stderr));
     (out.status.success(), s)
@@ -380,11 +397,18 @@ pub fn ref_listing(path: &Path, arc_type: Option<&str>) -> RefListing {
 /// user-defined property names sz-core can't express). Panics with a diff on mismatch.
 pub fn assert_listing_eq(h: &dyn InArchive, path: &Path, arc_type: Option<&str>, ignore: &[&str]) {
     let r = ref_listing(path, arc_type);
-    let keep = |f: &Fields| -> Fields {
-        f.iter().filter(|(n, _)| !ignore.contains(&n.as_str())).cloned().collect()
-    };
-    let ref_arc: Fields =
-        keep(&r.arc).into_iter().filter(|(n, _)| n != "Path" && n != "Type" && !n.starts_with("ERROR") && !n.starts_with("WARNING")).collect();
+    let keep = |f: &Fields| -> Fields { f.iter().filter(|(n, _)| !ignore.contains(&n.as_str())).cloned().collect() };
+    let ref_arc: Fields = keep(&r.arc)
+        .into_iter()
+        .filter(|(n, _)| n != "Path" && n != "Type" && !n.starts_with("ERROR") && !n.starts_with("WARNING"))
+        .collect();
+    // "Tail Size" is printed by the UI layer (file size - physical size): check it that way.
+    if let Some((_, tail)) = r.arc.iter().find(|(n, _)| n == "Tail Size") {
+        let len = std::fs::metadata(path).unwrap().len();
+        let phy = h.archive_property(PropId::PhySize).ok().and_then(|v| v.as_u64()).unwrap_or(0);
+        assert_eq!(tail.parse::<u64>().unwrap(), len - phy, "tail size");
+    }
+    let ref_arc: Fields = ref_arc.into_iter().filter(|(n, _)| n != "Tail Size").collect();
     let our_arc = keep(&our_arc_props(h));
     assert_eq!(our_arc, ref_arc, "archive props differ; 7zz output:\n{}", r.raw);
     let ours: Vec<Fields> = our_items(h).iter().map(keep).collect();
@@ -460,4 +484,66 @@ pub fn text_bytes(len: usize, seed: u64) -> Vec<u8> {
 
 pub fn sz_err_is_not_arc(e: &SzError) -> bool {
     matches!(e, SzError::NotArchive)
+}
+
+/// Times `f` (best of `n` runs), in seconds.
+pub fn time_best<T>(n: usize, mut f: impl FnMut() -> T) -> f64 {
+    let mut best = f64::MAX;
+    for _ in 0..n {
+        let t = std::time::Instant::now();
+        std::hint::black_box(f());
+        best = best.min(t.elapsed().as_secs_f64());
+    }
+    best
+}
+
+/// Opens `path` with `create` and tests all items (no output) — what `7zz t` does.
+pub fn open_and_test(create: fn() -> Box<dyn InArchive>, path: &Path) -> BTreeMap<u32, OpResult> {
+    let mut h = open_file(create(), path).unwrap();
+    extract(&mut *h, None, true).1
+}
+
+/// Prints a benchmark line comparing our open+test time with `7zz t` on the same file.
+pub fn bench_vs_7zz(label: &str, create: fn() -> Box<dyn InArchive>, path: &Path, out_bytes: u64) {
+    let ours = time_best(3, || {
+        let r = open_and_test(create, path);
+        assert!(all_ok(&r), "{r:?}");
+    });
+    let mb = out_bytes as f64 / 1e6;
+    let mut line = format!("{label}: ours {:.3}s ({:.0} MB/s)", ours, mb / ours);
+    if have_7zz() {
+        let exe = sz_testutil::reference_7zz().unwrap();
+        let theirs = time_best(3, || {
+            let o = Command::new(&exe).args(["t", path.to_str().unwrap()]).output().unwrap();
+            assert!(o.status.success());
+        });
+        line.push_str(&format!(", 7zz t {:.3}s ({:.0} MB/s)", theirs, mb / theirs));
+    }
+    eprintln!("{line}");
+}
+
+/// The handler's property layouts (kArcProps / kProps order) list exactly the standard ids of
+/// `archive_prop_ids` / `item_prop_ids`, in order, and every user-defined property the handler
+/// reports (for the archive and for item `item`) has a slot. Returns the user slot names
+/// (archive, item).
+pub fn check_prop_layouts(h: &dyn sz_core::InArchive, item: Option<u32>) -> (Vec<&'static str>, Vec<&'static str>) {
+    use sz_core::PropSlot;
+    fn split(l: &[PropSlot]) -> (Vec<sz_core::PropId>, Vec<&'static str>) {
+        let std = l.iter().filter_map(|s| if let PropSlot::Std(p) = s { Some(*p) } else { None }).collect();
+        let user = l.iter().filter_map(|s| if let PropSlot::User(n) = s { Some(*n) } else { None }).collect();
+        (std, user)
+    }
+    let (std_a, user_a) = split(&h.archive_prop_layout());
+    assert_eq!(std_a, h.archive_prop_ids(), "archive layout vs archive_prop_ids");
+    for (n, _) in h.user_archive_props() {
+        assert!(user_a.contains(&n), "archive user prop {n} has no slot in {user_a:?}");
+    }
+    let (std_i, user_i) = split(&h.item_prop_layout());
+    assert_eq!(std_i, h.item_prop_ids(), "item layout vs item_prop_ids");
+    if let Some(i) = item {
+        for (n, _) in h.user_item_props(i) {
+            assert!(user_i.contains(&n), "item user prop {n} has no slot in {user_i:?}");
+        }
+    }
+    (user_a, user_i)
 }

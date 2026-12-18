@@ -1,7 +1,7 @@
 //! Port of 7z2606-src/CPP/7zip/Archive/Tar/TarOut.{h,cpp}: COutArchive (ustar / GNU long
 //! name / pax header writer).
 
-use super::item::header::{self, link_flag as lf, NAME_SIZE, PREFIX_SIZE, RECORD_SIZE};
+use super::item::header::{self, NAME_SIZE, PREFIX_SIZE, RECORD_SIZE, link_flag as lf};
 use super::item::{Item, PaxTime, PaxTimeRemoveZeroMode, TimeOptions};
 use crate::common::crc::crc32;
 use std::io::SeekFrom;
@@ -352,16 +352,10 @@ impl<'a> TarOutArchive<'a> {
 
             let mtime = &item.pax_times.mtime;
             if mtime.is_defined() {
-                let mut need_pax = false;
-                if zero_mtime {
-                    need_pax = true;
-                } else if self.time_options.num_digits_max > 0
-                    && (mtime.ns != 0
-                        || (mtime.num_digits != 0
-                            && self.time_options.remove_zero_mode == PaxTimeRemoveZeroMode::DontRemoveZero))
-                {
-                    need_pax = true;
-                }
+                let need_pax = zero_mtime
+                    || (self.time_options.num_digits_max > 0
+                        && (mtime.ns != 0
+                            || (mtime.num_digits != 0 && self.time_options.remove_zero_mode == PaxTimeRemoveZeroMode::DontRemoveZero)));
                 if need_pax {
                     add_pax_time(&mut s, "mtime", mtime, &self.time_options);
                 }

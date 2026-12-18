@@ -23,11 +23,11 @@ impl CopyCoder {
 }
 
 fn report(progress: Option<&dyn CoderProgress>, total: u64, last: &mut u64) -> Result<()> {
-    if let Some(p) = progress {
-        if total - *last >= 1 << 22 {
-            *last = total;
-            p.progress(total, total)?;
-        }
+    if let Some(p) = progress
+        && total - *last >= 1 << 22
+    {
+        *last = total;
+        p.progress(total, total)?;
     }
     Ok(())
 }

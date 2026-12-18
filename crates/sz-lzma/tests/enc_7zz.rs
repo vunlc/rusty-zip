@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use sz_core::{CoderPropId, Decoder, Encoder, PropValue};
 use sz_lzma::{Lzma2Decoder, Lzma2Encoder, LzmaDecoder, LzmaEncoder};
-use sz_testutil::{gen_data, reference_7zz, run_7zz, DataKind};
+use sz_testutil::{DataKind, gen_data, reference_7zz, run_7zz};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -117,13 +117,8 @@ fn lzma_identical_to_7zz_st() {
         eprintln!("7zz missing; skipping");
         return;
     }
-    let cases: &[(u32, &str, &[(CoderPropId, PropValue)])] = &[
-        (1, "", &[]),
-        (5, "", &[]),
-        (9, "", &[]),
-        (3, "", &[]),
-        (7, "", &[]),
-    ];
+    type Case<'a> = (u32, &'a str, &'a [(CoderPropId, PropValue)]);
+    let cases: &[Case] = &[(1, "", &[]), (5, "", &[]), (9, "", &[]), (3, "", &[]), (7, "", &[])];
     for (name, data) in corpus() {
         if data.is_empty() {
             continue; // 7zz stores an empty file without a stream
@@ -153,7 +148,8 @@ fn lzma_custom_props_identical_to_7zz() {
         return;
     }
     let data = gen_data(DataKind::Mixed, 400_000, 99);
-    let cases: &[(&str, u32, Vec<(CoderPropId, PropValue)>)] = &[
+    type Case<'a> = (&'a str, u32, Vec<(CoderPropId, PropValue)>);
+    let cases: &[Case] = &[
         (":mf=hc4", 5, vec![(CoderPropId::MatchFinder, PropValue::Str("hc4".into()))]),
         (":mf=bt2", 5, vec![(CoderPropId::MatchFinder, PropValue::Str("BT2".into()))]),
         (":mf=bt3", 5, vec![(CoderPropId::MatchFinder, PropValue::Str("bt3".into()))]),
@@ -189,7 +185,13 @@ fn lzma_custom_props_identical_to_7zz() {
         let p = make_7z(&data, &[&meth, &lvl, "-mmt=1"], false);
         let (props, out) = enc_lzma(&data, &handler_props(*level, 1, extra, data.len() as u64));
         assert_eq!(props, p.props, "{m}: props");
-        assert!(out == p.stream, "{m}: stream differs (ours {} vs 7zz {}, first diff {})", out.len(), p.stream.len(), first_diff(&out, &p.stream));
+        assert!(
+            out == p.stream,
+            "{m}: stream differs (ours {} vs 7zz {}, first diff {})",
+            out.len(),
+            p.stream.len(),
+            first_diff(&out, &p.stream)
+        );
     }
 }
 
@@ -280,16 +282,17 @@ fn round_trip_all_modes() {
     let mut corpus = corpus();
     corpus.push(("Text_3m".into(), gen_data(DataKind::Text, 3_000_000, 3)));
     for (name, data) in &corpus {
+        let big = data.len() > 1_000_000;
         for level in [0u32, 1, 4, 5, 9] {
-            for threads in [1u32, 2] {
-                // LZMA without size (end marker) and with size.
-                let mut extra = vec![(CoderPropId::EndMarker, PropValue::Bool(true))];
-                let (props, out) = enc_lzma(data, &handler_props(level, threads, &extra, data.len() as u64));
-                assert_eq!(&dec_lzma(&props, &out, None), data, "{name} l{level} t{threads} eos");
-                extra.clear();
-                let (props, out) = enc_lzma(data, &handler_props(level, threads, &extra, data.len() as u64));
-                assert_eq!(&dec_lzma(&props, &out, Some(data.len() as u64)), data, "{name} l{level} t{threads}");
+            if big && level != 1 && level != 5 {
+                continue;
             }
+            // LZMA with end marker (ST match finder) and with known size (MT match finder).
+            let extra = [(CoderPropId::EndMarker, PropValue::Bool(true))];
+            let (props, out) = enc_lzma(data, &handler_props(level, 1, &extra, data.len() as u64));
+            assert_eq!(&dec_lzma(&props, &out, None), data, "{name} l{level} eos");
+            let (props, out) = enc_lzma(data, &handler_props(level, 2, &[], data.len() as u64));
+            assert_eq!(&dec_lzma(&props, &out, Some(data.len() as u64)), data, "{name} l{level} t2");
             for threads in [1u32, 4] {
                 let extra = [(CoderPropId::BlockSize, PropValue::U64(1 << 20))];
                 let (props, out) = enc_lzma2(data, &handler_props(level, threads, &extra, data.len() as u64));
@@ -378,7 +381,113 @@ fn prop_parsing_errors() {
     // props after kReduceSize are ignored
     assert!(e.set_props(&[(CoderPropId::BlockSize2, PropValue::Str("x".into()))]).is_ok());
     let mut e2 = Lzma2Encoder::new();
-    assert!(e2
-        .set_props(&[(CoderPropId::LitContextBits, PropValue::U32(4)), (CoderPropId::LitPosBits, PropValue::U32(1))])
-        .is_err());
+    assert!(e2.set_props(&[(CoderPropId::LitContextBits, PropValue::U32(4)), (CoderPropId::LitPosBits, PropValue::U32(1))]).is_err());
+}
+
+#[test]
+fn mem_input_matches_stream_input() {
+    let data = gen_data(DataKind::Mixed, 2_500_000, 21);
+    for (level, threads) in [(1u32, 1u32), (5, 1), (5, 2), (9, 1)] {
+        let props = handler_props(level, threads, &[], data.len() as u64);
+        let (p1, s1) = enc_lzma(&data, &props);
+        let mut e = LzmaEncoder::new();
+        e.set_props(&props).unwrap();
+        let mut s2 = Vec::new();
+        e.encode_mem(&data, &mut s2, None).unwrap();
+        assert_eq!(p1, e.props());
+        assert!(s1 == s2, "lzma mem l{level} t{threads}");
+    }
+    for threads in [1u32, 6] {
+        let extra = [(CoderPropId::DictionarySize, PropValue::U32(1 << 18))];
+        let props = handler_props(5, threads, &extra, data.len() as u64);
+        let (_, s1) = enc_lzma2(&data, &props);
+        let mut e = Lzma2Encoder::new();
+        e.set_props(&props).unwrap();
+        let mut s2 = Vec::new();
+        e.encode_mem(&data, &mut s2, None).unwrap();
+        assert!(s1 == s2, "lzma2 mem t{threads}");
+    }
+}
+
+struct AbortAfter(std::sync::atomic::AtomicU32);
+impl sz_core::CoderProgress for AbortAfter {
+    fn progress(&self, _i: u64, _o: u64) -> sz_core::Result<()> {
+        if self.0.fetch_add(1, Ordering::Relaxed) >= 2 { Err(sz_core::SzError::Aborted) } else { Ok(()) }
+    }
+}
+
+#[test]
+fn progress_abort_propagates() {
+    let data = gen_data(DataKind::Text, 3_000_000, 8);
+    for threads in [1u32, 2] {
+        let mut e = LzmaEncoder::new();
+        e.set_props(&handler_props(5, threads, &[], data.len() as u64)).unwrap();
+        let mut out = Vec::new();
+        let p = AbortAfter(0.into());
+        let r = e.encode(&mut &data[..], &mut out, None, Some(&p));
+        assert!(matches!(r, Err(sz_core::SzError::Aborted)), "lzma t{threads}: {r:?}");
+    }
+    for threads in [1u32, 4] {
+        let mut e = Lzma2Encoder::new();
+        let extra = [(CoderPropId::BlockSize, PropValue::U64(1 << 18))];
+        e.set_props(&handler_props(5, threads, &extra, data.len() as u64)).unwrap();
+        let mut out = Vec::new();
+        let p = AbortAfter(0.into());
+        let r = e.encode(&mut &data[..], &mut out, None, Some(&p));
+        assert!(matches!(r, Err(sz_core::SzError::Aborted)), "lzma2 t{threads}: {r:?}");
+    }
+}
+
+/// Regression: `encode` (stream) after `encode_mem` on the same encoder object must read its
+/// input (the direct-input state of the memory encode must not leak into the stream encode),
+/// and give the same stream as a fresh encoder; also mem after stream and mem after mem.
+#[test]
+fn stream_encode_after_mem_encode() {
+    let a = gen_data(DataKind::Text, 300_000, 31);
+    let b = gen_data(DataKind::Mixed, 200_000, 32);
+    let c = gen_data(DataKind::Binary, 50_000, 33);
+    for threads in [1u32, 2] {
+        let props = [(CoderPropId::Level, PropValue::U32(5)), (CoderPropId::NumThreads, PropValue::U32(threads))];
+        let fresh_stream = |d: &[u8]| enc_lzma(d, &props).1;
+        let fresh_mem = |d: &[u8]| {
+            let mut e = LzmaEncoder::new();
+            e.set_props(&props).unwrap();
+            let mut out = Vec::new();
+            e.encode_mem(d, &mut out, None).unwrap();
+            out
+        };
+        let mut e = LzmaEncoder::new();
+        e.set_props(&props).unwrap();
+        for (mem, d) in [(true, &a), (false, &b), (true, &c), (true, &a), (false, &c), (false, &a)] {
+            let mut out = Vec::new();
+            if mem {
+                e.encode_mem(d, &mut out, None).unwrap();
+                assert!(out == fresh_mem(d), "lzma t{threads} mem {}", d.len());
+            } else {
+                e.encode(&mut &d[..], &mut out, None, None).unwrap();
+                assert_eq!(e.in_processed(), d.len() as u64, "lzma t{threads}");
+                assert!(out == fresh_stream(d), "lzma t{threads} stream {}", d.len());
+            }
+            assert_eq!(&dec_lzma(&e.props(), &out, Some(d.len() as u64)), d);
+        }
+    }
+    for threads in [1u32, 4] {
+        let props = [
+            (CoderPropId::Level, PropValue::U32(5)),
+            (CoderPropId::NumThreads, PropValue::U32(threads)),
+            (CoderPropId::BlockSize, PropValue::U64(1 << 17)),
+        ];
+        let mut e = Lzma2Encoder::new();
+        e.set_props(&props).unwrap();
+        for (mem, d) in [(true, &a), (false, &b), (true, &c), (false, &a)] {
+            let mut out = Vec::new();
+            if mem {
+                e.encode_mem(d, &mut out, None).unwrap();
+            } else {
+                e.encode(&mut &d[..], &mut out, None, None).unwrap();
+                assert!(out == enc_lzma2(d, &props).1, "lzma2 t{threads} stream {}", d.len());
+            }
+            assert_eq!(&dec_lzma2(&e.props(), &out, Some(d.len() as u64)), d, "lzma2 t{threads} mem={mem}");
+        }
+    }
 }

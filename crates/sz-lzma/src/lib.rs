@@ -12,8 +12,8 @@ pub use decoder::{Lzma2Decoder, LzmaDecoder};
 pub use lzma_alone::LzmaAloneHeader;
 
 // ---- encoder side ----
-pub mod lzma_enc;
 pub mod encoder;
 pub mod lzma2_enc;
+pub mod lzma_enc;
 pub mod mtcoder;
 pub use encoder::{Lzma2Encoder, LzmaEncoder};

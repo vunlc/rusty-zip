@@ -3,9 +3,7 @@
 //! `-snl` symbolic links, `-x` / `-i` filters) and the sorted archive list for `-ai`.
 
 use crate::ui::{DirItemsStat, DirItemsUi};
-use crate::wildcard::{
-    check_path_to_root, compare_file_names, does_name_contain_wildcard, Censor, CensorNode, CensorPathMode,
-};
+use crate::wildcard::{Censor, CensorNode, CensorPathMode, check_path_to_root, compare_file_names, does_name_contain_wildcard};
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -30,12 +28,15 @@ pub struct FileInfo {
     pub dev: u64,
     pub ino: u64,
     pub nlink: u64,
+    /// st_rdev (device numbers of character / block devices).
+    pub rdev: u64,
 }
 
 const S_IFMT: u32 = 0o170000;
 const S_IFDIR: u32 = 0o040000;
 const S_IFLNK: u32 = 0o120000;
 const S_IFBLK: u32 = 0o060000;
+const S_IFCHR: u32 = 0o020000;
 
 /// Get_WinAttribPosix_From_PosixMode.
 pub fn win_attrib_posix_from_posix_mode(mode: u32) -> u32 {
@@ -63,6 +64,7 @@ impl FileInfo {
             dev: md.dev(),
             ino: md.ino(),
             nlink: md.nlink(),
+            rdev: md.rdev(),
         }
     }
 
@@ -82,6 +84,89 @@ impl FileInfo {
     }
     pub fn is_posix_link(&self) -> bool {
         self.mode & S_IFMT == S_IFLNK
+    }
+    /// S_ISCHR || S_ISBLK.
+    pub fn is_device(&self) -> bool {
+        let t = self.mode & S_IFMT;
+        t == S_IFCHR || t == S_IFBLK
+    }
+    /// major(st_rdev) / minor(st_rdev) of a character / block device.
+    pub fn device_numbers(&self) -> Option<(u32, u32)> {
+        self.is_device().then(|| (dev_major(self.rdev), dev_minor(self.rdev)))
+    }
+}
+
+/// major(): <sys/types.h> encoding of `dev_t` (macOS: 8 bit major / 24 bit minor; Linux glibc).
+#[cfg(target_os = "macos")]
+fn dev_major(d: u64) -> u32 {
+    ((d >> 24) & 0xFF) as u32
+}
+#[cfg(target_os = "macos")]
+fn dev_minor(d: u64) -> u32 {
+    (d & 0xFF_FFFF) as u32
+}
+#[cfg(not(target_os = "macos"))]
+fn dev_major(d: u64) -> u32 {
+    (((d >> 32) & 0xFFFF_F000) | ((d >> 8) & 0xFFF)) as u32
+}
+#[cfg(not(target_os = "macos"))]
+fn dev_minor(d: u64) -> u32 {
+    (((d >> 12) & 0xFFFF_FF00) | (d & 0xFF)) as u32
+}
+
+/// CUInt32_ToString_Map: owner / group ids with their names.
+#[derive(Debug, Default)]
+pub struct UInt32ToStringMap {
+    pub numbers: Vec<u32>,
+    pub strings: Vec<String>,
+}
+
+impl UInt32ToStringMap {
+    fn add_u32(&mut self, v: u32) {
+        if !self.numbers.contains(&v) {
+            self.numbers.push(v);
+        }
+    }
+    fn find(&self, v: u32) -> Option<usize> {
+        self.numbers.iter().position(|&x| x == v)
+    }
+}
+
+mod pw {
+    use std::ffi::{CStr, c_char};
+    unsafe extern "C" {
+        fn getpwuid(uid: u32) -> *const *const c_char;
+        fn getgrgid(gid: u32) -> *const *const c_char;
+    }
+
+    /// Reads the first field (`pw_name` / `gr_name`) of a `struct passwd` / `struct group`.
+    fn first_name(p: *const *const c_char) -> String {
+        if p.is_null() {
+            return String::new();
+        }
+        // SAFETY: getpwuid / getgrgid return NULL or a pointer to a static struct whose first
+        // member is `char *pw_name` / `char *gr_name` (macOS and Linux); the name is a
+        // NUL-terminated C string (or NULL).
+        unsafe {
+            let name = *p;
+            if name.is_null() {
+                return String::new();
+            }
+            // ConvertUTF8ToUnicode
+            CStr::from_ptr(name).to_string_lossy().into_owned()
+        }
+    }
+
+    /// getpwuid(uid)->pw_name ("" if unknown).
+    pub fn user_name(uid: u32) -> String {
+        // SAFETY: plain libc call; the result is read before any other getpw* call.
+        first_name(unsafe { getpwuid(uid) })
+    }
+
+    /// getgrgid(gid)->gr_name ("" if unknown).
+    pub fn group_name(gid: u32) -> String {
+        // SAFETY: as above.
+        first_name(unsafe { getgrgid(gid) })
     }
 }
 
@@ -128,6 +213,10 @@ pub struct DirItem {
     pub reparse_data: Option<Vec<u8>>,
     pub phy_parent: i32,
     pub log_parent: i32,
+    /// Index in `DirItems::owner_name_map` (`-snon`).
+    pub owner_name_index: Option<usize>,
+    /// Index in `DirItems::owner_group_map` (`-snon`).
+    pub owner_group_index: Option<usize>,
 }
 
 impl DirItem {
@@ -156,6 +245,8 @@ pub struct EnumOptions {
     pub sym_links: bool,
     pub exclude_dir_items: bool,
     pub exclude_file_items: bool,
+    /// `-snon`: look up owner / group names (OwnerNameMap / OwnerGroupMap).
+    pub store_owner_name: bool,
 }
 
 /// CDirItems.
@@ -169,6 +260,9 @@ pub struct DirItems {
     pub sym_links: bool,
     pub exclude_dir_items: bool,
     pub exclude_file_items: bool,
+    pub store_owner_name: bool,
+    pub owner_name_map: UInt32ToStringMap,
+    pub owner_group_map: UInt32ToStringMap,
 }
 
 impl DirItems {
@@ -187,7 +281,7 @@ impl DirItems {
         fi.mtime = now;
         fi.ctime = now;
         fi.atime = now;
-        self.items.push(DirItem { fi, reparse_data: None, phy_parent: -1, log_parent: -1 });
+        self.items.push(DirItem { fi, reparse_data: None, phy_parent: -1, log_parent: -1, ..Default::default() });
     }
 
     /// AddDirFileInfo.
@@ -198,7 +292,7 @@ impl DirItems {
             self.stat.num_files += 1;
             self.stat.files_size += fi.size;
         }
-        self.items.push(DirItem { fi, reparse_data: None, phy_parent, log_parent });
+        self.items.push(DirItem { fi, reparse_data: None, phy_parent, log_parent, ..Default::default() });
     }
 
     /// AddError.
@@ -388,6 +482,7 @@ impl DirItems {
         self.sym_links = opts.sym_links;
         self.exclude_dir_items = opts.exclude_dir_items;
         self.exclude_file_items = opts.exclude_file_items;
+        self.store_owner_name = opts.store_owner_name;
         for pair in &censor.pairs {
             let phy_parent = if pair.prefix.is_empty() { -1 } else { self.add_prefix(-1, -1, &pair.prefix) };
             let mut log_parent = -1;
@@ -402,7 +497,8 @@ impl DirItems {
         Ok(())
     }
 
-    /// FillDeviceSizes: block devices report size 0 in stat.
+    /// FillDeviceSizes: block devices report size 0 in stat; with `-snon` also resolves the
+    /// owner / group names (getpwuid / getgrgid once per id).
     fn fill_device_sizes(&mut self) {
         for i in 0..self.items.len() {
             if self.items[i].fi.mode & S_IFMT == S_IFBLK && self.items[i].fi.size == 0 {
@@ -414,7 +510,30 @@ impl DirItems {
                     }
                 }
             }
+            if self.store_owner_name {
+                self.owner_name_map.add_u32(self.items[i].fi.uid);
+                self.owner_group_map.add_u32(self.items[i].fi.gid);
+            }
         }
+        if self.store_owner_name {
+            self.owner_name_map.strings = self.owner_name_map.numbers.iter().map(|&u| pw::user_name(u)).collect();
+            self.owner_group_map.strings = self.owner_group_map.numbers.iter().map(|&g| pw::group_name(g)).collect();
+            for i in 0..self.items.len() {
+                let (uid, gid) = (self.items[i].fi.uid, self.items[i].fi.gid);
+                self.items[i].owner_name_index = self.owner_name_map.find(uid);
+                self.items[i].owner_group_index = self.owner_group_map.find(gid);
+            }
+        }
+    }
+
+    /// kpidUser of item `index` (`-snon`).
+    pub fn owner_name(&self, index: usize) -> Option<&str> {
+        self.items[index].owner_name_index.map(|i| self.owner_name_map.strings[i].as_str())
+    }
+
+    /// kpidGroup of item `index` (`-snon`).
+    pub fn owner_group(&self, index: usize) -> Option<&str> {
+        self.items[index].owner_group_index.map(|i| self.owner_group_map.strings[i].as_str())
     }
 
     /// EnumerateDirItems_Spec: adds the folder prefix, enumerates, removes the prefix again if
@@ -483,11 +602,11 @@ impl DirItems {
             return Ok(());
         }
         let mut next: Option<usize> = None;
-        if add_parts.is_empty() {
-            if let Some(index) = cur_node.find_sub_node(&name) {
-                next = Some(index);
-                new_parts.clear();
-            }
+        if add_parts.is_empty()
+            && let Some(index) = cur_node.find_sub_node(&name)
+        {
+            next = Some(index);
+            new_parts.clear();
         }
         let mut chain2: Vec<&CensorNode> = chain.to_vec();
         match next {
@@ -636,9 +755,7 @@ impl DirItems {
 
 /// CanUseFsDirect.
 fn can_use_fs_direct(node: &CensorNode) -> bool {
-    node.include_items
-        .iter()
-        .all(|item| !item.recursive && item.path_parts.len() == 1 && !does_name_contain_wildcard(&item.path_parts[0]))
+    node.include_items.iter().all(|item| !item.recursive && item.path_parts.len() == 1 && !does_name_contain_wildcard(&item.path_parts[0]))
 }
 
 /// SortFileNames (SortUtils.cpp): indices sorted by CompareFileNames.
@@ -671,10 +788,8 @@ pub fn enumerate_dir_items_and_sort(
     if paths.is_empty() {
         return Err(SzError::Other("Cannot find archive".into()));
     }
-    let full: Vec<String> = paths
-        .iter()
-        .map(|p| std::path::absolute(p).map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|_| p.clone()))
-        .collect();
+    let full: Vec<String> =
+        paths.iter().map(|p| std::path::absolute(p).map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|_| p.clone())).collect();
     let idx = sort_file_names(&full);
     let mut sp = Vec::with_capacity(idx.len());
     let mut sf: Vec<String> = Vec::with_capacity(idx.len());
@@ -724,10 +839,7 @@ mod tests {
         assert_eq!(scan(r, &[("src", true, false)], false), vec!["src", "src/a.txt", "src/sub", "src/sub/b.bin"]);
         assert_eq!(scan(r, &[("*.bin", true, true)], false), vec!["src/sub/b.bin", "top.bin"]);
         assert_eq!(scan(r, &[("*.bin", true, false)], false), vec!["top.bin"]);
-        assert_eq!(
-            scan(r, &[("src", true, false), ("*.bin", false, false)], false),
-            vec!["src", "src/a.txt", "src/sub", "src/sub/b.bin"]
-        );
+        assert_eq!(scan(r, &[("src", true, false), ("*.bin", false, false)], false), vec!["src", "src/a.txt", "src/sub", "src/sub/b.bin"]);
         assert_eq!(scan(r, &[("src", true, false), ("*.bin", false, true)], false), vec!["src", "src/a.txt", "src/sub"]);
         std::os::unix::fs::symlink("a.txt", r.join("src/link")).unwrap();
         let v = scan(r, &[("src", true, false)], true);

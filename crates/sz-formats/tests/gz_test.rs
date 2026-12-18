@@ -18,16 +18,17 @@ fn gz() -> Box<dyn InArchive> {
 fn check(path: &Path, expect: &[u8], want: OpResult) {
     let mut h = open_path(gz(), path).unwrap();
     let (_, items) = slt(path, &[]);
-    let d = compare_items(h.as_ref(), &items, &[]);
+    // `gzip -n` stores no name: 7zz shows the archive name without ".gz" (UI-derived here)
+    let no_name = h.item_property(0, PropId::Path).unwrap() == PropValue::Empty;
+    let d = compare_items(h.as_ref(), &items, if no_name { &[PropId::Path] } else { &[] });
     assert!(d.is_empty(), "{}: {}", path.display(), d.join("\n"));
     let (data, res) = extract_all(h.as_mut(), false);
     assert_eq!(res[&0], want, "{}", path.display());
     if want == OpResult::Ok {
         assert!(data[&0] == expect, "{}", path.display());
         // after extraction: Size/PhySize/NumStreams known
-        let (arc, items) = slt(path, &[]);
-        let _ = items;
-        assert_eq!(fmt_prop(PropId::PhySize, &h.archive_property(PropId::PhySize).unwrap()), arc["Physical Size"]);
+        let len = std::fs::metadata(path).unwrap().len();
+        assert_eq!(h.archive_property(PropId::PhySize).unwrap(), PropValue::U64(len));
     }
 }
 
@@ -70,11 +71,9 @@ fn read_gzip_and_7zz_files() {
     let mut bad_crc = g6.clone();
     let n = bad_crc.len();
     bad_crc[n - 8] ^= 1;
-    for (name, d, want) in [
-        ("trunc.gz", trunc, OpResult::UnexpectedEnd),
-        ("junk.gz", junk, OpResult::DataAfterEnd),
-        ("crc.gz", bad_crc, OpResult::CrcError),
-    ] {
+    for (name, d, want) in
+        [("trunc.gz", trunc, OpResult::UnexpectedEnd), ("junk.gz", junk, OpResult::DataAfterEnd), ("crc.gz", bad_crc, OpResult::CrcError)]
+    {
         let p = t.path().join(name);
         std::fs::write(&p, &d).unwrap();
         let mut h = open_path(gz(), &p).unwrap();
@@ -156,4 +155,30 @@ fn nested_tar_via_item_stream() {
     assert!(all_ok(&r));
     let i = (0..tar.num_items()).find(|&i| prop_str(tar.as_ref(), i, PropId::Path).unwrap() == "d/a.txt").unwrap();
     assert_eq!(d[&i], b"nested!");
+}
+
+#[path = "names_common/mod.rs"]
+mod names;
+
+/// The stored file name (FNAME) with invalid UTF-8: Path and Name (+ ".gz") as 7zz shows them.
+#[test]
+fn invalid_utf8_name() {
+    let data = b"hello\n";
+    // one stored deflate block
+    let mut body = vec![1u8];
+    body.extend_from_slice(&(data.len() as u16).to_le_bytes());
+    body.extend_from_slice(&(!(data.len() as u16)).to_le_bytes());
+    body.extend_from_slice(data);
+    let mut gz = vec![0x1F, 0x8B, 8, 8, 0, 0, 0, 0, 0, 3];
+    gz.extend_from_slice(b"n\xE9\xFF\xC3(.txt\0");
+    gz.extend_from_slice(&body);
+    gz.extend_from_slice(&sz_hash::crc32_update(0, data).to_le_bytes());
+    gz.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    let dir = tmpdir();
+    let p = dir.path().join("names.gz");
+    std::fs::write(&p, &gz).unwrap();
+    let h = names::open(Box::new(GzHandler::new()), &p);
+    let want = "n\u{EFE9}\u{EFFF}\u{EFC3}(.txt";
+    names::check_against_7zz(h.as_ref(), &p, "gzip", &[want]);
+    assert_eq!(h.archive_property(PropId::Name).unwrap(), PropValue::Str(format!("{want}.gz")));
 }

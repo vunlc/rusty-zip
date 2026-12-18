@@ -1,7 +1,7 @@
 //! Port of 7z2606-src/CPP/7zip/Archive/Iso/IsoItem.h and IsoHeader.{h,cpp}.
 
 use super::extents::seconds_since_1601;
-use sz_core::time::{prec, FileTime};
+use sz_core::time::{FileTime, prec};
 
 // ---- IsoHeader.h ----
 
@@ -134,12 +134,11 @@ impl DirRecord {
     /// GetNameCur: the name bytes (RR `NM` if present, else the file id), cut at the first 0.
     pub fn get_name_cur(&self, check_susp: bool, skip_size: u32) -> &[u8] {
         let mut res: Option<&[u8]> = None;
-        if check_susp {
-            if let Some(r) = self.find_susp_record(skip_size, b'N', b'M') {
-                if !r.is_empty() {
-                    res = Some(&r[1..]);
-                }
-            }
+        if check_susp
+            && let Some(r) = self.find_susp_record(skip_size, b'N', b'M')
+            && !r.is_empty()
+        {
+            res = Some(&r[1..]);
         }
         let res = res.unwrap_or(&self.file_id);
         let n = res.iter().position(|&c| c == 0).unwrap_or(res.len());
@@ -208,11 +207,7 @@ impl DirRecord {
     }
 
     fn check_susp_at(p: &[u8]) -> Option<u32> {
-        if p[0] == b'S' && p[1] == b'P' && p[2] == 0x7 && p[3] == 0x1 && p[4] == 0xBE && p[5] == 0xEF {
-            Some(p[6] as u32)
-        } else {
-            None
-        }
+        if p[0] == b'S' && p[1] == b'P' && p[2] == 0x7 && p[3] == 0x1 && p[4] == 0xBE && p[5] == 0xEF { Some(p[6] as u32) } else { None }
     }
 
     /// CheckSusp: returns the SUSP skip size if the SP record is present.

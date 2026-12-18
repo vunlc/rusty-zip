@@ -14,6 +14,10 @@ pub struct OverwriteDialog {
     pub win: DlgWin,
     pub existing: OverwriteFileInfo,
     pub new: OverwriteFileInfo,
+    /// ShowExtraButtons: "Yes to All", "No to All" and "Auto Rename" (hidden for VerCtrl).
+    pub show_extra_buttons: bool,
+    /// DefaultButton_is_NO: Enter answers "No".
+    pub default_button_is_no: bool,
 }
 
 /// SetFileInfoControl text: "path\nN bytes : X KiB\nModified: date".
@@ -45,11 +49,18 @@ pub fn file_info_text(info: &OverwriteFileInfo) -> String {
 impl OverwriteDialog {
     pub fn new(existing: OverwriteFileInfo, new: OverwriteFileInfo) -> OverwriteDialog {
         let (xs, ys) = client(340.0, 200.0);
-        OverwriteDialog { win: DlgWin::new("overwrite", "Confirm File Replace", xs, ys), existing, new }
+        OverwriteDialog {
+            win: DlgWin::new("overwrite", "Confirm File Replace", xs, ys),
+            existing,
+            new,
+            show_extra_buttons: true,
+            default_button_is_no: false,
+        }
     }
 
     pub fn show(&mut self, ctx: &Context, enabled: bool) -> Option<OverwriteAnswer> {
-        let Self { win, existing, new } = self;
+        let Self { win, existing, new, show_extra_buttons, default_button_is_no } = self;
+        let (extra, no_default) = (*show_extra_buttons, *default_button_is_no);
         let (xs, ys) = client(340.0, 200.0);
         show(ctx, win, enabled, OverwriteAnswer::Cancel, |ui, full| {
             let o = full.min;
@@ -74,19 +85,19 @@ impl OverwriteDialog {
             let by1 = ys - M - BYS;
             let by2 = by1 - M - BYS;
             let mut res = None;
-            if button(ui, dlu(o, bx3, by2, BXS, BYS), "&Yes", true, true).clicked() {
+            if button(ui, dlu(o, bx3, by2, BXS, BYS), "&Yes", true, !no_default).clicked() {
                 res = Some(OverwriteAnswer::Yes);
             }
-            if button(ui, dlu(o, bx2, by2, BXS, BYS), "Yes to &All", true, false).clicked() {
+            if extra && button(ui, dlu(o, bx2, by2, BXS, BYS), "Yes to &All", true, false).clicked() {
                 res = Some(OverwriteAnswer::YesToAll);
             }
-            if button(ui, dlu(o, bx1, by2, big, BYS), "A&uto Rename", true, false).clicked() {
+            if extra && button(ui, dlu(o, bx1, by2, big, BYS), "A&uto Rename", true, false).clicked() {
                 res = Some(OverwriteAnswer::AutoRename);
             }
-            if button(ui, dlu(o, bx3, by1, BXS, BYS), "&No", true, false).clicked() {
+            if button(ui, dlu(o, bx3, by1, BXS, BYS), "&No", true, no_default).clicked() {
                 res = Some(OverwriteAnswer::No);
             }
-            if button(ui, dlu(o, bx2, by1, BXS, BYS), "No to A&ll", true, false).clicked() {
+            if extra && button(ui, dlu(o, bx2, by1, BXS, BYS), "No to A&ll", true, false).clicked() {
                 res = Some(OverwriteAnswer::NoToAll);
             }
             if button(ui, dlu(o, xs - M - BXS, by1, BXS, BYS), "&Cancel", true, false).clicked() {
@@ -96,7 +107,7 @@ impl OverwriteDialog {
                 res = Some(OverwriteAnswer::Cancel);
             }
             if super::enter_pressed(ui) {
-                res = Some(OverwriteAnswer::Yes);
+                res = Some(if no_default { OverwriteAnswer::No } else { OverwriteAnswer::Yes });
             }
             let _ = pos2(0.0, 0.0);
             res

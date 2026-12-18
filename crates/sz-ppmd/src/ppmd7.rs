@@ -480,11 +480,7 @@ impl Ppmd7 {
             }
             let cf = self.mem.freq(s) as u32 - 1;
             let s0 = self.summ_freq(c).wrapping_sub(self.num_stats(c)).wrapping_sub(cf);
-            (1 + if 2 * cf <= s0 {
-                (5 * cf > s0) as u32
-            } else {
-                (2 * cf + s0 - 1) / (2 * s0) + 1
-            }) as u8
+            (1 + if 2 * cf <= s0 { (5 * cf > s0) as u32 } else { (2 * cf + s0 - 1) / (2 * s0) + 1 }) as u8
         };
 
         // Create new single-symbol contexts from low order to high order in loop

@@ -52,7 +52,8 @@ impl WorkDirTempFile {
     pub fn create(info: &WorkDirInfo, original_path: &Path) -> std::io::Result<(WorkDirTempFile, std::fs::File)> {
         let (dir, name) = get_work_dir(info, &original_path.to_string_lossy());
         std::fs::create_dir_all(&dir)?;
-        let seed = std::process::id() ^ (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0));
+        let seed = std::process::id()
+            ^ (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0));
         for i in 0..100u32 {
             let p = PathBuf::from(format!("{dir}{name}{:08X}.tmp", seed.wrapping_add(i.wrapping_mul(0x9E37_79B9))));
             match std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&p) {

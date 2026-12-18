@@ -14,6 +14,11 @@ impl BitWriter {
         BitWriter { out: Vec::new(), buf: 0, cnt: 0 }
     }
 
+    /// A writer appending to `out`.
+    pub fn from_vec(out: Vec<u8>) -> Self {
+        BitWriter { out, buf: 0, cnt: 0 }
+    }
+
     pub fn with_capacity(n: usize) -> Self {
         BitWriter { out: Vec::with_capacity(n), buf: 0, cnt: 0 }
     }
@@ -44,7 +49,7 @@ impl BitWriter {
 
     /// WriteByte (stream must be byte aligned).
     pub fn write_bytes(&mut self, data: &[u8]) {
-        debug_assert!(self.cnt % 8 == 0);
+        debug_assert!(self.cnt.is_multiple_of(8));
         self.flush_byte();
         self.out.extend_from_slice(data);
     }

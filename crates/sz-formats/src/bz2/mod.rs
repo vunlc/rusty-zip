@@ -4,14 +4,15 @@
 //! one stream with `sz_bzip2::BZip2Encoder` (multithreaded, byte-identical to 7-Zip).
 //! `item_stream()` decodes into memory / a temp file (see `gz::stream_common::SpillBuffer`).
 
-use crate::gz::stream_common::{copy_stream, CountWriter, ExtractProgress, PosReader, SingleMethodProps, SpillBuffer, SPILL_MEM_LIMIT};
+use crate::common::handler_out::SingleMethodProps;
+use crate::gz::stream_common::{CountWriter, ExtractProgress, PosReader, UpdateProgress, copy_stream, decode_for_open};
 use std::io::Write;
-use sz_bzip2::{is_block_sig, is_end_sig, BZip2Decoder, BZip2Encoder};
+use sz_bzip2::{BZip2Decoder, BZip2Encoder, is_block_sig, is_end_sig};
 use sz_core::error::error_flags;
 use sz_core::registry::arc_flags;
 use sz_core::{
-    ArcInfo, AskMode, CoderPropId, Decoder, Encoder, ExtractCallback, InArchive, InStreamRef, IsArcResult, OpResult,
-    OpenCallback, OutArchive, Progress, PropId, PropValue, Result, SzError, UpdateCallback, UpdateItem, WriteSeek,
+    ArcInfo, AskMode, CoderPropId, Decoder, Encoder, ExtractCallback, InArchive, InStreamRef, IsArcResult, OpResult, OpenCallback,
+    OutArchive, Progress, PropId, PropValue, Result, SzError, UpdateCallback, UpdateItem, WriteSeek,
 };
 
 /// kProps.
@@ -214,17 +215,23 @@ impl InArchive for Bz2Handler {
         cb.set_operation_result(0, res, false)
     }
 
-    /// Decodes the whole stream into memory / a temp file.
     fn item_stream(&mut self, index: u32) -> Result<Option<InStreamRef>> {
-        if index != 0 || self.stream.is_none() {
+        self.item_stream_with(index, &sz_core::NoOpenCallback)
+    }
+
+    /// Decodes the whole stream into memory / a temp file, reporting the bytes to `cb`.
+    fn item_stream_with(&mut self, index: u32, cb: &dyn OpenCallback) -> Result<Option<InStreamRef>> {
+        let Some(stream) = self.stream.clone() else { return Ok(None) };
+        if index != 0 {
             return Ok(None);
         }
-        let mut sp = SpillBuffer::new(SPILL_MEM_LIMIT);
-        let r = self.decode_all(Some(&mut sp), &sz_core::NoOpenCallback)?;
+        let unpack = self.unpack_size_defined.then_some(self.unpack_size);
+        let pack = if self.pack_size_defined { Some(self.pack_size) } else { stream.size().ok() };
+        let (r, s) = decode_for_open(cb, unpack, pack, |out, p| self.decode_all(Some(out), p))?;
         if r == OpResult::IsNotArc {
             return Ok(None);
         }
-        Ok(Some(sp.into_stream()?))
+        Ok(Some(s))
     }
 
     fn set_open_properties(&mut self, props: &[(String, PropValue)]) -> Result<()> {
@@ -264,7 +271,7 @@ impl OutArchive for Bz2Handler {
             props.push((CoderPropId::NumThreads, PropValue::U32(self.props.common.num_threads.max(1))));
             let mut enc = BZip2Encoder::new();
             enc.set_props(&props)?;
-            let progress = ExtractProgress { cb, in_base: 0, out_base: 0, in_size_is_main: true };
+            let progress = UpdateProgress { cb, in_base: 0, out_base: 0 };
             enc.encode(file_in.as_mut(), out, Some(ui.size), Some(&progress))?;
             out.flush()?;
             return cb.set_operation_result(0, OpResult::Ok);

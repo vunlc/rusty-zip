@@ -10,7 +10,7 @@ use super::input::ZipInArchive;
 use super::item::Item;
 use crate::common::OutStreamWithCrc;
 use std::io::{self, BufRead, Read, Write};
-use crate::common::filter_coder::FilterCoderReader as FilterReader;
+use sz_core::codec::FilterReader;
 use sz_core::{CoderProgress, Decoder, Filter, InStreamRef, OpResult, Result, SzError};
 
 // ---------------------------------------------------------------------------------------------
@@ -149,11 +149,11 @@ impl Decoder for CopyDecoder {
             output.write_all(&data[..n])?;
             input.consume(n);
             self.processed += n as u64;
-            if let Some(p) = progress {
-                if self.processed - prev >= (1 << 20) {
-                    prev = self.processed;
-                    p.progress(self.processed, self.processed)?;
-                }
+            if let Some(p) = progress
+                && self.processed - prev >= (1 << 20)
+            {
+                prev = self.processed;
+                p.progress(self.processed, self.processed)?;
             }
         }
     }
@@ -190,8 +190,13 @@ impl ZipLzmaDecoder {
 }
 
 enum MethodCoder {
-    Generic { dec: Box<dyn Decoder>, finish_mode: bool },
+    Generic {
+        dec: Box<dyn Decoder>,
+        finish_mode: bool,
+    },
     Lzma(ZipLzmaDecoder),
+    /// Apple's LZFSE (method 99 without a WinZip AES extra); gets the packed size as inSize.
+    Lzfse(sz_lzfse::LzfseDecoder),
 }
 
 impl MethodCoder {
@@ -199,12 +204,21 @@ impl MethodCoder {
         match self {
             MethodCoder::Generic { dec, .. } => dec.in_processed(),
             MethodCoder::Lzma(l) => l.dec.in_processed().map(|v| v + ZIP_LZMA_PROPS_SIZE as u64),
+            // no ICompressGetInStreamProcessedSize
+            MethodCoder::Lzfse(_) => None,
         }
     }
     fn has_finish_mode(&self) -> bool {
         match self {
             MethodCoder::Generic { finish_mode, .. } => *finish_mode,
             MethodCoder::Lzma(_) => true,
+            MethodCoder::Lzfse(_) => false,
+        }
+    }
+    /// The `inSize` argument of ICompressCoder::Code (only LZFSE uses it).
+    fn set_in_size(&mut self, size: Option<u64>) {
+        if let MethodCoder::Lzfse(d) = self {
+            d.set_in_size(size);
         }
     }
     fn decode(
@@ -217,6 +231,7 @@ impl MethodCoder {
         match self {
             MethodCoder::Generic { dec, .. } => dec.decode(input, output, out_size, progress),
             MethodCoder::Lzma(l) => l.decode(input, output, out_size, progress),
+            MethodCoder::Lzfse(d) => d.decode(input, output, out_size, progress),
         }
     }
 }
@@ -241,8 +256,13 @@ fn create_coder(id: u16, flags: u16, num_threads: u32) -> Result<Option<MethodCo
         }
         method::LZMA => Some(MethodCoder::Lzma(ZipLzmaDecoder { dec: sz_lzma::LzmaDecoder::new() })),
         method::PPMD => generic(Box::new(sz_ppmd::PpmdZipDecoder::with_full_file_mode(true))),
-        // TODO(codec): Xz (95) and Zstd (93) decoders are not ported to Rust yet.
-        method::XZ | method::ZSTD_WZ => None,
+        method::XZ => {
+            let mut d = sz_xz::XzDecoder::new();
+            d.set_num_threads(num_threads);
+            generic(Box::new(d))
+        }
+        method::ZSTD_WZ => generic(Box::new(sz_zstd::ZstdDecoder::new())),
+        method::WZ_AES => Some(MethodCoder::Lzfse(sz_lzfse::LzfseDecoder::new())),
         _ => None,
     })
 }
@@ -402,15 +422,15 @@ impl ZipDecoder {
         }
         let mut id = item.method;
         let mut aes_field = None;
-        if id == method::WZ_AES {
-            if let Some(f) = item.get_main_extra().get_wz_aes() {
-                if !item.is_encrypted() {
-                    return Ok(OpResult::UnsupportedMethod);
-                }
-                wz_aes_mode = true;
-                need_crc = f.need_crc();
-                aes_field = Some(f);
+        if id == method::WZ_AES
+            && let Some(f) = item.get_main_extra().get_wz_aes()
+        {
+            if !item.is_encrypted() {
+                return Ok(OpResult::UnsupportedMethod);
             }
+            wz_aes_mode = true;
+            need_crc = f.need_crc();
+            aes_field = Some(f);
         }
         if !wz_aes_mode && item.is_encrypted() && item.is_strong_encrypted() {
             if !item.central_extra.get_strong_crypto().1 {
@@ -466,10 +486,10 @@ impl ZipDecoder {
             }
         };
         // Implode reads the flags as its properties on each item.
-        if id == method::IMPLODE {
-            if let MethodCoder::Generic { dec, .. } = &mut self.coders[m].1 {
-                dec.set_decoder_props(&[item.flags as u8])?;
-            }
+        if id == method::IMPLODE
+            && let MethodCoder::Generic { dec, .. } = &mut self.coders[m].1
+        {
+            dec.set_decoder_props(&[item.flags as u8])?;
         }
 
         let mut is_full_stream_expected = !item.has_descriptor() || item.pack_size != 0;
@@ -558,7 +578,9 @@ impl ZipDecoder {
             match coder {
                 MethodCoder::Generic { dec, .. } => dec.set_finish_mode(true),
                 MethodCoder::Lzma(l) => l.dec.set_finish_mode(true),
+                MethodCoder::Lzfse(_) => {}
             }
+            coder.set_in_size(if is_full_stream_expected { Some(coder_pack_size) } else { None });
             if let Some(filt) = filt {
                 if id == method::STORE {
                     // Here we decode the minimal required size, including padding.
@@ -578,13 +600,7 @@ impl ZipDecoder {
                     }
                     let mut fr = FilterReader::new(LimitRead { inner: &mut *reader, rem: size }, FilterRef(filt));
                     if pk_aes_mode {
-                        let mut pw = PadPkcs7Writer {
-                            inner: &mut out_stream,
-                            size: 0,
-                            pad_pos: item.size,
-                            pad_size,
-                            pad_failure: false,
-                        };
+                        let mut pw = PadPkcs7Writer { inner: &mut out_stream, size: 0, pad_pos: item.size, pad_size, pad_failure: false };
                         copy_limited(&mut fr, &mut pw, size, progress)?;
                         if pw.size != size {
                             truncated_error = true;
@@ -602,42 +618,37 @@ impl ZipDecoder {
                 }
                 read_from_filter = true;
                 let mut br = io::BufReader::with_capacity(1 << 16, FilterReader::new(&mut *reader, FilterRef(filt)));
-                coder.decode(
-                    &mut br,
-                    &mut out_stream,
-                    if use_unpack_limit { Some(item.size) } else { None },
-                    progress,
-                )?;
-                if let Some(processed) = coder.in_processed() {
-                    if coder.has_finish_mode() {
-                        if pk_aes_mode {
-                            // PKCS7 padding check
-                            let pad_size = strong_pad_size(processed as u32);
-                            if processed + pad_size as u64 > coder_pack_size {
-                                truncated_error = true;
-                            } else if processed + (pad_size as u64) < coder_pack_size {
-                                data_after_end = true;
-                            } else {
-                                let mut buf = [0u8; 16 + 16];
-                                let n = sz_core::stream::read_full(&mut br, &mut buf)?;
-                                if n > pad_size as usize {
-                                    data_after_end = true;
-                                } else if n < pad_size as usize {
-                                    truncated_error = true;
-                                } else if buf[..n].iter().any(|&b| b as u32 != pad_size) {
-                                    pad_error = true;
-                                }
-                            }
+                coder.decode(&mut br, &mut out_stream, if use_unpack_limit { Some(item.size) } else { None }, progress)?;
+                if let Some(processed) = coder.in_processed()
+                    && coder.has_finish_mode()
+                {
+                    if pk_aes_mode {
+                        // PKCS7 padding check
+                        let pad_size = strong_pad_size(processed as u32);
+                        if processed + pad_size as u64 > coder_pack_size {
+                            truncated_error = true;
+                        } else if processed + (pad_size as u64) < coder_pack_size {
+                            data_after_end = true;
                         } else {
-                            if processed < coder_pack_size {
-                                if is_full_stream_expected {
-                                    data_after_end = true;
-                                }
-                            } else if processed > coder_pack_size {
+                            let mut buf = [0u8; 16 + 16];
+                            let n = sz_core::stream::read_full(&mut br, &mut buf)?;
+                            if n > pad_size as usize {
+                                data_after_end = true;
+                            } else if n < pad_size as usize {
                                 truncated_error = true;
+                            } else if buf[..n].iter().any(|&b| b as u32 != pad_size) {
+                                pad_error = true;
                             }
-                            need_reminder_check = is_full_stream_expected;
                         }
+                    } else {
+                        if processed < coder_pack_size {
+                            if is_full_stream_expected {
+                                data_after_end = true;
+                            }
+                        } else if processed > coder_pack_size {
+                            truncated_error = true;
+                        }
+                        need_reminder_check = is_full_stream_expected;
                     }
                 }
                 if wz_aes_mode {
@@ -646,33 +657,28 @@ impl ZipDecoder {
                 }
                 return Ok(());
             }
-            coder.decode(
-                &mut *reader,
-                &mut out_stream,
-                if use_unpack_limit { Some(item.size) } else { None },
-                progress,
-            )?;
-            if let Some(processed) = coder.in_processed() {
-                if coder.has_finish_mode() {
-                    if processed < coder_pack_size {
-                        if is_full_stream_expected {
-                            data_after_end = true;
-                        }
-                    } else if processed > coder_pack_size {
-                        truncated_error = true;
+            coder.decode(&mut *reader, &mut out_stream, if use_unpack_limit { Some(item.size) } else { None }, progress)?;
+            if let Some(processed) = coder.in_processed()
+                && coder.has_finish_mode()
+            {
+                if processed < coder_pack_size {
+                    if is_full_stream_expected {
+                        data_after_end = true;
                     }
-                    need_reminder_check = is_full_stream_expected;
+                } else if processed > coder_pack_size {
+                    truncated_error = true;
                 }
+                need_reminder_check = is_full_stream_expected;
             }
             Ok(())
         })();
 
         match code_result {
             Ok(()) => {
-                if let MethodCoder::Lzma(l) = coder {
-                    if !l.dec.check_finish_status(item.is_lzma_eos()) {
-                        lzma_eos_error = true;
-                    }
+                if let MethodCoder::Lzma(l) = coder
+                    && !l.dec.check_finish_status(item.is_lzma_eos())
+                {
+                    lzma_eos_error = true;
                 }
             }
             Err(e) => {

@@ -32,7 +32,7 @@ fn ctr_index(freq: u32) -> usize {
 /// Output is bit-identical to the C function (including entries for unused symbols).
 pub fn huffman_generate(freqs: &[u32], p: &mut [u32], lens: &mut [u8], max_len: u32) {
     let num_symbols = freqs.len();
-    assert!(num_symbols >= 1 && num_symbols <= (1 << NUM_BITS));
+    assert!((1..=(1 << NUM_BITS)).contains(&num_symbols));
     assert!(p.len() >= num_symbols && lens.len() >= num_symbols);
     assert!((1..=HUFFMAN_LEN_MAX).contains(&max_len));
     let max_len = max_len as usize;
@@ -310,9 +310,7 @@ mod tests {
             let n = 2 + (rnd() % 400) as usize;
             let n = if iter % 10 == 0 { 286 } else { n };
             let maxv = [2u64, 10, 300, 5000, 1 << 13][iter % 5];
-            let freqs: Vec<u32> = (0..n)
-                .map(|_| if rnd() % 3 == 0 { 0 } else { (rnd() % maxv) as u32 })
-                .collect();
+            let freqs: Vec<u32> = (0..n).map(|_| if rnd() % 3 == 0 { 0 } else { (rnd() % maxv) as u32 }).collect();
             for ml in [7u32, 9, 15, 16] {
                 let need = (freqs.iter().filter(|&&f| f != 0).count() as f64).log2().ceil() as u32;
                 if need > ml {

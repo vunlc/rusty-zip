@@ -206,13 +206,11 @@ const fn make_bases<const N: usize>(extra: &[u8; N], start: u32) -> [u32; N] {
 
 static SEQ_LL_BASES: [u32; NUM_LL_SYMBOLS] = make_bases(&SEQ_LL_EXTRA_C, 0);
 static SEQ_ML_BASES: [u32; NUM_ML_SYMBOLS] = make_bases(&SEQ_ML_EXTRA_C, MATCH_LEN_MIN as u32);
-const SEQ_LL_EXTRA_C: [u8; NUM_LL_SYMBOLS] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-    16,
-];
+const SEQ_LL_EXTRA_C: [u8; NUM_LL_SYMBOLS] =
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
 const SEQ_ML_EXTRA_C: [u8; NUM_ML_SYMBOLS] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2,
-    2, 3, 3, 4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 7, 8,
+    9, 10, 11, 12, 13, 14, 15, 16,
 ];
 
 // FSE record: sym (8 bits) | len (8 bits) << 8 | state (base) << 16
@@ -427,13 +425,7 @@ fn fse_decode_header(
     }
     inp.pos += consumed;
     inp.len -= consumed;
-    fse_generate(
-        table,
-        &freqs,
-        syms,
-        accuracy,
-        if num_symbols_max == NUM_ML_SYMBOLS { MATCH_LEN_MIN as u32 } else { 0 },
-    );
+    fse_generate(table, &freqs, syms, accuracy, if num_symbols_max == NUM_ML_SYMBOLS { MATCH_LEN_MIN as u32 } else { 0 });
     Ok(accuracy as u8)
 }
 
@@ -1099,7 +1091,7 @@ const BIT_OFFSET_DELTA_BITS: isize = 1;
 const BIT_OFFSET_DELTA_BYTES: usize = 1;
 
 /// `MAX_BACKWARD_DEPTH`: bytes before the sequence bitstream that may be read.
-const MAX_BACKWARD_DEPTH: usize = (NUM_OFFSET_SYMBOLS_MAX - 1 + 16 + 16 + 7) / 8 + 7 + BIT_OFFSET_DELTA_BYTES;
+const MAX_BACKWARD_DEPTH: usize = (NUM_OFFSET_SYMBOLS_MAX - 1 + 16 + 16).div_ceil(8) + 7 + BIT_OFFSET_DELTA_BYTES;
 
 struct Vars {
     num_seqs: u32,
@@ -1135,8 +1127,7 @@ unsafe fn decompress_sequences(p: &mut Dec1, src: *const u8, src_len: usize, win
 
     // SET_bitOffset_TO_PAD(bitOffset, src + SEQ_SRC_OFFSET, srcLen + BIT_OFFSET_DELTA_BYTES)
     // SAFETY: last byte of the sequence data is readable.
-    let mut bit_offset: isize =
-        unsafe { bit_offset_to_pad(src.add(SEQ_SRC_OFFSET), src_len + BIT_OFFSET_DELTA_BYTES)? };
+    let mut bit_offset: isize = unsafe { bit_offset_to_pad(src.add(SEQ_SRC_OFFSET), src_len + BIT_OFFSET_DELTA_BYTES)? };
     bit_offset -= BIT_OFFSET_DELTA_BITS;
 
     // SAFETY (for all loads below): the reads are at src + 4 + (bo >> 3) (32-bit) or
@@ -1160,7 +1151,10 @@ unsafe fn decompress_sequences(p: &mut Dec1, src: *const u8, src_len: usize, win
         }};
     }
     macro_rules! fse_preload {
-        () => {{ let x: u64 = unsafe { rd64(src.offset(bit_offset >> 3)) }; x << get_shift!(bit_offset) }};
+        () => {{
+            let x: u64 = unsafe { rd64(src.offset(bit_offset >> 3)) };
+            x << get_shift!(bit_offset)
+        }};
     }
     macro_rules! fse_update_state {
         ($st:ident, $t:ident, $v:ident) => {{
@@ -1442,9 +1436,7 @@ impl Dec1 {
                         std::ptr::write_bytes(literals_dest.add(num_lits as usize), 0, COPY_CHUNK_SIZE);
                     }
                 }
-            } else if num_seqs != 0
-                && (src + in_size - lit_stream) - num_lits as usize + after_avail >= COPY_CHUNK_SIZE - 1
-            {
+            } else if num_seqs != 0 && (src + in_size - lit_stream) - num_lits as usize + after_avail >= COPY_CHUNK_SIZE - 1 {
                 // we have additional space in input stream after literals stream:
                 // we use direct copy of raw literals in input stream
                 literals_ptr = buf[lit_stream..].as_ptr();
@@ -1522,8 +1514,7 @@ impl Dec1 {
                 return Err(ZstdError::Data);
             }
         } else {
-            self.ll_accuracy =
-                fse_decode_seq_table(&mut self.fse.ll, buf, &mut inp, 6, NUM_LL_SYMBOLS, &PREDEF_RECORDS_LL, seq_mode)?;
+            self.ll_accuracy = fse_decode_seq_table(&mut self.fse.ll, buf, &mut inp, 6, NUM_LL_SYMBOLS, &PREDEF_RECORDS_LL, seq_mode)?;
         }
         let seq_mode = (mode >> 4) & 3;
         if seq_mode == SEQ_MODE_REPEAT {
@@ -1531,15 +1522,8 @@ impl Dec1 {
                 return Err(ZstdError::Data);
             }
         } else {
-            self.of_accuracy = fse_decode_seq_table(
-                &mut self.fse.of,
-                buf,
-                &mut inp,
-                5,
-                NUM_OFFSET_SYMBOLS_MAX,
-                &PREDEF_RECORDS_OF,
-                seq_mode,
-            )?;
+            self.of_accuracy =
+                fse_decode_seq_table(&mut self.fse.of, buf, &mut inp, 5, NUM_OFFSET_SYMBOLS_MAX, &PREDEF_RECORDS_OF, seq_mode)?;
         }
         let seq_mode = (mode >> 2) & 3;
         if seq_mode == SEQ_MODE_REPEAT {
@@ -1547,8 +1531,7 @@ impl Dec1 {
                 return Err(ZstdError::Data);
             }
         } else {
-            self.ml_accuracy =
-                fse_decode_seq_table(&mut self.fse.ml, buf, &mut inp, 6, NUM_ML_SYMBOLS, &PREDEF_RECORDS_ML, seq_mode)?;
+            self.ml_accuracy = fse_decode_seq_table(&mut self.fse.ml, buf, &mut inp, 6, NUM_ML_SYMBOLS, &PREDEF_RECORDS_ML, seq_mode)?;
         }
         if inp.len == 0 {
             return Err(ZstdError::Data);
@@ -1635,10 +1618,7 @@ fn need_temp_buffer_for_input(before_size: usize, src: &[u8], in_size: usize) ->
         }
     }
     // we will have one additional byte for seqMode:
-    if before_size + pos >= MAX_BACKWARD_DEPTH - 1 {
-        return false;
-    }
-    true
+    before_size + pos < MAX_BACKWARD_DEPTH - 1
 }
 
 // ---------- ZSTD FRAME ----------
@@ -2039,9 +2019,7 @@ impl ZstdDec {
                     let mut in_temp_pos = self.in_temp_pos as usize;
                     let rem = self.block_size as usize - in_temp_pos;
                     let src_pos = ds.in_pos;
-                    let use_temp = in_temp_pos != 0
-                        || in_cur < rem
-                        || need_temp_buffer_for_input(src_pos, &in_buf[src_pos..], rem);
+                    let use_temp = in_temp_pos != 0 || in_cur < rem || need_temp_buffer_for_input(src_pos, &in_buf[src_pos..], rem);
                     let after_avail;
                     if use_temp {
                         if in_cur > rem {
@@ -2074,13 +2052,7 @@ impl ZstdDec {
                     let win_pos = self.decoder.win_pos;
                     let out_limit = self.cur_block_unpack_rem as usize;
                     let r = if use_temp {
-                        self.decoder.decode_block(
-                            &self.in_temp,
-                            TEMP_BUFFER_PRE_SIZE,
-                            self.block_size as usize,
-                            after_avail,
-                            out_limit,
-                        )
+                        self.decoder.decode_block(&self.in_temp, TEMP_BUFFER_PRE_SIZE, self.block_size as usize, after_avail, out_limit)
                     } else {
                         self.decoder.decode_block(in_buf, src_pos, self.block_size as usize, after_avail, out_limit)
                     };
@@ -2105,11 +2077,7 @@ impl ZstdDec {
                     }
                     // we exit only if (winPos) was changed in this function call:
                     if self.decoder.win_pos != win_pos_at_func_start {
-                        ds.status = Some(if in_size == ds.in_pos {
-                            ZstdStatus::NeedsMoreInput
-                        } else {
-                            ZstdStatus::NotFinished
-                        });
+                        ds.status = Some(if in_size == ds.in_pos { ZstdStatus::NeedsMoreInput } else { ZstdStatus::NotFinished });
                         return Ok(());
                     }
                     // current decoded block was empty: try to decode more blocks
@@ -2379,14 +2347,12 @@ mod tests {
     /// the precomputed record tables.
     #[test]
     fn predef_tables() {
-        let ll: [i16; 36] = [
-            4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1, -1, -1, -1, -1,
-        ];
-        let of: [i16; 29] =
-            [1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1];
+        let ll: [i16; 36] =
+            [4, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 1, 1, 1, 1, -1, -1, -1, -1];
+        let of: [i16; 29] = [1, 1, 1, 1, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1];
         let ml: [i16; 53] = [
-            1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
-            1, 1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, -1, -1, -1,
+            1, 4, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+            1, 1, 1, 1, -1, -1, -1, -1, -1, -1, -1,
         ];
         let mut t = [0u32; 64];
         fse_generate(&mut t, &ll, 36, 6, 0);

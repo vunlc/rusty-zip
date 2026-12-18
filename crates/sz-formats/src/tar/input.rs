@@ -1,11 +1,11 @@
 //! Port of 7z2606-src/CPP/7zip/Archive/Tar/TarIn.{h,cpp}: header record parsing (ustar,
 //! GNU long names / links / old-GNU sparse, pax extended headers) and IsArc_Tar.
 
-use super::item::header::{self, link_flag as lf, RECORD_SIZE};
+use super::item::header::{self, RECORD_SIZE, link_flag as lf};
 use super::item::{ItemEx, PaxExtra, PaxTime, PaxTimes, SparseBlock};
 use super::str_to_int::{dec_u32, dec_u64, oct_u64};
 use std::io::{BufReader, Seek};
-use sz_core::stream::{read_full, InStreamReader};
+use sz_core::stream::{InStreamReader, read_full};
 use sz_core::util::{get_be32, get_be64};
 use sz_core::{InStreamRef, IsArcResult, OpenCallback, Result};
 
@@ -160,7 +160,7 @@ impl HeaderReader {
         HeaderReader { inner: BufReader::with_capacity(1 << 16, InStreamReader::at(stream, pos)), pos }
     }
     /// ReadStream: reads up to `buf.len()` bytes; returns the count.
-    fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+    pub fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
         let n = read_full(&mut self.inner, buf)?;
         self.pos += n as u64;
         Ok(n)
@@ -463,7 +463,7 @@ impl TarArchive {
         }
         self.pos_prev = pos;
         self.num_files_prev = self.num_files;
-        cb.set_completed(pos)
+        cb.open_set_completed(Some(self.num_files), Some(pos))
     }
 
     /// GetNextItemReal.
@@ -727,10 +727,7 @@ impl TarArchive {
 
             if !self.filled {
                 if self.error == ErrorType::Ok
-                    && (num_extra_records != 0
-                        || item.long_name_was_used
-                        || item.long_link_was_used
-                        || item.num_pax_records != 0)
+                    && (num_extra_records != 0 || item.long_name_was_used || item.long_link_was_used || item.num_pax_records != 0)
                 {
                     self.error = ErrorType::Corrupted;
                 }

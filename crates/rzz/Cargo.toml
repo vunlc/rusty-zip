@@ -9,6 +9,7 @@ sz-core.workspace = true
 sz-ui-common.workspace = true
 sz-formats.workspace = true
 sz-hash.workspace = true
+sz-codecs.workspace = true
 
 [dev-dependencies]
 sz-testutil = { path = "../sz-testutil" }

@@ -44,7 +44,7 @@ impl ActionSet {
 
     /// NeedScanning.
     pub fn need_scanning(&self) -> bool {
-        if self.state_actions.iter().any(|&a| a == Compress) {
+        if self.state_actions.contains(&Compress) {
             return true;
         }
         self.state_actions[1..].iter().any(|&a| a != Ignore)

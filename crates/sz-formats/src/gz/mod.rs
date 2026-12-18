@@ -3,7 +3,7 @@
 pub mod handler;
 pub mod stream_common;
 
-pub use handler::{is_arc_gz, GzHandler};
+pub use handler::{GzHandler, is_arc_gz};
 
 use sz_core::registry::arc_flags;
 use sz_core::{ArcInfo, InArchive};

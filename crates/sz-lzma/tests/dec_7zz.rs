@@ -7,9 +7,9 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use sz_core::{Decoder, SzError};
-use sz_lzma::lzma2_dec_mt::{lzma2_decode, Lzma2DecMtProps, Lzma2DecodeStats};
+use sz_lzma::lzma2_dec_mt::{Lzma2DecMtProps, Lzma2DecodeStats, lzma2_decode};
 use sz_lzma::{Lzma2Decoder, LzmaDecoder};
-use sz_testutil::{gen_data, reference_7zz, run_7zz, DataKind};
+use sz_testutil::{DataKind, gen_data, reference_7zz, run_7zz};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -195,7 +195,8 @@ fn lzma2_mt_blocks() {
     data.extend(gen_data(DataKind::Text, 2_000_000, 4));
     let p = make_7z(&data, &["-m0=lzma2:d=256k", "-mx=5", "-mmt=4"], true);
     for threads in [1u32, 2, 3, 8] {
-        let props = Lzma2DecMtProps { num_threads: threads, out_block_max: 1 << 20, in_block_max: (1 << 20) + (1 << 16), ..Default::default() };
+        let props =
+            Lzma2DecMtProps { num_threads: threads, out_block_max: 1 << 20, in_block_max: (1 << 20) + (1 << 16), ..Default::default() };
         let mut stats = Lzma2DecodeStats::default();
         let mut inp: &[u8] = &p.stream;
         let mut out = Vec::new();
@@ -230,7 +231,8 @@ fn lzma2_mt_blocks() {
         }
         let mut results = Vec::new();
         for threads in [1u32, 4] {
-            let props = Lzma2DecMtProps { num_threads: threads, out_block_max: 1 << 20, in_block_max: (1 << 20) + (1 << 16), ..Default::default() };
+            let props =
+                Lzma2DecMtProps { num_threads: threads, out_block_max: 1 << 20, in_block_max: (1 << 20) + (1 << 16), ..Default::default() };
             let mut stats = Lzma2DecodeStats::default();
             let mut inp: &[u8] = &c;
             let mut out = Vec::new();

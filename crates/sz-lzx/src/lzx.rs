@@ -294,11 +294,7 @@ impl LzxDecoder {
     /// GetUnpackData: the data produced by the last `code` call.
     pub fn unpack_data(&self) -> &[u8] {
         let n = self.unpack_size() as usize;
-        if self.unpacked_in_x86_buf {
-            &self.x86_buf[..n]
-        } else {
-            &self.win[self.write_pos as usize..self.write_pos as usize + n]
-        }
+        if self.unpacked_in_x86_buf { &self.x86_buf[..n] } else { &self.win[self.write_pos as usize..self.write_pos as usize + n] }
     }
 
     /// SetParams2.
@@ -471,11 +467,7 @@ impl LzxDecoder {
             out_size -= next;
         }
 
-        if self.is_uncompressed_block
-            && self.unpack_block_size == 0
-            && self.skip_byte
-            && bs.rem() == 1
-        {
+        if self.is_uncompressed_block && self.unpack_block_size == 0 && self.skip_byte && bs.rem() == 1 {
             self.skip_byte = false;
             if bs.direct_read_byte(data) != 0 {
                 return Err(Self::data_err());
@@ -549,9 +541,7 @@ impl LzxDecoder {
                 self.extra[i * 2 + 2] = (i - sub) as u8;
                 self.extra[i * 2 + 3] = (i - sub) as u8;
             }
-            for i in (NUM_LINEAR_POS_SLOT_BITS as usize * 2 + 2)..NUM_POS_SLOTS {
-                self.extra[i] = (NUM_LINEAR_POS_SLOT_BITS as usize - sub) as u8;
-            }
+            self.extra[(NUM_LINEAR_POS_SLOT_BITS as usize * 2 + 2)..NUM_POS_SLOTS].fill((NUM_LINEAR_POS_SLOT_BITS as usize - sub) as u8);
         }
 
         let npls = self.num_pos_len_slots as usize;
@@ -719,7 +709,7 @@ fn read_table(mut bo: isize, buf_end: usize, data: &[u8], levels: &mut [u8]) -> 
             value = normalize!();
             levels2[i] = (val >> (3 * NUM_LEVEL_BITS)) as u8;
             levels2[i + 1] = ((val >> (2 * NUM_LEVEL_BITS)) & 0xF) as u8;
-            levels2[i + 2] = ((val as u8) >> NUM_LEVEL_BITS) as u8;
+            levels2[i + 2] = (val as u8) >> NUM_LEVEL_BITS;
             levels2[i + 3] = (val & 0xF) as u8;
         }
         if !level_decoder.build(&levels2, BuildMode::Full) {
@@ -754,8 +744,7 @@ fn read_table(mut bo: isize, buf_end: usize, data: &[u8], levels: &mut [u8]) -> 
             let v = value >> (32 - nbits);
             bo += nbits as isize;
             value = normalize!();
-            num = v + (sym << LEVEL_SYM_ZERO1_NUM_BITS) - (LEVEL_SYM_ZERO1 << LEVEL_SYM_ZERO1_NUM_BITS)
-                + LEVEL_SYM_ZERO1_START;
+            num = v + (sym << LEVEL_SYM_ZERO1_NUM_BITS) - (LEVEL_SYM_ZERO1 << LEVEL_SYM_ZERO1_NUM_BITS) + LEVEL_SYM_ZERO1_START;
             symbol = 0;
         } else {
             let v = value >> (32 - LEVEL_SYM_SAME_NUM_BITS);

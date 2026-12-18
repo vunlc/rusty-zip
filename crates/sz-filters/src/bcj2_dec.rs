@@ -110,13 +110,7 @@ impl Bcj2Dec {
                 }
                 self.bufs[s] = cur + 4;
                 let ip = self.ip.wrapping_add(4);
-                v = u32::from_be_bytes([
-                    src[s][cur],
-                    src[s][cur + 1],
-                    src[s][cur + 2],
-                    src[s][cur + 3],
-                ])
-                .wrapping_sub(ip);
+                v = u32::from_be_bytes([src[s][cur], src[s][cur + 1], src[s][cur + 2], src[s][cur + 3]]).wrapping_sub(ip);
                 self.ip = ip;
                 state = DEC_STATE_ORIG_0;
             }
@@ -178,11 +172,7 @@ impl Bcj2Dec {
                         self.bufs[BCJ2_STREAM_MAIN as usize] = s;
                         self.dest = d + n;
                         self.ip = self.ip.wrapping_add(n as u32);
-                        self.state = if s == main_lim {
-                            BCJ2_STREAM_MAIN
-                        } else {
-                            DEC_STATE_ORIG
-                        };
+                        self.state = if s == main_lim { BCJ2_STREAM_MAIN } else { DEC_STATE_ORIG };
                         self.temp = v;
                         return Ok(());
                     }
@@ -195,15 +185,12 @@ impl Bcj2Dec {
                 }
                 {
                     let c = (v.wrapping_add(0x17) >> 6) & 1;
-                    let idx = ((0u32.wrapping_sub(c) & ((v >> 24) as u8 as u32))
-                        + c
-                        + ((v >> 5) & 1)) as usize;
+                    let idx = ((0u32.wrapping_sub(c) & ((v >> 24) as u8 as u32)) + c + ((v >> 5) & 1)) as usize;
                     let ttt = self.probs[idx] as u32;
                     let bound = (self.range >> K_NUM_BIT_MODEL_TOTAL_BITS) * ttt;
                     if self.code < bound {
                         self.range = bound;
-                        self.probs[idx] =
-                            (ttt + ((K_BIT_MODEL_TOTAL - ttt) >> K_NUM_MOVE_BITS)) as u16;
+                        self.probs[idx] = (ttt + ((K_BIT_MODEL_TOTAL - ttt) >> K_NUM_MOVE_BITS)) as u16;
                         continue;
                     }
                     self.range -= bound;
@@ -276,7 +263,7 @@ impl Default for Bcj2Decoder {
     }
 }
 
-fn fill<'a>(r: &'a mut dyn BufRead) -> std::io::Result<&'a [u8]> {
+fn fill(r: &mut dyn BufRead) -> std::io::Result<&[u8]> {
     // Work around the borrow checker's limitation with loops returning borrows.
     let mut tries = 0;
     loop {
@@ -291,13 +278,7 @@ fn fill<'a>(r: &'a mut dyn BufRead) -> std::io::Result<&'a [u8]> {
 
 impl Bcj2Decoder {
     pub fn new() -> Self {
-        Bcj2Decoder {
-            finish_mode: false,
-            out_buf_size: 1 << 18,
-            dec: Bcj2Dec::new(),
-            processed: [0; 4],
-            out_written: 0,
-        }
+        Bcj2Decoder { finish_mode: false, out_buf_size: 1 << 18, dec: Bcj2Dec::new(), processed: [0; 4], out_written: 0 }
     }
 
     /// ICompressSetFinishMode: if set, `decode` checks that the streams ended correctly.
@@ -378,16 +359,8 @@ impl Bcj2Decoder {
             {
                 let [r0, r1, r2, r3] = &mut readers;
                 let s0: &[u8] = fill(&mut **r0)?;
-                let s1: &[u8] = if stash[1].len != 0 {
-                    &stash[1].buf[..stash[1].len]
-                } else {
-                    fill(&mut **r1)?
-                };
-                let s2: &[u8] = if stash[2].len != 0 {
-                    &stash[2].buf[..stash[2].len]
-                } else {
-                    fill(&mut **r2)?
-                };
+                let s1: &[u8] = if stash[1].len != 0 { &stash[1].buf[..stash[1].len] } else { fill(&mut **r1)? };
+                let s2: &[u8] = if stash[2].len != 0 { &stash[2].buf[..stash[2].len] } else { fill(&mut **r2)? };
                 let s3: &[u8] = fill(&mut **r3)?;
                 let srcs = [s0, s1, s2, s3];
                 let lens = [s0.len(), s1.len() & !3, s2.len() & !3, s3.len()];
@@ -469,10 +442,10 @@ impl Bcj2Decoder {
             if self.dec.state != BCJ2_STREAM_MAIN && self.dec.state != DEC_STATE_ORIG {
                 return Err(SzError::Data("BCJ2: stream not finished".into()));
             }
-            if let Some(os) = out_size {
-                if os != self.out_written {
-                    return Err(SzError::Data("BCJ2: output size mismatch".into()));
-                }
+            if let Some(os) = out_size
+                && os != self.out_written
+            {
+                return Err(SzError::Data("BCJ2: output size mismatch".into()));
             }
         }
         Ok(())

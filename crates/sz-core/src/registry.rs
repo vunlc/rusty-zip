@@ -71,14 +71,8 @@ impl ArcInfo {
 
 /// The kinds of objects a codec entry creates.
 pub enum CoderFactory {
-    Coder {
-        decoder: Option<fn() -> Box<dyn Decoder>>,
-        encoder: Option<fn() -> Box<dyn Encoder>>,
-    },
-    Filter {
-        decoder: Option<fn() -> Box<dyn Filter>>,
-        encoder: Option<fn() -> Box<dyn Filter>>,
-    },
+    Coder { decoder: Option<fn() -> Box<dyn Decoder>>, encoder: Option<fn() -> Box<dyn Encoder>> },
+    Filter { decoder: Option<fn() -> Box<dyn Filter>>, encoder: Option<fn() -> Box<dyn Filter>> },
 }
 
 /// Codec description (CCodecInfo).

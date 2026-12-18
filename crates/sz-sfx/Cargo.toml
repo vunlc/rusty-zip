@@ -1,0 +1,22 @@
+[package]
+name = "sz-sfx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "RustyZip console SFX module (port of 7-Zip's SFXCon / 7zCon.sfx)"
+
+# 7-Zip names the console SFX module 7zCon.sfx; `rzz a -sfx` and the GUI look for it next to
+# their own executable.
+[[bin]]
+name = "7zCon"
+path = "src/main.rs"
+
+[dependencies]
+sz-core.workspace = true
+# Without the "registry" feature: the SFX registers only the 7z handler (Z7_SFX build).
+sz-ui-common = { workspace = true, default-features = false }
+sz-formats.workspace = true
+
+[dev-dependencies]
+sz-testutil = { path = "../sz-testutil" }
+tempfile.workspace = true

@@ -156,11 +156,8 @@ fn update_existing_archive() {
         return;
     }
     let t = tmpdir();
-    let items = vec![
-        new_file("a.txt", 3, fixed_time(), None),
-        new_file("b.txt", 4, fixed_time(), None),
-        new_file("c.txt", 5, fixed_time(), None),
-    ];
+    let items =
+        vec![new_file("a.txt", 3, fixed_time(), None), new_file("b.txt", 4, fixed_time(), None), new_file("c.txt", 5, fixed_time(), None)];
     let files = vec![Some(b"aaa".to_vec()), Some(b"bbbb".to_vec()), Some(b"ccccc".to_vec())];
     let data = write_tar(&[], &items, files);
     let p = t.path().join("u.tar");

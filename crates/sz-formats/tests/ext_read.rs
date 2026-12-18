@@ -103,6 +103,11 @@ fn ext2_1k_blocks_indirect_sparse_links() {
     }
     let i = names.iter().position(|x| x == "dirlink").unwrap() as u32;
     assert!(is_dir(&h, i), "symlink to a dir is reported as a folder");
+    let user: Vec<&str> = InArchive::user_archive_props(&h).iter().map(|(n, _)| *n).collect();
+    let want = ["Mount Time", "Last Check Time", "Revision", "inode Size", "Last Mounted"];
+    assert_eq!(user, [&want[..], &["Incompatible Features", "Readonly-compatible Features", "Written KiB"]].concat());
+    assert!(check_item_parents(&h) > 0);
+    assert_eq!(check_prop_layouts(&h, Some(0)).0, user);
     assert_eq!(prop_str(&h, i, PropId::SymLink).as_deref(), Some("dir1"));
 }
 
@@ -163,7 +168,8 @@ fn mke2fs() -> Option<PathBuf> {
 fn populate(src: &Path, big: usize) {
     // Large all-zero files become fully sparse (no indirect block), which 7-Zip reports as
     // "Unsupported Method" for block-mapped files; that case has its own test.
-    let mut files: Vec<_> = sz_testutil::small_corpus().into_iter().filter(|(n, d)| !(n.starts_with("Zeros") && d.len() > 40_000)).collect();
+    let mut files: Vec<_> =
+        sz_testutil::small_corpus().into_iter().filter(|(n, d)| !(n.starts_with("Zeros") && d.len() > 40_000)).collect();
     files.push(("big.bin".into(), sz_testutil::gen_data(sz_testutil::DataKind::Mixed, big, 3)));
     sz_testutil::write_tree(src, &files);
     let many = src.join("many");
@@ -271,7 +277,8 @@ fn bench_ext_test_vs_7zz() {
     std::fs::create_dir_all(src.join("small")).unwrap();
     std::fs::write(src.join("big.bin"), sz_testutil::gen_data(sz_testutil::DataKind::Random, 200 << 20, 1)).unwrap();
     for i in 0..5000 {
-        std::fs::write(src.join("small").join(format!("f{i}.txt")), sz_testutil::gen_data(sz_testutil::DataKind::Text, 4000 + i, i as u64)).unwrap();
+        std::fs::write(src.join("small").join(format!("f{i}.txt")), sz_testutil::gen_data(sz_testutil::DataKind::Text, 4000 + i, i as u64))
+            .unwrap();
     }
     let img = d.path().join("b.img");
     let o = std::process::Command::new(m).args(["-q", "-t", "ext4", "-d"]).arg(&src).arg(&img).arg("400M").output().unwrap();

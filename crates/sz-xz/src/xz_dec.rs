@@ -5,11 +5,11 @@
 //! replaces `MtDec.c`) are in `crate::decoder`.
 
 use sz_filters::bra86::X86_STATE_INIT;
-use sz_filters::delta::{delta_decode, delta_encode, DELTA_STATE_SIZE};
-use sz_filters::{branch_convert, x86_convert, BranchKind};
+use sz_filters::delta::{DELTA_STATE_SIZE, delta_decode, delta_encode};
+use sz_filters::{BranchKind, branch_convert, x86_convert};
 use sz_hash::Sha256;
-use sz_lzma::lzma2_dec::Lzma2Dec;
 use sz_lzma::lzma_dec::{FinishMode, LzmaStatus, SRes as LzmaSRes};
+use sz_lzma::lzma2_dec::Lzma2Dec;
 
 use crate::xz::*;
 
@@ -150,10 +150,8 @@ impl BcFilterState {
                         return Err(XzError::Unsupported);
                     }
                 }
-                XZ_ID_IA64 => {
-                    if v & 0xf != 0 {
-                        return Err(XzError::Unsupported);
-                    }
+                XZ_ID_IA64 if v & 0xf != 0 => {
+                    return Err(XzError::Unsupported);
                 }
                 _ => {}
             }
@@ -248,13 +246,7 @@ impl Lzma2State {
     }
 
     /// `Lzma2State_Code2`. In out-buf mode `dest` is unused and data goes to `decoder.decoder.dic`.
-    fn code2(
-        &mut self,
-        dest: &mut [u8],
-        dest_len: usize,
-        src: &[u8],
-        finish_mode: CoderFinishMode,
-    ) -> (usize, usize, CoderStatus, SRes) {
+    fn code2(&mut self, dest: &mut [u8], dest_len: usize, src: &[u8], finish_mode: CoderFinishMode) -> (usize, usize, CoderStatus, SRes) {
         let fm = if finish_mode == CoderFinishMode::Any { FinishMode::Any } else { FinishMode::End };
         let (out, r) = if self.out_buf_mode {
             let dic_pos = self.decoder.decoder.dic_pos;
@@ -615,6 +607,8 @@ pub struct XzUnpacker {
     pub header_parsed_ok: bool,
     pub decode_to_stream_signature: bool,
     pub decode_only_one_block: bool,
+    /// Extension: stop (like `decode_to_stream_signature`) at the signature of the second stream.
+    pub single_stream: bool,
     /// out-buf mode: unpack the block into a caller-supplied buffer (`set_out_buf`)
     out_buf: Option<Vec<u8>>,
     out_buf_active: bool,
@@ -662,6 +656,7 @@ impl XzUnpacker {
             header_parsed_ok: false,
             decode_to_stream_signature: false,
             decode_only_one_block: false,
+            single_stream: false,
             out_buf: None,
             out_buf_active: false,
             out_data_written: 0,
@@ -807,14 +802,12 @@ impl XzUnpacker {
                 let (d2, s2, res) = match dest.as_deref_mut() {
                     Some(d) if !self.out_buf_active => {
                         let out = &mut d[r.dest_len..];
-                        let (d2, s2, res) =
-                            self.decoder.code(out, dest_len2, dest_finish, s, src_finished2, finish_mode2);
+                        let (d2, s2, res) = self.decoder.code(out, dest_len2, dest_finish, s, src_finished2, finish_mode2);
                         self.check.update(&out[..d2]);
                         (d2, s2, res)
                     }
                     _ => {
-                        let (d2, s2, res) =
-                            self.decoder.code(&mut [], dest_len2, dest_finish, s, src_finished2, finish_mode2);
+                        let (d2, s2, res) = self.decoder.code(&mut [], dest_len2, dest_finish, s, src_finished2, finish_mode2);
                         let w = self.out_data_written;
                         let ob = self.decoder.out_buf_mut();
                         self.check.update(&ob[w..w + d2]);
@@ -864,7 +857,7 @@ impl XzUnpacker {
                         if self.pos < XZ_SIG_SIZE && src[sp] != XZ_SIG[self.pos] {
                             ret!(Err(XzError::NoArchive));
                         }
-                        if self.decode_to_stream_signature {
+                        if self.decode_to_stream_signature || (self.single_stream && self.num_finished_streams != 0) {
                             return r;
                         }
                         self.buf[self.pos] = src[sp];

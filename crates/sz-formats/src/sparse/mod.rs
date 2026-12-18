@@ -8,9 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use sz_core::error::error_flags;
 use sz_core::util::{get_u16, get_u32};
-use sz_core::{
-    ArcInfo, ExtractCallback, InArchive, InStreamRef, OpenCallback, PropId, PropValue, Result, SzError,
-};
+use sz_core::{ArcInfo, ExtractCallback, InArchive, InStreamRef, OpenCallback, PropId, PropValue, Result, SzError};
 
 const CHUNK_TYPE_RAW: u32 = 0xCAC1;
 const CHUNK_TYPE_FILL: u32 = 0xCAC2;
@@ -214,7 +212,7 @@ impl SparseHandler {
         while i < num_chunks {
             const MASK: u32 = (1 << 16) - 1;
             if i & MASK == MASK {
-                cb.set_completed(offset)?;
+                cb.open_set_completed(None, Some(offset))?;
             }
             let mut hb = [0u8; CHUNK_HEADER_SIZE];
             let processed = stream.read_full_at(offset, &mut hb)?;

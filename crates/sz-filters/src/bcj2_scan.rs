@@ -6,10 +6,7 @@
 
 /// Index of the first byte in `s` that completes a marker, where `prev` is the byte before
 /// `s[0]`. Returns `None` if there is none.
-#[cfg_attr(
-    all(target_arch = "aarch64", target_feature = "neon"),
-    allow(dead_code)
-)] // used by tests
+#[cfg_attr(all(target_arch = "aarch64", target_feature = "neon"), allow(dead_code))] // used by tests
 #[inline]
 pub(crate) fn find_marker(prev: u8, s: &[u8]) -> Option<usize> {
     if s.is_empty() {
@@ -111,10 +108,7 @@ fn is_marker(prev: u8, b: u8) -> bool {
     (b & 0xfe) == 0xe8 || (prev == 0x0f && (b & 0xf0) == 0x80)
 }
 
-#[cfg_attr(
-    all(target_arch = "aarch64", target_feature = "neon"),
-    allow(dead_code)
-)]
+#[cfg_attr(all(target_arch = "aarch64", target_feature = "neon"), allow(dead_code))]
 #[inline(always)]
 fn scalar_from(s: &[u8], mut i: usize) -> Option<usize> {
     while i < s.len() {
@@ -223,21 +217,13 @@ mod tests {
                             2 => 0xe8 | (x >> 8) as u8 & 1,
                             _ => {
                                 let b = (x >> 16) as u8;
-                                if (b & 0xfe) == 0xe8 || (b & 0xf0) == 0x80 {
-                                    0
-                                } else {
-                                    b
-                                }
+                                if (b & 0xfe) == 0xe8 || (b & 0xf0) == 0x80 { 0 } else { b }
                             }
                         }
                     })
                     .collect();
                 for prev in [0u8, 0x0f] {
-                    assert_eq!(
-                        find_marker(prev, &s),
-                        naive(prev, &s),
-                        "len {len} prev {prev}"
-                    );
+                    assert_eq!(find_marker(prev, &s), naive(prev, &s), "len {len} prev {prev}");
                     let mut d = vec![0xaau8; len + 3];
                     let r = copy_until_marker(prev, &s, &mut d);
                     assert_eq!(r, naive(prev, &s));

@@ -25,7 +25,7 @@ impl PasswordDialog {
         show(ctx, win, enabled, None, |ui, full| {
             let o = full.min;
             label(ui, dlu(o, M, M, 200.0, 8.0), "&Enter password:", egui::Align::Min, true);
-            let id = Id::new("pwd_edit");
+            let id = Id::unique("pwd_edit");
             let r = text_edit(ui, dlu(o, M, 20.0, 200.0, 14.0), id, password, !*show_password, true);
             if !*focus_done {
                 r.request_focus();

@@ -82,21 +82,8 @@ fn copy_enc() -> Box<dyn Encoder> {
     Box::new(CopyCoder::new())
 }
 
-fn filter(
-    id: u64,
-    name: &'static str,
-    dec: fn() -> Box<dyn Filter>,
-    enc: fn() -> Box<dyn Filter>,
-) -> CodecInfo {
-    CodecInfo {
-        id,
-        name,
-        num_streams: 1,
-        factory: CoderFactory::Filter {
-            decoder: Some(dec),
-            encoder: Some(enc),
-        },
-    }
+fn filter(id: u64, name: &'static str, dec: fn() -> Box<dyn Filter>, enc: fn() -> Box<dyn Filter>) -> CodecInfo {
+    CodecInfo { id, name, num_streams: 1, factory: CoderFactory::Filter { decoder: Some(dec), encoder: Some(enc) } }
 }
 
 /// Codec registrations of this crate, with 7-Zip's method ids and names.
@@ -110,22 +97,11 @@ pub fn all_codecs() -> Vec<CodecInfo> {
             id: method_id::COPY,
             name: "Copy",
             num_streams: 1,
-            factory: CoderFactory::Coder {
-                decoder: Some(copy_dec),
-                encoder: Some(copy_enc),
-            },
+            factory: CoderFactory::Coder { decoder: Some(copy_dec), encoder: Some(copy_enc) },
         },
         filter(method_id::DELTA, "Delta", delta_dec, delta_enc),
         filter(method_id::BCJ, "BCJ", x86_dec, x86_enc),
-        CodecInfo {
-            id: method_id::BCJ2,
-            name: "BCJ2",
-            num_streams: 4,
-            factory: CoderFactory::Coder {
-                decoder: None,
-                encoder: None,
-            },
-        },
+        CodecInfo { id: method_id::BCJ2, name: "BCJ2", num_streams: 4, factory: CoderFactory::Coder { decoder: None, encoder: None } },
         filter(method_id::PPC, "PPC", ppc_dec, ppc_enc),
         filter(method_id::IA64, "IA64", ia64_dec, ia64_enc),
         filter(method_id::ARM, "ARM", arm_dec, arm_enc),

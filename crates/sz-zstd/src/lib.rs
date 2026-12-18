@@ -7,9 +7,7 @@ mod decoder;
 mod zstd_dec;
 
 pub use decoder::ZstdDecoder;
-pub use zstd_dec::{
-    DESCRIPTOR_FLAG_CHECKSUM, MAX_WINDOW_SIZE_LOG, ZstdDecInfo, ZstdError, ZstdResInfo, ZstdStatus,
-};
+pub use zstd_dec::{DESCRIPTOR_FLAG_CHECKSUM, MAX_WINDOW_SIZE_LOG, ZstdDecInfo, ZstdError, ZstdResInfo, ZstdStatus};
 
 /// Zstandard frame magic (little endian u32).
 pub const ZSTD_FRAME_SIGNATURE: u32 = 0xfd2f_b528;

@@ -31,13 +31,13 @@ const K_READ_TABLE_NUMBER: u32 = K_LEN2_NUMBER + K_NUM_LEN2_SYMBOLS as u32;
 const K_MATCH_NUMBER: u32 = K_READ_TABLE_NUMBER + 1;
 
 static K_DIST_START: [u32; K_DIST_TABLE_SIZE] = [
-    0, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096,
-    6144, 8192, 12288, 16384, 24576, 32768, 49152, 65536, 98304, 131072, 196608, 262144, 327680, 393216, 458752,
-    524288, 589824, 655360, 720896, 786432, 851968, 917504, 983040,
+    0, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096, 6144, 8192, 12288, 16384,
+    24576, 32768, 49152, 65536, 98304, 131072, 196608, 262144, 327680, 393216, 458752, 524288, 589824, 655360, 720896, 786432, 851968,
+    917504, 983040,
 ];
 static K_DIST_DIRECT_BITS: [u8; K_DIST_TABLE_SIZE] = [
-    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15,
-    16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16, 16,
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15, 16, 16, 16, 16, 16,
+    16, 16, 16, 16, 16, 16, 16, 16, 16,
 ];
 static K_LEN2_DIST_STARTS: [u8; K_NUM_LEN2_SYMBOLS] = [0, 4, 8, 16, 32, 64, 128, 192];
 static K_LEN2_DIST_DIRECT_BITS: [u8; K_NUM_LEN2_SYMBOLS] = [2, 2, 3, 4, 5, 6, 6, 6];
@@ -198,16 +198,16 @@ impl Run<'_, '_> {
         if self.read_bits(1) == 0 {
             self.st.last_levels.fill(0);
         }
-        let num_levels;
-        if self.st.audio_mode {
+
+        let num_levels = if self.st.audio_mode {
             self.st.num_channels = self.read_bits(2) as usize + 1;
             if self.st.mm_filter.current_channel >= self.st.num_channels {
                 self.st.mm_filter.current_channel = 0;
             }
-            num_levels = self.st.num_channels * K_MM_TABLE_SIZE;
+            self.st.num_channels * K_MM_TABLE_SIZE
         } else {
-            num_levels = K_HEAP_TABLES_SIZES_SUM;
-        }
+            K_HEAP_TABLES_SIZES_SUM
+        };
         for l in level_levels.iter_mut() {
             *l = self.read_bits(4) as u8;
         }
@@ -364,8 +364,7 @@ impl Run<'_, '_> {
                 }
                 distance = self.st.rep_dists[((self.st.rep_dist_ptr + 4 - 1) & 3) as usize];
             } else if sym < K_LEN2_NUMBER {
-                distance =
-                    self.st.rep_dists[(self.st.rep_dist_ptr.wrapping_sub(sym - K_REP_NUMBER + 1) & 3) as usize];
+                distance = self.st.rep_dists[(self.st.rep_dist_ptr.wrapping_sub(sym - K_REP_NUMBER + 1) & 3) as usize];
                 len = self.st.len.decode(&mut self.bits);
                 if len >= K_LEN_TABLE_SIZE as u32 {
                     return false;
@@ -518,8 +517,7 @@ impl Decoder for Rar2Decoder {
         self.st.pack_size = pack_size;
         let mut input: &mut dyn std::io::Read = input;
         let buf = std::mem::take(&mut self.in_buf);
-        let mut run =
-            Run { st: &mut self.st, win: self.window.bind(output), bits: BitmDecoder::new(InBuffer::new(&mut input, buf)) };
+        let mut run = Run { st: &mut self.st, win: self.window.bind(output), bits: BitmDecoder::new(InBuffer::new(&mut input, buf)) };
         let res = run.code(self.is_solid, out_size, progress);
         let flush = match &res {
             Ok(false) => run.win.flush(),

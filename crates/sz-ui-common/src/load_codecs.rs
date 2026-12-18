@@ -27,10 +27,10 @@ impl Codecs {
     /// Formats from `sz_formats::all_formats()` and hashes from `sz_hash::all_hashes()`.
     #[cfg(feature = "registry")]
     pub fn load() -> Self {
-        Codecs {
-            formats: sz_formats::all_formats().iter().collect(),
-            hashers: sz_hash::all_hashes().iter().collect(),
-        }
+        // Codecs_AddHashArcHandler: the Hash handler is added after all other formats.
+        let mut formats: Vec<&'static ArcInfo> = sz_formats::all_formats().iter().collect();
+        formats.push(&crate::hash_handler::HASH_ARC_INFO);
+        Codecs { formats, hashers: sz_hash::all_hashes().iter().collect() }
     }
 
     pub fn format(&self, index: usize) -> &'static ArcInfo {

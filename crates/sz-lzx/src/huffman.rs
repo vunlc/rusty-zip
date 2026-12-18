@@ -96,9 +96,9 @@ impl<const MAX_BITS: u32, const TABLE_BITS: u32> HuffmanDecoder<MAX_BITS, TABLE_
 
         // Table part: codes of length <= TABLE_BITS.
         let mut sum2: usize = 0;
-        for i in 1..=tb {
-            let cnt = (counts[i] as usize) << (tb - i);
-            counts[i] = (sum2 >> (tb - i)) as u32;
+        for (i, c) in counts.iter_mut().enumerate().take(tb + 1).skip(1) {
+            let cnt = (*c as usize) << (tb - i);
+            *c = (sum2 >> (tb - i)) as u32;
             sum2 += cnt;
         }
         for (sym, &l) in lens.iter().enumerate() {

@@ -134,8 +134,7 @@ pub fn build_table(table: &mut [u32], lens: &[u8], table_bits: u32, entry_of: im
                 k += step;
             }
         }
-        table[reverse(top, table_bits) as usize] =
-            E_SUB | table_bits | (sub_bits << E_EXTRA_SHIFT) | ((next as u32) << E_VAL_SHIFT);
+        table[reverse(top, table_bits) as usize] = E_SUB | table_bits | (sub_bits << E_EXTRA_SHIFT) | ((next as u32) << E_VAL_SHIFT);
         next += sub_size;
         i = j + 1;
     }

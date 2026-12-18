@@ -32,12 +32,7 @@ impl ArjDecoder {
         self.in_processed
     }
 
-    fn code_real(
-        bs: &mut BitmDecoder,
-        win: &mut OutWindow,
-        mut rem: u32,
-        progress: Option<&dyn CoderProgress>,
-    ) -> Result<bool> {
+    fn code_real(bs: &mut BitmDecoder, win: &mut OutWindow, mut rem: u32, progress: Option<&dyn CoderProgress>) -> Result<bool> {
         const K_STEP: u32 = 1 << 20;
         let mut next: u32 = 0;
         if rem > K_STEP && progress.is_some() {

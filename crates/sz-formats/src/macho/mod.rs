@@ -3,7 +3,7 @@
 
 use crate::elf::prop_utils::{add_opt_spaced, flags_pairs_to_string, flags_to_string, type_to_string};
 use crate::elf::read_false;
-use crate::mub::cont::{extract_ranges, ExtractInfo};
+use crate::mub::cont::{ExtractInfo, extract_ranges};
 use sz_core::registry::arc_flags;
 use sz_core::{ArcInfo, ExtractCallback, InArchive, InStreamRef, OpResult, OpenCallback, PropId, PropValue, Result, SzError};
 
@@ -133,8 +133,7 @@ const K_TYPE_OBJECT: u32 = 1;
 const K_TYPE_DYLIB: u32 = 6;
 const K_TYPE_BUNDLE: u32 = 8;
 
-const FILE_TYPES: &[&str] =
-    &["0", "OBJECT", "EXECUTE", "FVMLIB", "CORE", "PRELOAD", "DYLIB", "DYLINKER", "BUNDLE", "DYLIB_STUB", "DSYM"];
+const FILE_TYPES: &[&str] = &["0", "OBJECT", "EXECUTE", "FVMLIB", "CORE", "PRELOAD", "DYLIB", "DYLINKER", "BUNDLE", "DYLIB_STUB", "DSYM"];
 
 const ARC_FLAGS: &[&str] = &[
     "NOUNDEFS",
@@ -210,15 +209,8 @@ struct Section {
 
 const ITEM_PROPS: &[PropId] =
     &[PropId::Path, PropId::Size, PropId::PackSize, PropId::Characts, PropId::Offset, PropId::Va, PropId::ClusterSize];
-const ARC_PROPS: &[PropId] = &[
-    PropId::Cpu,
-    PropId::Bit64,
-    PropId::BigEndian,
-    PropId::Characts,
-    PropId::Id,
-    PropId::Comment,
-    PropId::HeadersSize,
-];
+const ARC_PROPS: &[PropId] =
+    &[PropId::Cpu, PropId::Bit64, PropId::BigEndian, PropId::Characts, PropId::Id, PropId::Comment, PropId::HeadersSize];
 
 fn print_version(s: &mut String, name: &str, ver: u32) {
     s.push_str(name);
@@ -244,11 +236,11 @@ fn print_flags_string(res: &mut String, name: Option<&str>, names: &[&str], flag
 }
 
 fn add_type_string_with_prefix(dest: &mut String, prefix: &str, table: &[&str], value: u32) {
-    if let Some(p) = table.get(value as usize) {
-        if !p.is_empty() {
-            dest.push_str(p);
-            return;
-        }
+    if let Some(p) = table.get(value as usize)
+        && !p.is_empty()
+    {
+        dest.push_str(p);
+        return;
     }
     dest.push_str(prefix);
     dest.push_str(&value.to_string());
@@ -386,13 +378,7 @@ impl MachoHandler {
     }
 
     fn add_spec_section(&mut self, addr: u32, size: u32, name: &str) {
-        self.sections.push(Section {
-            name: name.to_string(),
-            va: addr as u64,
-            pa: addr as u64,
-            psize: size as u64,
-            ..Default::default()
-        });
+        self.sections.push(Section { name: name.to_string(), va: addr as u64, pa: addr as u64, psize: size as u64, ..Default::default() });
     }
 
     fn open2(&mut self, stream: &InStreamRef) -> Result<()> {
@@ -495,17 +481,14 @@ impl MachoHandler {
                     }
                     let p = &buf[p_off..];
                     sect.is_section = true;
-                    let vsize;
-                    let d;
-                    if cmd == LC_SEGMENT_64 {
+
+                    let (vsize, d) = if cmd == LC_SEGMENT_64 {
                         sect.va = get64(&p[0x20..], be);
-                        vsize = get64(&p[0x28..], be);
-                        d = 0x30;
+                        (get64(&p[0x28..], be), 0x30)
                     } else {
                         sect.va = get32(&p[0x20..], be) as u64;
-                        vsize = get32(&p[0x24..], be) as u64;
-                        d = 0x28;
-                    }
+                        (get32(&p[0x24..], be) as u64, 0x28)
+                    };
                     sect.pa = get32(&p[d..], be) as u64;
                     sect.align = get32(&p[d + 4..], be);
                     sect.flags = get32(&p[d + 16..], be);
@@ -743,8 +726,7 @@ fn create() -> Box<dyn InArchive> {
     Box::new(MachoHandler::new())
 }
 
-const SIGNATURES: &[&[u8]] =
-    &[&[0xCE, 0xFA, 0xED, 0xFE], &[0xCF, 0xFA, 0xED, 0xFE], &[0xFE, 0xED, 0xFA, 0xCE], &[0xFE, 0xED, 0xFA, 0xCF]];
+const SIGNATURES: &[&[u8]] = &[&[0xCE, 0xFA, 0xED, 0xFE], &[0xCF, 0xFA, 0xED, 0xFE], &[0xFE, 0xED, 0xFA, 0xCE], &[0xFE, 0xED, 0xFA, 0xCF]];
 
 /// REGISTER_ARC_I("MachO", "macho", NULL, 0xDF, k_Signature, 0, kMultiSignature | kPreArc, NULL).
 pub fn arc_info() -> ArcInfo {

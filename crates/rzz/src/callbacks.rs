@@ -6,8 +6,8 @@
 //! multi-threaded zip handler.
 
 use crate::console::{
-    check_break2, get_password, print_dir_items_stat, print_size_bytes_smart,
-    scan_user_yes_no_all_quit, PercentPrinter, So, UserAnswer, G_STD_OUT,
+    G_STD_OUT, PercentPrinter, So, UserAnswer, check_break2, get_password, print_dir_items_stat, print_size_bytes_smart,
+    scan_user_yes_no_all_quit,
 };
 use crate::list::{print_error_flags, print_open_archive_error, print_open_archive_props};
 use std::sync::Mutex;
@@ -16,7 +16,7 @@ use sz_ui_common::error_msg::{io_error_text, sz_error_text};
 use sz_ui_common::hash_calc::{HashBundle, HasherState, INDEX_CURRENT, INDEX_DATA_SUM, INDEX_NAMES_SUM, INDEX_STREAMS_SUM};
 use sz_ui_common::load_codecs::Codecs;
 use sz_ui_common::open_archive::{Arc, ArchiveLink};
-use sz_ui_common::prop_id_utils::{convert_utc_file_time_to_string2, TIMESTAMP_PRINT_LEVEL_SEC};
+use sz_ui_common::prop_id_utils::{TIMESTAMP_PRINT_LEVEL_SEC, convert_utc_file_time_to_string2};
 use sz_ui_common::ui::{
     ArcToDoStat, DirItemsStat, DirItemsUi, ExtractUi, FinishArchiveStat, HashUi, OpenUi, OverwriteAnswer, OverwriteFileInfo,
     UpdateNotifyOp, UpdateUi,
@@ -343,10 +343,10 @@ impl OpenUi for ExtractCallbackConsole<'_> {
                     p.st.completed = f;
                 }
             }
-            if let Some(b) = bytes {
-                if !st.total_files_defined {
-                    p.st.completed = b;
-                }
+            if let Some(b) = bytes
+                && !st.total_files_defined
+            {
+                p.st.completed = b;
             }
             p.print();
         }
@@ -364,6 +364,44 @@ impl OpenUi for ExtractCallbackConsole<'_> {
             *pw = Some(get_password(self.base.so)?);
         }
         Ok(pw.clone().unwrap())
+    }
+}
+
+impl ExtractCallbackConsole<'_> {
+    /// CExtractCallbackConsole::PrepareOperation for one ask mode string / required log level.
+    fn prepare_operation2(&self, name: &str, is_dir: bool, (s, required_level): (&str, u32), position: Option<u64>) -> Result<()> {
+        self.state.lock().unwrap().current_name = name.to_string();
+        let show2 = self.log_level >= required_level && self.base.so.is_some();
+        let mut p = self.base.percent.lock().unwrap();
+        if show2 {
+            self.base.close_percents_for_so(&mut p);
+            let so = self.base.so.unwrap();
+            let mut t = so.normalize_path(name);
+            if is_dir && !t.is_empty() && !t.ends_with('/') {
+                t.push('/');
+            }
+            let mut line = format!("{s} {t}");
+            if let Some(pos) = position {
+                line.push_str(&format!(" <{pos}>"));
+            }
+            line.push('\n');
+            so.write_str(&line);
+            if ConsoleBase::need_percents(&p) {
+                so.flush();
+            }
+        }
+        if ConsoleBase::need_percents(&p) {
+            if self.percents_name_level >= 1 {
+                p.st.file_name.clear();
+                p.st.command.clear();
+                if self.percents_name_level > 1 || !show2 {
+                    p.st.command = s.into();
+                    p.st.file_name = name.into();
+                }
+            }
+            p.print();
+        }
+        check_break2()
     }
 }
 
@@ -546,44 +584,16 @@ impl ExtractUi for ExtractCallbackConsole<'_> {
         check_break2()?;
         Ok(a)
     }
+    fn prepare_read_external(&self, name: &str, is_dir: bool) -> Result<()> {
+        self.prepare_operation2(name, is_dir, ("H", 0), None)
+    }
     fn prepare_operation(&self, name: &str, is_dir: bool, mode: AskMode, position: Option<u64>) -> Result<()> {
-        self.state.lock().unwrap().current_name = name.to_string();
-        let (s, required_level) = match mode {
+        let sl = match mode {
             AskMode::Extract => ("-", 1),
             AskMode::Test => ("T", 1),
             AskMode::Skip => (".", 2),
         };
-        let show2 = self.log_level >= required_level && self.base.so.is_some();
-        let mut p = self.base.percent.lock().unwrap();
-        if show2 {
-            self.base.close_percents_for_so(&mut p);
-            let so = self.base.so.unwrap();
-            let mut t = so.normalize_path(name);
-            if is_dir && !t.is_empty() && !t.ends_with('/') {
-                t.push('/');
-            }
-            let mut line = format!("{s} {t}");
-            if let Some(pos) = position {
-                line.push_str(&format!(" <{pos}>"));
-            }
-            line.push('\n');
-            so.write_str(&line);
-            if ConsoleBase::need_percents(&p) {
-                so.flush();
-            }
-        }
-        if ConsoleBase::need_percents(&p) {
-            if self.percents_name_level >= 1 {
-                p.st.file_name.clear();
-                p.st.command.clear();
-                if self.percents_name_level > 1 || !show2 {
-                    p.st.command = s.into();
-                    p.st.file_name = name.into();
-                }
-            }
-            p.print();
-        }
-        check_break2()
+        self.prepare_operation2(name, is_dir, sl, position)
     }
     fn message_error(&self, message: &str) -> Result<()> {
         check_break2()?;
@@ -655,7 +665,12 @@ impl DirItemsUi for ExtractScanConsole {
         if let Some(se) = self.base.se {
             self.base.err(&format!("\n{ERROR_PREFIX}{}\n{}\n\n", io_error_text(error), se.normalize_path(path)));
         }
-        Err(SzError::Io(std::io::Error::new(error.kind(), error.to_string())))
+        Err(SzError::Io(
+            error
+                .raw_os_error()
+                .map(std::io::Error::from_raw_os_error)
+                .unwrap_or_else(|| std::io::Error::new(error.kind(), error.to_string())),
+        ))
     }
     fn scan_progress(&self, stat: &DirItemsStat, path: &str, _is_dir: bool) -> Result<()> {
         let mut p = self.base.percent.lock().unwrap();
@@ -829,10 +844,10 @@ impl OpenUi for UpdateCallbackConsole<'_> {
                     p.st.completed = f;
                 }
             }
-            if let Some(b) = bytes {
-                if !st.total_files_defined {
-                    p.st.completed = b;
-                }
+            if let Some(b) = bytes
+                && !st.total_files_defined
+            {
+                p.st.completed = b;
             }
             p.print();
         }
@@ -894,6 +909,10 @@ impl UpdateUi for UpdateCallbackConsole<'_> {
             p.st.completed = completed;
             p.print();
         }
+        check_break2()
+    }
+    /// CUpdateCallbackConsole::SetRatioInfo: the console shows no ratio, it only checks break.
+    fn set_ratio_info(&self, _in_size: u64, _out_size: u64) -> Result<()> {
         check_break2()
     }
     fn check_break(&self) -> Result<()> {
@@ -1004,9 +1023,16 @@ impl UpdateUi for UpdateCallbackConsole<'_> {
         }
         let name = if name.is_empty() { "[Content]" } else { name };
         let (s, level) = match mode {
-            UpdateNotifyOp::Add | UpdateNotifyOp::Update => {
-                (if is_anti { "Anti" } else if mode == UpdateNotifyOp::Add { "+" } else { "U" }, 1)
-            }
+            UpdateNotifyOp::Add | UpdateNotifyOp::Update => (
+                if is_anti {
+                    "Anti"
+                } else if mode == UpdateNotifyOp::Add {
+                    "+"
+                } else {
+                    "U"
+                },
+                1,
+            ),
             UpdateNotifyOp::Analyze => ("A", 3),
             _ => ("Reading", 3),
         };
@@ -1020,7 +1046,12 @@ impl UpdateUi for UpdateCallbackConsole<'_> {
     }
     fn reading_file_error(&self, path: &str, error: &std::io::Error) -> Result<()> {
         self.common_error(path, error, false);
-        Err(SzError::Io(std::io::Error::new(error.kind(), error.to_string())))
+        Err(SzError::Io(
+            error
+                .raw_os_error()
+                .map(std::io::Error::from_raw_os_error)
+                .unwrap_or_else(|| std::io::Error::new(error.kind(), error.to_string())),
+        ))
     }
     fn set_operation_result(&self, _result: OpResult) -> Result<()> {
         self.base.percent.lock().unwrap().st.files += 1;
@@ -1077,14 +1108,14 @@ impl UpdateUi for UpdateCallbackConsole<'_> {
     fn deleting_after_archiving(&self, path: &str, _is_dir: bool) -> Result<()> {
         let mut st = self.state.lock().unwrap();
         let mut p = self.base.percent.lock().unwrap();
-        if self.log_level > 0 {
-            if let Some(so) = self.base.so {
-                self.base.close_percents_for_so(&mut p);
-                if !st.delete_message_was_shown {
-                    so.write_str("\n: Removing files after including to archive\n");
-                }
-                so.write_str(&format!("Removing {}\n", so.normalize_path(path)));
+        if self.log_level > 0
+            && let Some(so) = self.base.so
+        {
+            self.base.close_percents_for_so(&mut p);
+            if !st.delete_message_was_shown {
+                so.write_str("\n: Removing files after including to archive\n");
             }
+            so.write_str(&format!("Removing {}\n", so.normalize_path(path)));
         }
         if !st.delete_message_was_shown {
             if ConsoleBase::need_percents(&p) {
@@ -1326,13 +1357,13 @@ impl HashUi for HashCallbackConsole {
             p.close_print(true);
             p.st.clear_cur_state();
         }
-        if self.print_headers {
-            if let Some(so) = self.base.so {
-                let mut s = String::new();
-                print_dir_items_stat(&mut s, stat);
-                s.push_str("\n\n");
-                so.write_str(&s);
-            }
+        if self.print_headers
+            && let Some(so) = self.base.so
+        {
+            let mut s = String::new();
+            print_dir_items_stat(&mut s, stat);
+            s.push_str("\n\n");
+            so.write_str(&s);
         }
         check_break2()
     }
@@ -1356,35 +1387,35 @@ impl HashUi for HashCallbackConsole {
         check_break2()
     }
     fn before_first_file(&self, hb: &HashBundle) -> Result<()> {
-        if self.print_headers {
-            if let Some(so) = self.base.so {
-                let mut p = self.base.percent.lock().unwrap();
-                self.base.close_percents_for_so(&mut p);
-                let mut s = String::new();
-                for c in self.fields().chars() {
-                    match c {
-                        'h' => {
-                            for h in &hb.hashers {
-                                add_space(&mut s);
-                                let w = column_width(h.digest_size);
-                                s.push_str(&format!("{:<w$}", h.name));
-                            }
-                        }
-                        's' => {
+        if self.print_headers
+            && let Some(so) = self.base.so
+        {
+            let mut p = self.base.percent.lock().unwrap();
+            self.base.close_percents_for_so(&mut p);
+            let mut s = String::new();
+            for c in self.fields().chars() {
+                match c {
+                    'h' => {
+                        for h in &hb.hashers {
                             add_space(&mut s);
-                            s.push_str(&format!("{:>SIZE_FIELD_LEN$}", "Size"));
+                            let w = column_width(h.digest_size);
+                            s.push_str(&format!("{:<w$}", h.name));
                         }
-                        'n' => {
-                            add_spaces_before_name(&mut s);
-                            s.push_str("Name");
-                        }
-                        _ => {}
                     }
+                    's' => {
+                        add_space(&mut s);
+                        s.push_str(&format!("{:>SIZE_FIELD_LEN$}", "Size"));
+                    }
+                    'n' => {
+                        add_spaces_before_name(&mut s);
+                        s.push_str("Name");
+                    }
+                    _ => {}
                 }
-                s.push('\n');
-                s.push_str(&self.separator_line(&hb.hashers));
-                so.write_str(&s);
             }
+            s.push('\n');
+            s.push_str(&self.separator_line(&hb.hashers));
+            so.write_str(&s);
         }
         check_break2()
     }
@@ -1431,26 +1462,26 @@ impl HashUi for HashCallbackConsole {
     }
     fn after_last_file(&self, hb: &HashBundle) -> Result<()> {
         self.close_percents2();
-        if self.print_headers {
-            if let Some(so) = self.base.so {
-                let mut s = self.separator_line(&hb.hashers);
-                s.push_str(&self.result_line(hb.files_size, &hb.hashers, INDEX_DATA_SUM, true, ""));
-                s.push_str("\n\n");
-                if hb.num_files != 1 || hb.num_dirs != 0 {
-                    if hb.num_dirs != 0 {
-                        s.push_str(&format!("Folders: {}\n", hb.num_dirs));
-                    }
-                    s.push_str(&format!("Files: {}\n", hb.num_files));
+        if self.print_headers
+            && let Some(so) = self.base.so
+        {
+            let mut s = self.separator_line(&hb.hashers);
+            s.push_str(&self.result_line(hb.files_size, &hb.hashers, INDEX_DATA_SUM, true, ""));
+            s.push_str("\n\n");
+            if hb.num_files != 1 || hb.num_dirs != 0 {
+                if hb.num_dirs != 0 {
+                    s.push_str(&format!("Folders: {}\n", hb.num_dirs));
                 }
-                s.push_str(&format!("Size: {}\n", hb.files_size));
-                if hb.num_alt_streams != 0 {
-                    s.push_str(&format!("Alternate streams: {}\n", hb.num_alt_streams));
-                    s.push_str(&format!("Alternate streams size: {}\n", hb.alt_streams_size));
-                }
-                s.push('\n');
-                print_hash_stat(&mut s, hb);
-                so.write_str(&s);
+                s.push_str(&format!("Files: {}\n", hb.num_files));
             }
+            s.push_str(&format!("Size: {}\n", hb.files_size));
+            if hb.num_alt_streams != 0 {
+                s.push_str(&format!("Alternate streams: {}\n", hb.num_alt_streams));
+                s.push_str(&format!("Alternate streams size: {}\n", hb.alt_streams_size));
+            }
+            s.push('\n');
+            print_hash_stat(&mut s, hb);
+            so.write_str(&s);
         }
         Ok(())
     }

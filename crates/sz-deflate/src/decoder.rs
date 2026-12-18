@@ -243,8 +243,7 @@ impl DeflateDecoder {
     }
 
     fn entry_lit(deflate64: bool) -> impl Fn(usize) -> u32 {
-        let (start, bits) =
-            if deflate64 { (&K_LEN_START64, &K_LEN_DIRECT_BITS64) } else { (&K_LEN_START32, &K_LEN_DIRECT_BITS32) };
+        let (start, bits) = if deflate64 { (&K_LEN_START64, &K_LEN_DIRECT_BITS64) } else { (&K_LEN_START32, &K_LEN_DIRECT_BITS32) };
         move |sym| {
             if sym < 256 {
                 E_LIT | ((sym as u32) << E_VAL_SHIFT)
@@ -262,11 +261,7 @@ impl DeflateDecoder {
         // CLzOutWindow::CopyBlock rejects (distance >= _bufSize).
         let n = if deflate64 { K_DIST_TABLE_SIZE64 } else { K_DIST_TABLE_SIZE32 };
         move |sym| {
-            if sym < n {
-                ((K_DIST_START[sym] + 1) << E_VAL_SHIFT) | ((K_DIST_DIRECT_BITS[sym] as u32) << E_EXTRA_SHIFT)
-            } else {
-                E_BAD
-            }
+            if sym < n { ((K_DIST_START[sym] + 1) << E_VAL_SHIFT) | ((K_DIST_DIRECT_BITS[sym] as u32) << E_EXTRA_SHIFT) } else { E_BAD }
         }
     }
 
@@ -378,8 +373,7 @@ impl DeflateDecoder {
         }
         let mut levels = Levels::default();
         levels.lit_len_levels[..num_lit_len_levels].copy_from_slice(&tmp[..num_lit_len_levels]);
-        levels.dist_levels[..num_dist_levels]
-            .copy_from_slice(&tmp[num_lit_len_levels..num_lit_len_levels + num_dist_levels]);
+        levels.dist_levels[..num_dist_levels].copy_from_slice(&tmp[num_lit_len_levels..num_lit_len_levels + num_dist_levels]);
 
         if !build_table(&mut self.lit, &levels.lit_len_levels, LIT_TABLE_BITS, Self::entry_lit(self.deflate64)) {
             return Ok(false);
@@ -638,11 +632,7 @@ impl DeflateDecoder {
                         let start = self.pos;
                         // SAFETY: preconditions checked just above; bitcnt < 8 holds in slow mode.
                         let r = unsafe {
-                            if self.deflate64 {
-                                self.fast_loop::<true>(inp, out_lim)
-                            } else {
-                                self.fast_loop::<false>(inp, out_lim)
-                            }
+                            if self.deflate64 { self.fast_loop::<true>(inp, out_lim) } else { self.fast_loop::<false>(inp, out_lim) }
                         };
                         inp.enter_slow_mode();
                         remaining -= (self.pos - start) as u64;

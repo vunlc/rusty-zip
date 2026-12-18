@@ -16,11 +16,7 @@ fn need_conv_ms_byte(b: u32) -> bool {
 
 #[inline(always)]
 fn conv<const ENC: bool>(v: u32, c: u32) -> u32 {
-    if ENC {
-        v.wrapping_add(c)
-    } else {
-        v.wrapping_sub(c)
-    }
+    if ENC { v.wrapping_add(c) } else { v.wrapping_sub(c) }
 }
 
 #[inline(always)]

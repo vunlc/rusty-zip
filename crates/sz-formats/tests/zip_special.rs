@@ -178,10 +178,8 @@ fn split_zip_001_parts() {
     // .zip.001 / .002: concatenated parts (7-Zip's Split handler); open over MultiInStream
     let files = corpus();
     let z = create_zip(&files, &[], None).unwrap();
-    let parts: Vec<InStreamRef> = z
-        .chunks(100_000)
-        .map(|c| Arc::new(sz_core::stream::MemInStream::new(c.to_vec())) as InStreamRef)
-        .collect();
+    let parts: Vec<InStreamRef> =
+        z.chunks(100_000).map(|c| Arc::new(sz_core::stream::MemInStream::new(c.to_vec())) as InStreamRef).collect();
     let multi: InStreamRef = Arc::new(sz_core::stream::MultiInStream::new(parts).unwrap());
     let mut h = ZipHandler::new();
     h.open(multi, None, &sz_core::NoOpenCallback).unwrap();
@@ -309,4 +307,177 @@ fn read_7zz_zip64_large_file() {
     assert_eq!(h.item_property(0, PropId::Size).unwrap(), PropValue::U64(size));
     let r = test_all(&mut h, None, false);
     assert_eq!(r.get(&0), Some(&OpResult::Ok));
+}
+
+/// Builds a one-item zip archive with `packed` data stored under `method`.
+fn raw_zip(name: &str, method: u16, packed: &[u8], crc: u32, size: u32) -> Vec<u8> {
+    let mut z = Vec::new();
+    let hdr = |z: &mut Vec<u8>, central: bool| {
+        z.extend_from_slice(if central { b"PK\x01\x02" } else { b"PK\x03\x04" });
+        if central {
+            z.extend_from_slice(&63u16.to_le_bytes());
+        }
+        z.extend_from_slice(&63u16.to_le_bytes()); // version needed
+        z.extend_from_slice(&0u16.to_le_bytes()); // flags
+        z.extend_from_slice(&method.to_le_bytes());
+        z.extend_from_slice(&0x5A21_6B00u32.to_le_bytes()); // dos time
+        z.extend_from_slice(&crc.to_le_bytes());
+        z.extend_from_slice(&(packed.len() as u32).to_le_bytes());
+        z.extend_from_slice(&size.to_le_bytes());
+        z.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        z.extend_from_slice(&0u16.to_le_bytes()); // extra
+        if central {
+            z.extend_from_slice(&[0u8; 8]); // comment, disk, internal attr
+            z.extend_from_slice(&0u32.to_le_bytes()); // external attr
+            z.extend_from_slice(&0u32.to_le_bytes()); // local header offset
+        }
+        z.extend_from_slice(name.as_bytes());
+    };
+    hdr(&mut z, false);
+    z.extend_from_slice(packed);
+    let cd = z.len();
+    hdr(&mut z, true);
+    let cd_size = z.len() - cd;
+    z.extend_from_slice(b"PK\x05\x06");
+    z.extend_from_slice(&[0u8; 4]);
+    z.extend_from_slice(&1u16.to_le_bytes());
+    z.extend_from_slice(&1u16.to_le_bytes());
+    z.extend_from_slice(&(cd_size as u32).to_le_bytes());
+    z.extend_from_slice(&(cd as u32).to_le_bytes());
+    z.extend_from_slice(&0u16.to_le_bytes());
+    z
+}
+
+fn tool_compress(tool: &str, args: &[&str], data: &[u8]) -> Option<Vec<u8>> {
+    if !Path::new(tool).exists() {
+        eprintln!("note: {tool} missing, skipping");
+        return None;
+    }
+    let dir = scratch_dir("tool");
+    let i = dir.path().join("in");
+    let o = dir.path().join("out");
+    std::fs::write(&i, data).unwrap();
+    let mut a: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    for s in a.iter_mut() {
+        *s = s.replace("{in}", i.to_str().unwrap()).replace("{out}", o.to_str().unwrap());
+    }
+    let st = std::process::Command::new(tool).args(&a).output().unwrap();
+    assert!(st.status.success(), "{tool}: {}", String::from_utf8_lossy(&st.stderr));
+    Some(std::fs::read(&o).unwrap())
+}
+
+fn check_raw_method(method: u16, packed: Vec<u8>, data: &[u8], name: &str) {
+    let crc = sz_hash::crc32_update(0, data);
+    let z = raw_zip("f.txt", method, &packed, crc, data.len() as u32);
+    let mut h = open_mem(z).unwrap();
+    let m = prop_str(&h, 0, PropId::Method).unwrap();
+    assert!(m.starts_with(name), "{m}");
+    let (out, r) = extract_all(&mut h, None, false);
+    assert!(all_ok(&r), "{name}: {r:?}");
+    assert!(out["f.txt"] == data, "{name}: data differs");
+    // damaged stream: error, not a panic
+    let mut bad = packed.clone();
+    let mid = bad.len() / 2;
+    bad[mid] ^= 0x55;
+    let z = raw_zip("f.txt", method, &bad, crc, data.len() as u32);
+    let mut h = open_mem(z).unwrap();
+    let r = test_all(&mut h, None, false);
+    assert!(r[&0] != OpResult::Ok, "{name}: damaged data accepted");
+}
+
+#[test]
+fn read_xz_zstd_lzfse_methods() {
+    let data = sz_testutil::gen_data(sz_testutil::DataKind::Mixed, 300_000, 21);
+    if have_7zz() {
+        let dir = scratch_dir("xz");
+        let arc = make_7zz_zip(dir.path(), &[("x.bin".to_string(), data.clone())], &["-mm=XZ"]);
+        let mut h = open_zip(&arc);
+        let m = prop_str(&h, 0, PropId::Method).unwrap();
+        assert_eq!(m, "xz");
+        for par in [false, true] {
+            let (out, r) = extract_all(&mut h, None, par);
+            assert!(all_ok(&r), "{r:?}");
+            assert!(out["x.bin"] == data);
+        }
+    }
+    if let Some(p) = tool_compress("/opt/homebrew/bin/zstd", &["-q", "-f", "-3", "{in}", "-o", "{out}"], &data) {
+        check_raw_method(93, p, &data, "zstd");
+    }
+    if let Some(p) = tool_compress("/usr/bin/compression_tool", &["-encode", "-a", "lzfse", "-i", "{in}", "-o", "{out}"], &data) {
+        check_raw_method(99, p, &data, "LZFSE");
+    }
+}
+
+#[path = "names_common/mod.rs"]
+mod names;
+
+/// Stored zip with raw name bytes, general-purpose flags `flag`, Unix host, and an archive
+/// comment.
+fn zip_with_names(names: &[&[u8]], flag: u16, comment: &[u8]) -> Vec<u8> {
+    let (mut loc, mut cen) = (Vec::new(), Vec::new());
+    for n in names {
+        let d = b"hi";
+        let crc = sz_hash::crc32_update(0, d);
+        let off = loc.len() as u32;
+        loc.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        for v in [20u16, flag, 0, 0, 0x21] {
+            loc.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [crc, 2, 2] {
+            loc.extend_from_slice(&v.to_le_bytes());
+        }
+        loc.extend_from_slice(&(n.len() as u16).to_le_bytes());
+        loc.extend_from_slice(&0u16.to_le_bytes());
+        loc.extend_from_slice(n);
+        loc.extend_from_slice(d);
+        cen.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        for v in [0x31Eu16, 20, flag, 0, 0, 0x21] {
+            cen.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [crc, 2, 2] {
+            cen.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [n.len() as u16, 0, 0, 0, 0] {
+            cen.extend_from_slice(&v.to_le_bytes());
+        }
+        cen.extend_from_slice(&(0o100644u32 << 16).to_le_bytes());
+        cen.extend_from_slice(&off.to_le_bytes());
+        cen.extend_from_slice(n);
+    }
+    let mut z = loc.clone();
+    z.extend_from_slice(&cen);
+    z.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    for v in [0u16, 0, names.len() as u16, names.len() as u16] {
+        z.extend_from_slice(&v.to_le_bytes());
+    }
+    z.extend_from_slice(&(cen.len() as u32).to_le_bytes());
+    z.extend_from_slice(&(loc.len() as u32).to_le_bytes());
+    z.extend_from_slice(&(comment.len() as u16).to_le_bytes());
+    z.extend_from_slice(comment);
+    z
+}
+
+/// Names flagged UTF-8 (bit 11) with invalid bytes, and an archive comment with invalid bytes:
+/// ConvertUTF8ToUnicode / MultiByteToUnicodeString(CP_ACP) give U+EF00 + byte, as with 7zz.
+#[test]
+fn invalid_utf8_names() {
+    let names: [&[u8]; 4] = [b"caf\xE9.txt", b"ok\xE2\x82.txt", b"\xED\xA0\x80s.txt", b"good\xC3\xA9.txt"];
+    let z = zip_with_names(&names, 0x800, b"caf\xE9 good\xC3\xA9 ok\xE2\x82");
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("names.zip");
+    std::fs::write(&p, &z).unwrap();
+    let h = names::open(Box::new(ZipHandler::new()), &p);
+    names::check_against_7zz(
+        h.as_ref(),
+        &p,
+        "zip",
+        &["caf\u{EFE9}.txt", "ok\u{EFE2}\u{EF82}.txt", "\u{EFED}\u{EFA0}\u{EF80}s.txt", "good\u{E9}.txt"],
+    );
+    let want = "caf\u{EFE9} good\u{E9} ok\u{EFE2}\u{EF82}";
+    assert_eq!(h.archive_property(PropId::Comment).unwrap(), PropValue::Str(want.into()));
+    if sz_testutil::reference_7zz().is_some() {
+        let out = sz_testutil::run_7zz(&["l", "-slt", "-tzip", p.to_str().unwrap()], None);
+        let arc = &out[..out.find("\n----------\n").unwrap()];
+        assert!(arc.contains(&format!("\nComment = {want}\n")), "{arc}");
+    }
 }

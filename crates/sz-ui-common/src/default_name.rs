@@ -15,16 +15,12 @@ fn get_default_name3(file_name: &str, extension: &str, add_sub_extension: &str) 
             }
         }
     }
-    if let Some(dot) = file_name.rfind('.') {
-        if dot > 0 {
-            return file_name[..dot].to_string() + add_sub_extension;
-        }
+    if let Some(dot) = file_name.rfind('.')
+        && dot > 0
+    {
+        return file_name[..dot].to_string() + add_sub_extension;
     }
-    if add_sub_extension.is_empty() {
-        format!("{file_name}~")
-    } else {
-        format!("{file_name}{add_sub_extension}")
-    }
+    if add_sub_extension.is_empty() { format!("{file_name}~") } else { format!("{file_name}{add_sub_extension}") }
 }
 
 /// GetDefaultName2: name of the item inside a "single file" archive (gz/bz2/xz...) or of the

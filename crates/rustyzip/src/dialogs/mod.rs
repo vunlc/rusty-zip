@@ -13,7 +13,7 @@ pub mod copy;
 pub mod edit;
 pub mod extract;
 pub mod hash;
-pub mod messages;
+pub mod link;
 pub mod options;
 pub mod overwrite;
 pub mod password;
@@ -195,7 +195,6 @@ pub fn client(xc: f32, yc: f32) -> (f32, f32) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MsgButtons {
     Ok,
-    OkCancel,
     YesNo,
     YesNoCancel,
 }
@@ -228,7 +227,7 @@ impl MsgBox {
         let icon_w = if icon.is_some() { 32.0 + 14.0 } else { 0.0 };
         let nbtn = match buttons {
             MsgButtons::Ok => 1.0,
-            MsgButtons::OkCancel | MsgButtons::YesNo => 2.0,
+            MsgButtons::YesNo => 2.0,
             MsgButtons::YesNoCancel => 3.0,
         };
         let w = (text_w + icon_w + 60.0).max(nbtn * 96.0 + 30.0);
@@ -268,7 +267,6 @@ impl MsgBox {
             ui.painter().galley(pos2(tx, ty), galley, TEXT);
             let labels: &[(&str, MsgResult)] = match buttons {
                 MsgButtons::Ok => &[("OK", MsgResult::Ok)],
-                MsgButtons::OkCancel => &[("OK", MsgResult::Ok), ("Cancel", MsgResult::Cancel)],
                 MsgButtons::YesNo => &[("&Yes", MsgResult::Yes), ("&No", MsgResult::No)],
                 MsgButtons::YesNoCancel => &[("&Yes", MsgResult::Yes), ("&No", MsgResult::No), ("Cancel", MsgResult::Cancel)],
             };
@@ -302,11 +300,6 @@ impl MsgBox {
     }
 }
 
-/// Draws a text with a static label in dialog units (helper for many dialogs).
-pub fn ltext(ui: &Ui, o: Pos2, x: f32, y: f32, w: f32, h: f32, text: &str) {
-    widgets::label(ui, widgets::dlu(o, x, y, w, h), text, egui::Align::Min, ui.is_enabled());
-}
-
 /// Paints a white sunken area (used by property lists).
 pub fn white_box(ui: &Ui, r: Rect) {
     ui.painter().rect_filled(r, 0.0, WINDOW);
@@ -320,5 +313,11 @@ pub fn value_text(ui: &Ui, r: Rect, text: &str, align: Align2) {
         egui::Align::Center => r.center(),
         egui::Align::Max => pos2(r.max.x, r.center().y),
     };
-    ui.painter().with_clip_rect(r.expand(2.0)).text(pos, Align2([align.x(), egui::Align::Center]), text, font(), if ui.is_enabled() { TEXT } else { DISABLED_TEXT });
+    ui.painter().with_clip_rect(r.expand(2.0)).text(
+        pos,
+        Align2([align.x(), egui::Align::Center]),
+        text,
+        font(),
+        if ui.is_enabled() { TEXT } else { DISABLED_TEXT },
+    );
 }

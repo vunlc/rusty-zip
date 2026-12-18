@@ -57,7 +57,13 @@ pub struct CopyCoder {
 }
 
 impl CopyCoder {
-    fn run(&mut self, input: &mut dyn Read, output: &mut dyn Write, limit: Option<u64>, progress: Option<&dyn CoderProgress>) -> Result<()> {
+    fn run(
+        &mut self,
+        input: &mut dyn Read,
+        output: &mut dyn Write,
+        limit: Option<u64>,
+        progress: Option<&dyn CoderProgress>,
+    ) -> Result<()> {
         self.total = 0;
         let mut buf = vec![0u8; 1 << 17];
         loop {
@@ -86,7 +92,13 @@ impl CopyCoder {
 }
 
 impl Decoder for CopyCoder {
-    fn decode(&mut self, input: &mut dyn BufRead, output: &mut dyn Write, out_size: Option<u64>, progress: Option<&dyn CoderProgress>) -> Result<()> {
+    fn decode(
+        &mut self,
+        input: &mut dyn BufRead,
+        output: &mut dyn Write,
+        out_size: Option<u64>,
+        progress: Option<&dyn CoderProgress>,
+    ) -> Result<()> {
         // CopyCoder reads until end of input or `out_size`; a short stream is not an error.
         self.total = 0;
         loop {
@@ -120,7 +132,13 @@ impl Decoder for CopyCoder {
 }
 
 impl Encoder for CopyCoder {
-    fn encode(&mut self, input: &mut dyn Read, output: &mut dyn Write, _in_size: Option<u64>, progress: Option<&dyn CoderProgress>) -> Result<()> {
+    fn encode(
+        &mut self,
+        input: &mut dyn Read,
+        output: &mut dyn Write,
+        _in_size: Option<u64>,
+        progress: Option<&dyn CoderProgress>,
+    ) -> Result<()> {
         self.run(input, output, None, progress)
     }
 }
@@ -208,6 +226,10 @@ const ORDER: &[u64] = &[
     ids::LZMA2,
     ids::LZMA,
     ids::PPMD,
+    0x40301, // Rar1
+    0x40302, // Rar2
+    0x40303, // Rar3
+    0x40305, // Rar5
     ids::AES,
     ids::AES256CBC,
 ];
@@ -230,6 +252,9 @@ fn build() -> Vec<CodecInfo> {
     add(coder(ids::LZMA2, "LZMA2", Some(lzma2_dec), lzma_enc::lzma2()));
     add(coder(ids::LZMA, "LZMA", Some(lzma_dec), lzma_enc::lzma()));
     add(clone_info(&sz_ppmd::PPMD_CODEC));
+    for c in sz_rar::codec_infos() {
+        add(c);
+    }
     for c in sz_crypto::all_codecs() {
         add(clone_info(c));
     }
@@ -271,9 +296,26 @@ pub fn is_filter(c: &CodecInfo) -> bool {
 
 /// Whether the codec can create a coder for the direction.
 pub fn has_direction(c: &CodecInfo, encode: bool) -> bool {
+    // BCJ2 (4 streams) has no single-stream factory: handlers instantiate
+    // sz_filters::Bcj2Encoder / Bcj2Decoder directly; both directions exist.
+    if c.id == ids::BCJ2 {
+        return true;
+    }
     match &c.factory {
-        CoderFactory::Coder { decoder, encoder } => if encode { encoder.is_some() } else { decoder.is_some() },
-        CoderFactory::Filter { decoder, encoder } => if encode { encoder.is_some() } else { decoder.is_some() },
+        CoderFactory::Coder { decoder, encoder } => {
+            if encode {
+                encoder.is_some()
+            } else {
+                decoder.is_some()
+            }
+        }
+        CoderFactory::Filter { decoder, encoder } => {
+            if encode {
+                encoder.is_some()
+            } else {
+                decoder.is_some()
+            }
+        }
     }
 }
 
@@ -329,9 +371,7 @@ pub fn create_filter(id: u64, encode: bool) -> Option<Box<dyn Filter>> {
 /// Creates any single-stream coder for `id` in the given direction.
 pub fn create_coder(id: u64, encode: bool) -> Option<CreatedCoder> {
     match &find_codec_by_id(id)?.factory {
-        CoderFactory::Filter { decoder, encoder } => {
-            (if encode { *encoder } else { *decoder }).map(|f| CreatedCoder::Filter(f()))
-        }
+        CoderFactory::Filter { decoder, encoder } => (if encode { *encoder } else { *decoder }).map(|f| CreatedCoder::Filter(f())),
         CoderFactory::Coder { decoder, encoder } => {
             if encode {
                 encoder.map(|f| CreatedCoder::Encoder(f()))
@@ -347,11 +387,7 @@ pub fn create_crypto_filter(id: u64, encode: bool) -> Option<Box<dyn CryptoFilte
     if id != ids::AES {
         return None;
     }
-    if encode {
-        Some(Box::new(sz_crypto::SevenZAesEncoder::new()))
-    } else {
-        Some(Box::new(sz_crypto::SevenZAesDecoder::new()))
-    }
+    if encode { Some(Box::new(sz_crypto::SevenZAesEncoder::new())) } else { Some(Box::new(sz_crypto::SevenZAesDecoder::new())) }
 }
 
 /// Whether `id` needs a password (the coder implements ICryptoSetPassword).

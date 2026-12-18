@@ -7,16 +7,16 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use sz_core::error::error_flags;
-use sz_core::stream::{InStreamReader, MemInStream};
-use sz_core::time::{local_offset_secs, prec, TICKS_PER_SEC, UNIX_EPOCH_TICKS};
+use sz_core::stream::{FileInStream, InStreamReader, MemInStream};
+use sz_core::time::{TICKS_PER_SEC, UNIX_EPOCH_TICKS, local_offset_secs, prec};
 use sz_core::util::{get_u16, get_u32, get_u64};
 use sz_core::{
-    AskMode, ExtractCallback, FileTime, InArchive, InStream, InStreamRef, IsArcResult, OpResult, OpenCallback,
-    Progress, PropId, PropValue, Result, SzError,
+    AskMode, ExtractCallback, FileTime, InArchive, InStream, InStreamRef, IsArcResult, OpResult, OpenCallback, Progress, PropId, PropSlot,
+    PropValue, Result, SzError,
 };
 
 use crate::common::item_name_utils::normalize_slashes_in_file_name_for_os_path;
-use crate::hfs::decmpfs::{methods_mask_to_prop, CompressHeader, DecmpfsDecoder};
+use crate::hfs::decmpfs::{CompressHeader, DecmpfsDecoder, methods_mask_to_prop};
 
 const VI_MINUS1: u32 = u32::MAX;
 
@@ -47,14 +47,8 @@ const APFS_INCOMPAT_CASE_INSENSITIVE: u64 = 1 << 0;
 const APFS_INCOMPAT_NORMALIZATION_INSENSITIVE: u64 = 1 << 3;
 const APFS_INCOMPAT_SEALED_VOLUME: u64 = 1 << 5;
 
-const G_APFS_INCOMPAT_FLAGS: &[&str] = &[
-    "CASE_INSENSITIVE",
-    "DATALESS_SNAPS",
-    "ENC_ROLLED",
-    "NORMALIZATION_INSENSITIVE",
-    "INCOMPLETE_RESTORE",
-    "SEALED_VOLUME",
-];
+const G_APFS_INCOMPAT_FLAGS: &[&str] =
+    &["CASE_INSENSITIVE", "DATALESS_SNAPS", "ENC_ROLLED", "NORMALIZATION_INSENSITIVE", "INCOMPLETE_RESTORE", "SEALED_VOLUME"];
 
 const K_SIGNATURE_OFFSET: usize = 32;
 const K_APFS_HEADER_SIZE: usize = 1 << 12;
@@ -65,7 +59,7 @@ fn fletcher64(data: &[u8]) -> u64 {
     const MAX32: u64 = 0xffff_ffff;
     let mut a: u64 = 0;
     let mut b: u64 = 0;
-    for c in data.chunks_exact(4) {
+    for c in data.as_chunks::<4>().0 {
         a += u32::from_le_bytes([c[0], c[1], c[2], c[3]]) as u64;
         b += a;
     }
@@ -160,15 +154,7 @@ impl SuperBlock {
         }
         // CSuperBlock2
         let fs_oid = (0..NX_MAX_FILE_SYSTEMS as usize).map(|i| get_u64(p, 0xb8 + i * 8)).collect();
-        Some(SuperBlock {
-            block_size,
-            block_size_log: log,
-            block_count,
-            uuid,
-            omap_oid: get_u64(p, 0xa0),
-            max_file_systems,
-            fs_oid,
-        })
+        Some(SuperBlock { block_size, block_size_log: log, block_count, uuid, omap_oid: get_u64(p, 0xa0), max_file_systems, fs_oid })
     }
 }
 
@@ -344,11 +330,7 @@ impl ModifiedBy {
     fn parse(p: &[u8]) -> Self {
         let mut id = [0u8; APFS_MODIFIED_NAMELEN];
         id.copy_from_slice(&p[..APFS_MODIFIED_NAMELEN]);
-        ModifiedBy {
-            id,
-            timestamp: get_u64(p, APFS_MODIFIED_NAMELEN),
-            last_xid: get_u64(p, APFS_MODIFIED_NAMELEN + 8),
-        }
+        ModifiedBy { id, timestamp: get_u64(p, APFS_MODIFIED_NAMELEN), last_xid: get_u64(p, APFS_MODIFIED_NAMELEN + 8) }
     }
 }
 
@@ -381,10 +363,7 @@ struct Apfs {
 
 impl Apfs {
     fn get_total_items(&self) -> u64 {
-        self.num_files
-            .wrapping_add(self.num_directories)
-            .wrapping_add(self.num_symlinks)
-            .wrapping_add(self.num_other_fsobjects)
+        self.num_files.wrapping_add(self.num_directories).wrapping_add(self.num_symlinks).wrapping_add(self.num_other_fsobjects)
     }
     fn is_hashed_name(&self) -> bool {
         self.incompatible_features & (APFS_INCOMPAT_CASE_INSENSITIVE | APFS_INCOMPAT_NORMALIZATION_INSENSITIVE) != 0
@@ -814,6 +793,39 @@ fn find_in_sorted(v: &[u64], id: u64) -> Option<usize> {
     v.binary_search(&id).ok()
 }
 
+/// Largest unpacked decmpfs file that `item_stream` keeps in memory.
+const DECMPFS_MEM_STREAM_MAX: u64 = 256 << 20;
+
+/// A read/write file in the temp folder that is removed from the directory right away, so it
+/// disappears with the last handle.
+fn create_unlinked_temp_file() -> Result<std::fs::File> {
+    let dir = std::env::temp_dir();
+    let mut seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0)
+        ^ ((std::process::id() as u64) << 32);
+    for _ in 0..100 {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let path = dir.join(format!("7za{:08X}.tmp", seed as u32));
+        let mut o = std::fs::OpenOptions::new();
+        o.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(0o600);
+        }
+        match o.open(&path) {
+            Ok(f) => {
+                let _ = std::fs::remove_file(&path);
+                return Ok(f);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(SzError::Other("can't create temp file".into()))
+}
+
 /// SetFrom_CalcLen: bytes up to the first NUL (at most `len`).
 fn calc_len_str(p: &[u8]) -> &[u8] {
     match p.iter().position(|&b| b == 0) {
@@ -822,8 +834,9 @@ fn calc_len_str(p: &[u8]) -> &[u8] {
     }
 }
 
+/// ConvertUTF8ToUnicode (invalid bytes become 0xEF00 + byte escapes).
 fn utf8_to_unicode(s: &[u8]) -> String {
-    String::from_utf8_lossy(s).into_owned()
+    crate::common::utf_convert::utf8_to_unicode(s)
 }
 
 /// Utf8Name_to_InterName
@@ -876,10 +889,7 @@ fn apfs_time_to_prop(t: u64) -> PropValue {
 /// ConvertUtcFileTimeToString2(.., kTimestampPrintLevel_NS) in local time (7-Zip's posix
 /// FileTimeToLocalFileTime uses the current bias).
 fn time_to_string_ns(ft: u64, ns100: u32) -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     let ft = (ft as i64).wrapping_add(local_offset_secs(now) * TICKS_PER_SEC as i64) as u64;
     if ft >> 63 != 0 {
         return String::new();
@@ -1078,12 +1088,7 @@ impl Vol {
                 continue;
             }
             self.there_are_unlinked_nodes = true;
-            self.refs.push(Ref {
-                item_index: VI_MINUS1,
-                node_index: i as u32,
-                parent_ref_index: VI_MINUS1,
-                attr_index: VI_MINUS1,
-            });
+            self.refs.push(Ref { item_index: VI_MINUS1, node_index: i as u32, parent_ref_index: VI_MINUS1, attr_index: VI_MINUS1 });
         }
 
         // fill Items[*].ParentItemIndex and Refs[*].ParentRefIndex
@@ -1275,7 +1280,7 @@ impl InStream for ExtentsStream {
             buf[..n].fill(0);
             return Ok(n);
         }
-        self.stream.read_at(e.phy + (pos - e.virt), &mut buf[..n])
+        self.stream.read_at(e.phy.wrapping_add(pos - e.virt), &mut buf[..n])
     }
     fn size(&self) -> std::io::Result<u64> {
         Ok(self.extents.last().map(|e| e.virt).unwrap_or(0))
@@ -1329,6 +1334,33 @@ impl ApfsExtraProp {
     ];
 }
 
+/// kProps in 7-Zip's order, with the user-defined (kpidUserDefined + n) entries.
+const ITEM_LAYOUT: &[PropSlot] = &[
+    PropSlot::Std(PropId::Path),
+    PropSlot::Std(PropId::Size),
+    PropSlot::Std(PropId::PackSize),
+    PropSlot::Std(PropId::PosixAttrib),
+    PropSlot::Std(PropId::MTime),
+    PropSlot::Std(PropId::CTime),
+    PropSlot::Std(PropId::ATime),
+    PropSlot::Std(PropId::ChangeTime),
+    PropSlot::User("Added Time"),
+    PropSlot::Std(PropId::Method),
+    PropSlot::Std(PropId::INode),
+    PropSlot::Std(PropId::Links),
+    PropSlot::Std(PropId::SymLink),
+    PropSlot::Std(PropId::UserId),
+    PropSlot::Std(PropId::GroupId),
+    PropSlot::Std(PropId::Characts),
+    PropSlot::Std(PropId::IsAltStream),
+    PropSlot::User("Parent iNode"),
+    PropSlot::User("Primary Name"),
+    PropSlot::User("Generation"),
+    PropSlot::User("Written Size"),
+    PropSlot::User("Read Size"),
+    PropSlot::User("BSD Flags"),
+];
+
 /// kProps (standard ids only; the user-defined ones are in [`ApfsExtraProp`]).
 const ITEM_PROPS: &[PropId] = &[
     PropId::Path,
@@ -1350,15 +1382,8 @@ const ITEM_PROPS: &[PropId] = &[
 ];
 
 /// kArcProps
-const ARC_PROPS: &[PropId] = &[
-    PropId::Name,
-    PropId::Characts,
-    PropId::Id,
-    PropId::ClusterSize,
-    PropId::CTime,
-    PropId::MTime,
-    PropId::Comment,
-];
+const ARC_PROPS: &[PropId] =
+    &[PropId::Name, PropId::Characts, PropId::Id, PropId::ClusterSize, PropId::CTime, PropId::MTime, PropId::Comment];
 
 /// IsArc_APFS
 pub fn is_arc_apfs(p: &[u8]) -> IsArcResult {
@@ -1435,8 +1460,7 @@ impl ApfsHandler {
     /// SeekReadBlock_FALSE
     fn seek_read_block(&self, st: &mut OpenState, oid: u64, data: &mut [u8]) -> Result<()> {
         if st.progress_cur - st.progress_prev >= (1 << 22) {
-            st.cb.set_completed(st.progress_cur)?;
-            st.cb.check_break()?;
+            st.cb.open_set_completed(None, Some(st.progress_cur))?;
             st.progress_prev = st.progress_cur;
         }
         st.progress_cur += self.sb.block_size as u64;
@@ -1469,10 +1493,10 @@ impl ApfsHandler {
         let mut buf = vec![0u8; block_size];
         self.seek_read_block(st, oid, &mut buf)?;
 
-        if let (Some(h), Some(v)) = (hash, vol) {
-            if !check_hash(v.hash_type, &buf, h) {
-                return sfalse();
-            }
+        if let (Some(h), Some(v)) = (hash, vol)
+            && !check_hash(v.hash_type, &buf, h)
+        {
+            return sfalse();
         }
         let Some(bt) = BTreeNodePhys::parse(&buf, no_header) else { return sfalse() };
         map.num_nodes += 1;
@@ -1667,9 +1691,7 @@ impl ApfsHandler {
 
     fn report_open_progress(st: &mut OpenState, vol: &Vol) -> Result<()> {
         let num_files = st.num_files_total + (vol.items.len() + vol.nodes.len()) as u64 / 2;
-        let _ = num_files;
-        st.cb.set_completed(st.progress_cur)?;
-        st.cb.check_break()
+        st.cb.open_set_completed(Some(num_files), Some(st.progress_cur))
     }
 
     /// CDatabase::OpenVolume
@@ -1696,11 +1718,8 @@ impl ApfsHandler {
                 return sfalse();
             }
             let mut map2 = Map::new(OBJECT_TYPE_FEXT_TREE, true);
-            let ctx = VolCtx {
-                hash_type: vol.integrity.im_hash_type,
-                hash_size: vol.integrity.hash_size,
-                root_tree_oid: vol.apfs.root_tree_oid,
-            };
+            let ctx =
+                VolCtx { hash_type: vol.integrity.im_hash_type, hash_size: vol.integrity.hash_size, root_tree_oid: vol.apfs.root_tree_oid };
             self.read_map(st, vol.apfs.fext_tree_oid, false, Some(ctx), None, &mut map2, 0)?;
             let mut prev_id = 1u64;
             for (i, pair) in map2.pairs.iter().enumerate() {
@@ -1728,10 +1747,10 @@ impl ApfsHandler {
                     vol.fext_nodes.push(Vec::new());
                 }
                 let extents = vol.fext_nodes.last_mut().unwrap();
-                if let Some(last) = extents.last() {
-                    if ext.logical_offset != last.get_end_offset() {
-                        return sfalse();
-                    }
+                if let Some(last) = extents.last()
+                    && ext.logical_offset != last.get_end_offset()
+                {
+                    return sfalse();
                 }
                 extents.push(ext);
             }
@@ -1770,11 +1789,8 @@ impl ApfsHandler {
             }
             map.subtype = OBJECT_TYPE_FSTREE;
             map.is_physical = false;
-            let ctx = VolCtx {
-                hash_type: vol.integrity.im_hash_type,
-                hash_size: vol.integrity.hash_size,
-                root_tree_oid: vol.apfs.root_tree_oid,
-            };
+            let ctx =
+                VolCtx { hash_type: vol.integrity.im_hash_type, hash_size: vol.integrity.hash_size, root_tree_oid: vol.apfs.root_tree_oid };
             self.read_map(st, ov.paddr, ov.is_flag_no_header(), Some(ctx), hash_for_root.as_deref(), &mut map, 0)?;
         }
 
@@ -1814,7 +1830,7 @@ impl ApfsHandler {
                 vol.nodes.reserve(reserve as usize);
                 vol.node_ids.reserve(reserve as usize);
             }
-            st.cb.set_total(st.num_files_total.wrapping_add(num_apfs_items));
+            st.cb.open_set_total(Some(st.num_files_total.wrapping_add(num_apfs_items)), None);
         }
 
         let mut attr = Attr::default();
@@ -1884,10 +1900,10 @@ impl ApfsHandler {
                         return sfalse();
                     }
                 }
-                if let Some(&last) = vol.node_ids.last() {
-                    if id <= last {
-                        return sfalse();
-                    }
+                if let Some(&last) = vol.node_ids.last()
+                    && id <= last
+                {
+                    return sfalse();
                 }
                 vol.nodes.push(inode);
                 vol.node_ids.push(id);
@@ -1972,11 +1988,8 @@ impl ApfsHandler {
                 if pair.key.len() != 16 || pair.val.len() != K_SIZEOF_J_FILE_EXTENT_VAL {
                     return sfalse();
                 }
-                let ext = Extent {
-                    logical_offset: get_u64(p, 8),
-                    len_and_flags: get_u64(&pair.val, 0),
-                    phys_block_num: get_u64(&pair.val, 8),
-                };
+                let ext =
+                    Extent { logical_offset: get_u64(p, 8), len_and_flags: get_u64(&pair.val, 0), phys_block_num: get_u64(&pair.val, 8) };
                 if vol.node_ids.is_empty() {
                     return sfalse();
                 }
@@ -2059,10 +2072,10 @@ impl ApfsHandler {
                     vol.hash_ids.push(id);
                 }
                 let hashes = vol.hash_vectors.last_mut().unwrap();
-                if let Some(b) = hashes.last() {
-                    if lba != b.lba.wrapping_add((b.hashed_len as u64) << self.sb.block_size_log) {
-                        return sfalse();
-                    }
+                if let Some(b) = hashes.last()
+                    && lba != b.lba.wrapping_add((b.hashed_len as u64) << self.sb.block_size_log)
+                {
+                    return sfalse();
                 }
                 hashes.push(HashChunk { lba, hashed_len, hash });
                 continue;
@@ -2115,15 +2128,14 @@ impl ApfsHandler {
                 let size = attr.dstream.size as usize;
                 if let Some(s) = self.get_attr_stream_dstream(&st.stream, vol, attr) {
                     let mut buf2 = vec![0u8; size];
-                    if let Ok(n) = s.read_full_at(0, &mut buf2) {
-                        if n == size {
-                            vol.nodes[ni].attrs[a].data = buf2;
-                        }
+                    if let Ok(n) = s.read_full_at(0, &mut buf2)
+                        && n == size
+                    {
+                        vol.nodes[ni].attrs[a].data = buf2;
                     }
                     st.progress_cur += size as u64;
                     if st.progress_cur - st.progress_prev >= (1 << 22) {
-                        st.cb.set_completed(st.progress_cur)?;
-                        st.cb.check_break()?;
+                        st.cb.open_set_completed(Some(st.num_files_total), Some(st.progress_cur))?;
                         st.progress_prev = st.progress_cur;
                     }
                 }
@@ -2202,6 +2214,71 @@ impl ApfsHandler {
         self.get_attr_stream_dstream(stream, vol, attr)
     }
 
+    /// The unpacked data of a decmpfs-compressed inode as a random-access stream, decoded with
+    /// the same path as CHandler::Extract (CDecoder::Extract). Data up to
+    /// `DECMPFS_MEM_STREAM_MAX` is kept in memory, larger data in an unlinked temp file.
+    /// Returns `None` when Extract would not produce the data (unsupported method, size
+    /// mismatch, missing fork) or when the data is corrupt.
+    fn decmpfs_stream(&self, vol: &Vol, inode: &Node) -> Result<Option<InStreamRef>> {
+        struct NoProgress;
+        impl Progress for NoProgress {}
+
+        let header = &inode.compress_header;
+        if inode.uncompressed_size != header.unpack_size || !header.is_supported {
+            return Ok(None);
+        }
+        let Some(stream) = self.stream.as_ref() else { return Ok(None) };
+        let mut fork: Option<InStreamRef> = None;
+        let mut fork_size = 0u64;
+        let mut decmpfs_data: Option<&[u8]> = None;
+        if header.is_method_resource() {
+            if is_vi_def(inode.resource_index) {
+                let attr = &inode.attrs[inode.resource_index as usize];
+                fork_size = attr.get_size();
+                fork = self.get_attr_stream(stream, vol, attr);
+            }
+        } else {
+            decmpfs_data = Some(&inode.attrs[inode.decmpfs_index as usize].data);
+        }
+        if fork.is_none() && decmpfs_data.is_none() {
+            return Ok(None);
+        }
+        let size = inode.uncompressed_size;
+        let mut reader = fork.map(|s| std::io::BufReader::with_capacity(1 << 16, InStreamReader::new(s)));
+        let mut decoder = DecmpfsDecoder::new(true);
+        let mut decode = |out: &mut dyn Write| -> Result<OpResult> {
+            decoder.extract(
+                reader.as_mut().map(|r| r as &mut dyn std::io::Read),
+                Some(out),
+                fork_size,
+                header,
+                decmpfs_data,
+                0,
+                &NoProgress,
+            )
+        };
+        let res: InStreamRef = if size <= DECMPFS_MEM_STREAM_MAX {
+            let mut buf = Vec::with_capacity(size as usize);
+            if decode(&mut buf)? != OpResult::Ok || buf.len() as u64 != size {
+                return Ok(None);
+            }
+            Arc::new(MemInStream::new(buf))
+        } else {
+            let file = create_unlinked_temp_file()?;
+            let mut w = std::io::BufWriter::with_capacity(1 << 20, file);
+            if decode(&mut w)? != OpResult::Ok {
+                return Ok(None);
+            }
+            let file = w.into_inner().map_err(|e| SzError::Io(e.into_error()))?;
+            let s = FileInStream::from_file(file)?;
+            if s.size()? != size {
+                return Ok(None);
+            }
+            Arc::new(s)
+        };
+        Ok(Some(res))
+    }
+
     /// CHandler::GetStream
     fn get_stream_impl(&self, index: u32) -> ItemData {
         let Some(stream) = self.stream.as_ref() else { return ItemData::None };
@@ -2244,10 +2321,10 @@ impl ApfsHandler {
             let mut ext: &[Extent] = &inode.extents;
             if inode.dstream_defined {
                 rem = inode.dstream.size;
-                if inode.extents.is_empty() {
-                    if let Some(fi) = find_in_sorted(&vol.fext_node_ids, vol.node_ids[r.node_index as usize]) {
-                        ext = &vol.fext_nodes[fi];
-                    }
+                if inode.extents.is_empty()
+                    && let Some(fi) = find_in_sorted(&vol.fext_node_ids, vol.node_ids[r.node_index as usize])
+                {
+                    ext = &vol.fext_nodes[fi];
                 }
             } else {
                 rem = 0;
@@ -2344,11 +2421,11 @@ impl ApfsHandler {
                     i += 1;
                 }
             }
-            if is_vi_def(r.attr_index) {
-                if let Some(n) = inode {
-                    s.push(':');
-                    s.push_str(&utf8_name_to_inter_name(&n.attrs[r.attr_index as usize].name));
-                }
+            if is_vi_def(r.attr_index)
+                && let Some(n) = inode
+            {
+                s.push(':');
+                s.push_str(&utf8_name_to_inter_name(&n.attrs[r.attr_index as usize].name));
             }
         }
         if !vol.root_name.is_empty() {
@@ -2513,19 +2590,19 @@ impl ApfsHandler {
                 }
             } else if let ItemData::Stream(in_stream) = self.get_stream_impl(index) {
                 let mut hasher: Option<HashChecker> = None;
-                if vol.integrity.is_sha256() {
-                    if let Some(hi) = self.find_hash_index_for_item(index) {
-                        hasher = Some(HashChecker::new(&vol.hash_vectors[hi], self.sb.block_size_log));
-                    }
+                if vol.integrity.is_sha256()
+                    && let Some(hi) = self.find_hash_index_for_item(index)
+                {
+                    hasher = Some(HashChecker::new(&vol.hash_vectors[hi], self.sb.block_size_log));
                 }
                 let total = Self::copy_stream(&*in_stream, real_out.as_mut(), hasher.as_mut(), buf, cb, progress_start)?;
                 op_res = OpResult::DataError;
                 if total == current_item_size {
                     op_res = OpResult::Ok;
-                    if let Some(h) = hasher.as_mut() {
-                        if !h.final_check() {
-                            op_res = OpResult::CrcError;
-                        }
+                    if let Some(h) = hasher.as_mut()
+                        && !h.final_check()
+                    {
+                        op_res = OpResult::CrcError;
                     }
                 } else if total < current_item_size {
                     op_res = OpResult::UnexpectedEnd;
@@ -2783,160 +2860,6 @@ impl InArchive for ApfsHandler {
         let mut st = OpenState { stream: stream.clone(), cb, progress_cur: 0, progress_prev: 0, num_files_total: 0 };
         let r = self.open2(&mut st);
         if let Err(e) = r {
-                            abort.store(true, Ordering::Relaxed);
-                            let mut fe = first_error.lock().unwrap();
-                            if fe.is_none() {
-                                *fe = Some(e);
-                            }
-                            return;
-                        }
-                    }
-                });
-            }
-        });
-        if let Some(e) = first_error.into_inner().unwrap() {
-            return Err(e);
-        }
-        let mut buf = Vec::new();
-        let mut decoder = DecmpfsDecoder::new(true);
-        for &index in &alts {
-            let pcb = ParallelCb { cb, reported: std::cell::Cell::new(0) };
-            self.extract_one(index, test, &pcb, &mut decoder, &mut buf, 0)?;
-            cb.add_completed(self.get_size(index).saturating_sub(pcb.reported.get()))?;
-        }
-        Ok(())
-    }
-
-    fn is_alt_index(&self, index: u32) -> bool {
-        let ref2 = self.refs2[index as usize];
-        is_vi_def(ref2.ref_index) && self.vols[ref2.vol_index as usize].refs[ref2.ref_index as usize].is_alt_stream()
-    }
-}
-
-/// COutStreamWithHash (hash verification part).
-struct HashChecker<'a> {
-    hashes: &'a [HashChunk],
-    block_size_log: u32,
-    chunk_index: usize,
-    offset_in_chunk: u32,
-    hash_error: bool,
-    sha: sz_hash::Sha256,
-}
-
-impl<'a> HashChecker<'a> {
-    fn new(hashes: &'a [HashChunk], block_size_log: u32) -> Self {
-        HashChecker { hashes, block_size_log, chunk_index: 0, offset_in_chunk: 0, hash_error: false, sha: sz_hash::Sha256::new() }
-    }
-
-    fn update(&mut self, mut data: &[u8]) {
-        while !data.is_empty() {
-            if self.hash_error {
-                break;
-            }
-            if self.chunk_index >= self.hashes.len() {
-                self.hash_error = true;
-                break;
-            }
-            if self.offset_in_chunk == 0 {
-                self.sha.reset();
-            }
-            let chunk = &self.hashes[self.chunk_index];
-            let chunk_size = chunk.hashed_len << self.block_size_log;
-            let rem = chunk_size - self.offset_in_chunk;
-            let cur = (data.len() as u32).min(rem) as usize;
-            self.sha.update(&data[..cur]);
-            data = &data[cur..];
-            self.offset_in_chunk += cur as u32;
-            if chunk_size == self.offset_in_chunk {
-                if self.sha.finalize_reset()[..] != chunk.hash[..32] {
-                    self.hash_error = true;
-                }
-                self.offset_in_chunk = 0;
-                self.chunk_index += 1;
-            }
-        }
-    }
-
-    fn final_check(&mut self) -> bool {
-        if self.hash_error {
-            return false;
-        }
-        if self.offset_in_chunk != 0 {
-            let chunk = &self.hashes[self.chunk_index];
-            let chunk_size = chunk.hashed_len << self.block_size_log;
-            let rem = (chunk_size - self.offset_in_chunk) as usize;
-            let zeros = vec![0u8; rem];
-            self.sha.update(&zeros);
-            if self.sha.finalize_reset()[..] != chunk.hash[..32] {
-                self.hash_error = true;
-            }
-            self.offset_in_chunk = 0;
-            self.chunk_index += 1;
-        }
-        if self.chunk_index != self.hashes.len() {
-            self.hash_error = true;
-        }
-        !self.hash_error
-    }
-}
-
-/// Adapts per-item `set_completed(base + n)` calls to `add_completed` deltas for workers.
-struct ParallelCb<'a> {
-    cb: &'a dyn ExtractCallback,
-    reported: std::cell::Cell<u64>,
-}
-
-// SAFETY: a ParallelCb is used by exactly one worker thread; `Sync` is only required by the
-// `Progress` supertrait bound and the Cell is never shared between threads.
-unsafe impl Sync for ParallelCb<'_> {}
-
-impl Progress for ParallelCb<'_> {
-    fn set_total(&self, _total: u64) {}
-    fn set_completed(&self, completed: u64) -> Result<()> {
-        let prev = self.reported.replace(completed);
-        if completed > prev {
-            self.cb.add_completed(completed - prev)?;
-        }
-        self.cb.check_break()
-    }
-    fn add_completed(&self, delta: u64) -> Result<()> {
-        self.cb.add_completed(delta)
-    }
-    fn check_break(&self) -> Result<()> {
-        self.cb.check_break()
-    }
-}
-
-impl ExtractCallback for ParallelCb<'_> {
-    fn get_stream(&self, index: u32, mode: AskMode) -> Result<Option<Box<dyn Write + Send>>> {
-        self.cb.get_stream(index, mode)
-    }
-    fn prepare(&self, index: u32, mode: AskMode) -> Result<()> {
-        self.cb.prepare(index, mode)
-    }
-    fn set_operation_result(&self, index: u32, result: OpResult, encrypted: bool) -> Result<()> {
-        self.cb.set_operation_result(index, result, encrypted)
-    }
-    fn password(&self) -> Result<String> {
-        self.cb.password()
-    }
-    fn allow_parallel(&self) -> bool {
-        false
-    }
-}
-
-impl InArchive for ApfsHandler {
-    fn open(&mut self, stream: InStreamRef, _max_check_start: Option<u64>, cb: &dyn OpenCallback) -> Result<()> {
-        self.close();
-        let mut st = OpenState { stream: &*stream, cb, progress_cur: 0, progress_prev: 0, num_files_total: 0 };
-        let owned = stream.clone();
-        let r = OPEN_STREAM.with(|c| {
-            *c.borrow_mut() = Some(owned);
-            let r = self.open2(&mut st);
-            *c.borrow_mut() = None;
-            r
-        });
-        if let Err(e) = r {
             self.clear();
             return Err(e);
         }
@@ -2987,14 +2910,16 @@ impl InArchive for ApfsHandler {
             }
             PropId::SymLink => {
                 let mut v = PropValue::Empty;
-                if let Some(n) = inode {
-                    if !alt && n.is_sym_link() && is_vi_def(n.sym_link_index) {
-                        let b = &n.attrs[n.sym_link_index as usize].data;
-                        if !b.is_empty() {
-                            let s = calc_len_str(b);
-                            if s.len() == b.len() - 1 {
-                                v = PropValue::Str(utf8_to_unicode(s));
-                            }
+                if let Some(n) = inode
+                    && !alt
+                    && n.is_sym_link()
+                    && is_vi_def(n.sym_link_index)
+                {
+                    let b = &n.attrs[n.sym_link_index as usize].data;
+                    if !b.is_empty() {
+                        let s = calc_len_str(b);
+                        if s.len() == b.len() - 1 {
+                            v = PropValue::Str(utf8_to_unicode(s));
                         }
                     }
                 }
@@ -3018,15 +2943,15 @@ impl InArchive for ApfsHandler {
             },
             PropId::Method => {
                 let mut v = PropValue::Empty;
-                if let Some(n) = inode {
-                    if !alt {
-                        if n.compress_header.is_correct {
-                            v = n.compress_header.method_to_prop();
-                        } else if is_vi_def(n.decmpfs_index) {
-                            v = PropValue::Str("decmpfs".into());
-                        } else if !n.is_dir() && !n.dstream_defined && n.is_sym_link() && is_vi_def(n.sym_link_index) {
-                            v = PropValue::Str("symlink".into());
-                        }
+                if let Some(n) = inode
+                    && !alt
+                {
+                    if n.compress_header.is_correct {
+                        v = n.compress_header.method_to_prop();
+                    } else if is_vi_def(n.decmpfs_index) {
+                        v = PropValue::Str("decmpfs".into());
+                    } else if !n.is_dir() && !n.dstream_defined && n.is_sym_link() && is_vi_def(n.sym_link_index) {
+                        v = PropValue::Str("symlink".into());
                     }
                 }
                 v
@@ -3141,6 +3066,23 @@ impl InArchive for ApfsHandler {
         ARC_PROPS
     }
 
+    /// The user-defined kProps columns, in kProps order.
+    fn user_item_props(&self, index: u32) -> Vec<(&'static str, PropValue)> {
+        ApfsExtraProp::ALL.iter().map(|&p| (p.name(), self.extra_item_property(index, p))).collect()
+    }
+
+    fn item_prop_layout(&self) -> Vec<PropSlot> {
+        ITEM_LAYOUT.to_vec()
+    }
+
+    fn item_parent(&self, index: u32) -> Option<(u32, bool)> {
+        if index as usize >= self.refs2.len() {
+            return None;
+        }
+        let (parent, alt) = self.parent(index);
+        parent.map(|p| (p, alt))
+    }
+
     fn extract(&mut self, indices: Option<&[u32]>, test: bool, cb: &dyn ExtractCallback) -> Result<()> {
         self.extract_impl(indices, test, cb)
     }
@@ -3149,12 +3091,17 @@ impl InArchive for ApfsHandler {
         if index as usize >= self.refs2.len() {
             return Err(SzError::InvalidArg("index".into()));
         }
-        // 7-Zip returns an empty stream for decmpfs-compressed files (they have no data
-        // extents); return None instead so callers fall back to extraction.
-        if let Some((_vol, r, _item, Some(inode))) = self.ref_parts(index) {
-            if !r.is_alt_stream() && !inode.dstream_defined && inode.extents.is_empty() && inode.has_uncompressed_size() {
-                return Ok(None);
-            }
+        // A decmpfs-compressed file has no data extents. 7-Zip's GetStream returns a 0-byte
+        // extents stream for it (the File Manager then fails to open it as an archive and
+        // falls back to extracting it to a temp file). Here the stream carries the unpacked
+        // data, decoded the same way as Extract does, so nested archives open directly.
+        if let Some((vol, r, _item, Some(inode))) = self.ref_parts(index)
+            && !r.is_alt_stream()
+            && !inode.dstream_defined
+            && inode.extents.is_empty()
+            && inode.has_uncompressed_size()
+        {
+            return self.decmpfs_stream(vol, inode);
         }
         Ok(match self.get_stream_impl(index) {
             ItemData::Stream(s) => Some(s),
@@ -3162,4 +3109,3 @@ impl InArchive for ApfsHandler {
         })
     }
 }
-

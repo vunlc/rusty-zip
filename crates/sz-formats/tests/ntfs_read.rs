@@ -43,7 +43,7 @@ fn lznt1_compress_chunk(data: &[u8]) -> Vec<u8> {
                     nb += 1;
                 }
                 let max_len = ((0xFFFFusize >> nb) + 3).min(data.len() - pos);
-                let max_offs = pos.min(1 << (16 - nb)).min(600);
+                let max_offs = pos.min(1 << nb).min(600);
                 for offs in 1..=max_offs {
                     let mut l = 0;
                     while l < max_len && data[pos + l] == data[pos + l - offs] {
@@ -95,7 +95,13 @@ fn lznt1_compress(data: &[u8]) -> Vec<u8> {
 enum Data {
     Resident(Vec<u8>),
     /// runs: (num clusters, Some(lcn) | None = sparse); size, initialized size, CU, pack size
-    NonRes { runs: Vec<(u64, Option<u64>)>, size: u64, init: u64, cu: u8, pack: u64 },
+    NonRes {
+        runs: Vec<(u64, Option<u64>)>,
+        size: u64,
+        init: u64,
+        cu: u8,
+        pack: u64,
+    },
 }
 
 struct Rec {
@@ -103,7 +109,7 @@ struct Rec {
     flags: u16,
     seq: u16,
     base_ref: u64,
-    si: Option<(u64, u32, u32)>, // (time base, attrib, security id)
+    si: Option<(u64, u32, u32)>,   // (time base, attrib, security id)
     names: Vec<(u64, u8, String)>, // (parent ref, type, name)
     datas: Vec<(String, Data)>,
     reparse: Option<Vec<u8>>,
@@ -157,7 +163,7 @@ fn utf16(s: &str) -> Vec<u8> {
 }
 
 fn pad8(v: &mut Vec<u8>) {
-    while v.len() % 8 != 0 {
+    while !v.len().is_multiple_of(8) {
         v.push(0);
     }
 }
@@ -282,12 +288,35 @@ fn build_record(r: &Rec) -> Vec<u8> {
     p
 }
 
+/// REPARSE_DATA_BUFFER for a mount point (`flags` None) or a symlink (`flags` Some): the
+/// substitute name followed by the print name.
+fn reparse_buf(tag: u32, flags: Option<u32>, subs: &str, print: &str) -> Vec<u8> {
+    let subs = utf16(subs);
+    let print = utf16(print);
+    let mut body = Vec::new();
+    body.extend_from_slice(&0u16.to_le_bytes());
+    body.extend_from_slice(&(subs.len() as u16).to_le_bytes());
+    body.extend_from_slice(&(subs.len() as u16).to_le_bytes());
+    body.extend_from_slice(&(print.len() as u16).to_le_bytes());
+    if let Some(f) = flags {
+        body.extend_from_slice(&f.to_le_bytes());
+    }
+    body.extend_from_slice(&subs);
+    body.extend_from_slice(&print);
+    let mut rp = Vec::new();
+    rp.extend_from_slice(&tag.to_le_bytes());
+    rp.extend_from_slice(&(body.len() as u16).to_le_bytes());
+    rp.extend_from_slice(&0u16.to_le_bytes());
+    rp.extend(body);
+    rp
+}
+
 struct Expected {
     files: Vec<(String, Vec<u8>)>,
 }
 
 fn sds_entry(id: u32, offset: u64, sd: &[u8]) -> Vec<u8> {
-    assert!(sd.len() % 4 == 0);
+    assert!(sd.len().is_multiple_of(4));
     let mut hash = 0u32;
     for c in sd.chunks(4) {
         hash = hash.rotate_left(3).wrapping_add(u32::from_le_bytes(c.try_into().unwrap()));
@@ -441,10 +470,7 @@ fn build_image() -> (Vec<u8>, Expected) {
         v
     });
     let mut r = rec(19, 1, vec![(sub, 3, "partial.bin")]);
-    r.datas.push((
-        String::new(),
-        Data::NonRes { runs: vec![(3, Some(300))], size: 10000, init: 5000, cu: 0, pack: 0 },
-    ));
+    r.datas.push((String::new(), Data::NonRes { runs: vec![(3, Some(300))], size: 10000, init: 5000, cu: 0, pack: 0 }));
     let mut pe = part.clone();
     pe.resize(10000, 0);
     files.push(("sub/partial.bin".into(), pe));
@@ -517,10 +543,7 @@ fn build_image() -> (Vec<u8>, Expected) {
     let mut r = rec(23, 1, vec![(sub, 3, "ads.txt")]);
     r.datas.push((String::new(), Data::Resident(b"main".to_vec())));
     r.datas.push(("stream1".into(), Data::Resident(b"alt one".to_vec())));
-    r.datas.push((
-        "big".into(),
-        Data::NonRes { runs: vec![(2, Some(600))], size: 5000, init: 5000, cu: 0, pack: 0 },
-    ));
+    r.datas.push(("big".into(), Data::NonRes { runs: vec![(2, Some(600))], size: 5000, init: 5000, cu: 0, pack: 0 }));
     files.push(("sub/ads.txt".into(), b"main".to_vec()));
     files.push(("sub/ads.txt:stream1".into(), b"alt one".to_vec()));
     files.push(("sub/ads.txt:big".into(), adsbig));
@@ -566,6 +589,18 @@ fn build_image() -> (Vec<u8>, Expected) {
     files.push(("extended.txt".into(), b"data from extension record".to_vec()));
     recs.push(r);
 
+    // 29: directory junction (IO_REPARSE_TAG_MOUNT_POINT) to an absolute "\\??\\C:\\..." path
+    let mut r = rec(29, 3, vec![(root, 3, "junction")]);
+    r.si.as_mut().unwrap().1 = 0x410;
+    r.reparse = Some(reparse_buf(0xA000_0003, None, "\\??\\C:\\Users\\Public", "C:\\Users\\Public"));
+    recs.push(r);
+
+    // 31: symlink with an absolute target (flags 0: not relative)
+    let mut r = rec(31, 1, vec![(sub, 3, "abslink.txt")]);
+    r.si.as_mut().unwrap().1 = 0x420;
+    r.reparse = Some(reparse_buf(0xA000_000C, Some(0), "\\??\\C:\\abs dir\\file.txt", "C:\\abs dir\\file.txt"));
+    recs.push(r);
+
     // write MFT
     for r in &recs {
         let b = build_record(r);
@@ -608,6 +643,13 @@ fn open_and_extract() {
     assert_eq!(h.archive_property(PropId::VolumeName).unwrap(), PropValue::Str("TestVol".into()));
     assert_eq!(h.archive_property(PropId::FileSystem).unwrap(), PropValue::Str("NTFS 3.1".into()));
     assert_eq!(h.archive_property(PropId::PhySize).unwrap(), PropValue::U64(IMG_SIZE as u64));
+    let user: Vec<&str> = h.user_archive_props().iter().map(|(n, _)| *n).collect();
+    assert_eq!(user, ["MFT Record Size"]);
+    assert_eq!(check_prop_layouts(h.as_ref(), Some(0)).0, ["MFT Record Size"]);
+    assert_eq!(h.raw_prop_ids(), [PropId::NtReparse, PropId::NtSecure]);
+    assert!(check_item_parents(h.as_ref()) > 0);
+    let ads = find(h.as_ref(), "sub/ads.txt:big");
+    assert_eq!(h.item_parent(ads), Some((find(h.as_ref(), "sub/ads.txt"), true)));
 
     // properties
     let i = find(h.as_ref(), "LongFileName.txt");
@@ -693,11 +735,139 @@ fn matches_7zz() {
     }
     let dir = scratch("ntfs");
     let (p, _) = write_image(dir.path());
-    let mut h = open_path(create, &p).unwrap();
-    let slt = compare_listing(h.as_ref(), &p, "NTFS", &[]);
-    assert_eq!(slt.arc.get("Physical Size").map(|s| s.as_str()), Some(IMG_SIZE.to_string().as_str()));
-    assert_eq!(slt.arc.get("MFT Record Size").map(|s| s.as_str()), Some("1024"));
-    compare_extract_ntfs(h.as_mut(), &p);
+    let mut h = open_ntfs(&p, &[]);
+    compare_listing_ntfs(&h, &p, &[]);
+    compare_extract_ntfs(&mut h, &p);
+    let h2 = open_ntfs(&p, &[("ld", PropValue::Bool(true)), ("ls", PropValue::Bool(false))]);
+    compare_listing_ntfs(&h2, &p, &["-mld=on", "-mls=off"]);
+}
+
+/// `7zz l -slt -sns` (alt streams listed) compared with our listing, including the raw
+/// properties 7zz prints (Link from kpidNtReparse) and "MFT Record Size" / WARNING.
+fn open_ntfs(p: &std::path::Path, props: &[(&str, PropValue)]) -> NtfsHandler {
+    let mut h = NtfsHandler::new();
+    let props: Vec<(String, PropValue)> = props.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+    h.set_open_properties(&props).unwrap();
+    let s: InStreamRef = Arc::new(sz_core::stream::FileInStream::open(p).unwrap());
+    h.open(s, None, &sz_core::NoOpenCallback).unwrap();
+    h
+}
+
+fn compare_listing_ntfs(h: &NtfsHandler, arc: &std::path::Path, extra: &[&str]) {
+    let mut args = vec!["l", "-slt", "-sns", "-tNTFS"];
+    args.extend_from_slice(extra);
+    args.push(arc.to_str().unwrap());
+    let slt = parse_slt(&sz_testutil::run_7zz(&args, None));
+    let paths: Vec<_> = (0..h.num_items()).map(|i| prop_str(h, i, PropId::Path)).collect();
+    assert_eq!(
+        slt.items.len(),
+        h.num_items() as usize,
+        "ours: {paths:?}\n7zz: {:?}",
+        slt.items.iter().map(|b| b.get("Path")).collect::<Vec<_>>()
+    );
+    for (i, b) in slt.items.iter().enumerate() {
+        let i = i as u32;
+        let mut path = prop_str(h, i, PropId::Path).unwrap();
+        if h.item_property(i, PropId::IsDeleted).unwrap() == PropValue::Bool(true) {
+            // CArc::GetItem_Path2 adds the "[DELETED]" folder for deleted items.
+            path.insert_str(0, "[DELETED]/");
+        }
+        assert_eq!(Some(&path), b.get("Path"), "path of item {i}");
+        for &id in h.item_prop_ids() {
+            if id == PropId::Path {
+                continue;
+            }
+            let mut v = h.item_property(i, id).unwrap();
+            if id == PropId::Attrib && v.is_empty() {
+                // List.cpp prints GetAttribString(0, IsDir) for a missing attribute.
+                v = PropValue::U32(if is_dir(h, i) { 0x10 } else { 0 });
+            }
+            let ours = prop_to_string(id, &v);
+            let theirs = b.get(id.name()).cloned().unwrap_or_default();
+            assert_eq!(ours, theirs, "item {i} ({path}) property {}", id.name());
+        }
+        let link = match h.item_property(i, PropId::NtReparse).unwrap() {
+            PropValue::Bytes(r) => reparse_link(&r),
+            _ => String::new(),
+        };
+        assert_eq!(link, b.get("Link").cloned().unwrap_or_default(), "{path} link");
+    }
+    for &id in h.archive_prop_ids() {
+        let ours = prop_to_string(id, &h.archive_property(id).unwrap());
+        assert_eq!(ours, slt.arc.get(id.name()).cloned().unwrap_or_default(), "archive property {}", id.name());
+    }
+    for id in [PropId::PhySize, PropId::Warning] {
+        let ours = prop_to_string(id, &h.archive_property(id).unwrap());
+        let key = if id == PropId::Warning { "WARNING" } else { id.name() };
+        assert_eq!(ours, slt.arc.get(key).cloned().unwrap_or_default(), "archive property {key}");
+    }
+    let rs = h.mft_record_size().to_string();
+    assert_eq!(Some(&rs), slt.arc.get("MFT Record Size"));
+}
+
+/// ConvertNtReparseToString (CPP/7zip/UI/Common/PropIDUtils.cpp) with CReparseAttr::Parse /
+/// GetPath / IsOkNamePair (CPP/Windows/FileLink.cpp) for mount points and symlinks, as built
+/// for macOS / Linux: IsDrivePath needs '/' after "X:", so "\\??\\C:\\x" keeps its prefix
+/// (as "\\\\?\\C:\\x"). Other tags are not used by these images.
+fn reparse_link(r: &[u8]) -> String {
+    if r.len() < 8 {
+        return String::new();
+    }
+    let tag = u32::from_le_bytes(r[0..4].try_into().unwrap());
+    let len = u16::from_le_bytes([r[4], r[5]]) as usize;
+    let minor_error = r[6] != 0 || r[7] != 0;
+    assert!(tag == 0xA000_000C || tag == 0xA000_0003, "tag {tag:08X}");
+    assert_eq!(len, r.len() - 8);
+    let p = &r[8..];
+    let u16at = |o: usize| u16::from_le_bytes([p[o], p[o + 1]]) as usize;
+    let (subs_off, subs_len, print_off, print_len) = (u16at(0), u16at(2), u16at(4), u16at(6));
+    let body = if tag == 0xA000_000C { &p[12..] } else { &p[8..] };
+    // GetString: stops at the first NUL
+    let get_string = |off: usize, n: usize| -> Vec<u16> {
+        body[off..off + n].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|&c| c != 0).collect()
+    };
+    let subs = get_string(subs_off, subs_len);
+    let print = get_string(print_off, print_len);
+    let w = |s: &str| -> Vec<u16> { s.encode_utf16().collect() };
+    let is_link_prefix = subs.starts_with(&w("\\??\\"));
+    let get_path = || -> Vec<u16> {
+        let mut s = subs.clone();
+        if is_link_prefix {
+            let unc = w("\\??\\UNC\\");
+            // IsString1PrefixedByString2_NoCase_Ascii
+            let lower = |c: u16| if (b'A' as u16..=b'Z' as u16).contains(&c) { c + 0x20 } else { c };
+            if s.len() >= unc.len() && s[..unc.len()].iter().zip(&unc).all(|(&a, &b)| lower(a) == lower(b)) {
+                s.drain(..6);
+                s[0] = b'\\' as u16;
+            } else {
+                s[1] = b'\\' as u16;
+                let t = &s[4..];
+                let is_letter = |c: u16| (c | 0x20).wrapping_sub(b'a' as u16) <= (b'z' - b'a') as u16;
+                if t.len() >= 3 && is_letter(t[0]) && t[1] == b':' as u16 && t[2] == b'/' as u16 {
+                    s.drain(..4);
+                }
+            }
+        }
+        s
+    };
+    let path = get_path();
+    let mut out = String::new();
+    if tag != 0xA000_000C {
+        out.push_str("Junction: ");
+    }
+    out.push_str(&String::from_utf16_lossy(&path));
+    if out.is_empty() {
+        out.push_str("Link: ");
+    }
+    let ok_pair = (is_link_prefix && print == path) || subs == print;
+    if !ok_pair {
+        out.push_str(" : ");
+        out.push_str(&String::from_utf16_lossy(&print));
+    }
+    if minor_error {
+        out.push_str(" : MINOR_ERROR");
+    }
+    out
 }
 
 /// Like `compare_extract`, but alternate streams (written by 7zz on macOS with ':' replaced)
@@ -711,8 +881,10 @@ fn compare_extract_ntfs(h: &mut dyn InArchive, arc: &std::path::Path) {
             continue;
         }
         let path = prop_str(h, i, PropId::Path).unwrap();
+        let alt = h.item_property(i, PropId::IsAltStream).unwrap() == PropValue::Bool(true);
         let out = std::process::Command::new(&exe)
-            .args(["e", "-so", "-tNTFS", arc.to_str().unwrap(), &path])
+            // -sns-: don't add the alt streams of a matched file to the -so output.
+            .args(["e", "-so", if alt { "-sns" } else { "-sns-" }, "-tNTFS", arc.to_str().unwrap(), &path])
             .output()
             .unwrap();
         assert!(out.stdout == data[&i], "{path}: 7zz gave {} bytes, we {}", out.stdout.len(), data[&i].len());
@@ -720,4 +892,60 @@ fn compare_extract_ntfs(h: &mut dyn InArchive, arc: &std::path::Path) {
     let (ok, out) = sz_testutil::try_7zz(&["t", "-tNTFS", arc.to_str().unwrap()], None);
     assert!(ok, "{out}");
     assert!(all_ok(&test_all(h)));
+}
+
+/// Decompresses a `gzip -n` file (no optional header fields) with the Deflate decoder.
+fn gunzip(gz: &[u8]) -> Vec<u8> {
+    assert_eq!(&gz[..4], &[0x1F, 0x8B, 8, 0]);
+    let isize = u32::from_le_bytes(gz[gz.len() - 4..].try_into().unwrap()) as u64;
+    let mut dec = sz_deflate::DeflateDecoder::new(false);
+    sz_core::codec::decode_to_vec(&mut dec, &gz[10..gz.len() - 8], Some(isize)).unwrap()
+}
+
+/// Real-world image made by mkntfs/ntfs-3g (dfVFS test data): system files, $Extend, $UpCase:$Info,
+/// symbolic link. Listing, raw link property and bytes must match 7zz.
+#[test]
+fn dfvfs_image_matches_7zz() {
+    let gz = std::fs::read(fixture_dir("ntfs").join("dfvfs_ntfs.raw.gz")).unwrap();
+    let img = gunzip(&gz);
+    assert_eq!(img.len(), 4 << 20);
+    let dir = scratch("ntfs-dfvfs");
+    let p = dir.path().join("ntfs.raw");
+    std::fs::write(&p, &img).unwrap();
+    let mut h = open_ntfs(&p, &[]);
+    let i = find(&h, "passwords.txt");
+    let (data, res) = extract(&mut h, Some(&[i]));
+    assert_eq!(res[&i], OpResult::Ok);
+    assert_eq!(data[&i].len(), 116);
+    // ntfs-3g stores this symlink Interix-style (system file with "IntxLNK" data), no reparse point
+    let i = find(&h, "a_link");
+    assert_eq!(h.item_property(i, PropId::Size).unwrap(), PropValue::U64(56));
+    if !have_7zz() {
+        return;
+    }
+    compare_listing_ntfs(&h, &p, &[]);
+    compare_extract_ntfs(&mut h, &p);
+    // show deleted files + hide system files: same options as 7zz's -sns + handler props
+    let h2 = open_ntfs(&p, &[("ld", PropValue::Bool(true)), ("ls", PropValue::Bool(false))]);
+    compare_listing_ntfs(&h2, &p, &["-mld=on", "-mls=off"]);
+}
+
+/// Absolute reparse targets: a junction and a symlink to "\\??\\C:\\..." paths. On macOS /
+/// Linux 7-Zip's IsDrivePath needs '/' after "C:", so GetPath keeps the prefix (normalized to
+/// "\\\\?\\") and the print name is shown after " : " (the 7zz "Link" lines are checked in
+/// `matches_7zz`).
+#[test]
+fn absolute_reparse_links() {
+    let (img, _) = build_image();
+    let h = open_mem(create, img).unwrap();
+    let link = |path: &str| match h.item_property(find(h.as_ref(), path), PropId::NtReparse).unwrap() {
+        PropValue::Bytes(r) => reparse_link(&r),
+        v => panic!("{path}: {v:?}"),
+    };
+    assert_eq!(link("junction"), "Junction: \\\\?\\C:\\Users\\Public : C:\\Users\\Public");
+    assert_eq!(link("sub/abslink.txt"), "\\\\?\\C:\\abs dir\\file.txt : C:\\abs dir\\file.txt");
+    assert_eq!(link("link"), "big.bin");
+    let j = find(h.as_ref(), "junction");
+    assert!(is_dir(h.as_ref(), j));
+    assert_eq!(h.item_property(j, PropId::Attrib).unwrap(), PropValue::U32(0x410));
 }

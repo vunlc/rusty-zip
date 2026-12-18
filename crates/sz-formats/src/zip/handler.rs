@@ -6,22 +6,40 @@
 
 use super::decode::ZipDecoder;
 use super::header::{method, ntfs_extra, unix_time};
-use super::input::{ZipInArchive, E};
-use super::item::{add_opt_spaced, ExtraBlock, Item, CP_OEMCP};
+use super::input::{E, ZipInArchive};
+use super::item::{CP_OEMCP, ExtraBlock, Item, add_opt_spaced};
 use crate::common::item_name_utils;
 use crate::common::{CommonMethodProps, HandlerTimeOptions, MultiMethodProps};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use sz_core::error::error_flags;
 use sz_core::time::prec;
 use sz_core::{
-    AskMode, CoderProgress, ExtractCallback, FileTime, InArchive, InStreamRef, OpResult, OpenCallback, OutArchive,
-    PropId, PropValue, Result, SzError,
+    AskMode, CoderProgress, ExtractCallback, FileTime, InArchive, InStreamRef, OpResult, OpenCallback, OutArchive, PropId, PropValue,
+    Result, SzError,
 };
 
 const HOST_OS: [&str; 20] = [
-    "FAT", "AMIGA", "VMS", "Unix", "VM/CMS", "Atari", "HPFS", "Macintosh", "Z-System", "CP/M", "TOPS-20", "NTFS",
-    "SMS/QDOS", "Acorn", "VFAT", "MVS", "BeOS", "Tandem", "OS/400", "OS/X",
+    "FAT",
+    "AMIGA",
+    "VMS",
+    "Unix",
+    "VM/CMS",
+    "Atari",
+    "HPFS",
+    "Macintosh",
+    "Z-System",
+    "CP/M",
+    "TOPS-20",
+    "NTFS",
+    "SMS/QDOS",
+    "Acorn",
+    "VFAT",
+    "MVS",
+    "BeOS",
+    "Tandem",
+    "OS/400",
+    "OS/X",
 ];
 
 /// kMethodNames1 (index = method id, up to kZstdPk).
@@ -227,13 +245,13 @@ impl ZipHandler {
         let mut m = String::new();
         let mut is_wz_aes = false;
         let mut id = item.method;
-        if id == method::WZ_AES {
-            if let Some(f) = extra.get_wz_aes() {
-                m.push_str("AES-");
-                m.push_str(&((f.strength as u32 + 1) * 64).to_string());
-                id = f.method;
-                is_wz_aes = true;
-            }
+        if id == method::WZ_AES
+            && let Some(f) = extra.get_wz_aes()
+        {
+            m.push_str("AES-");
+            m.push_str(&((f.strength as u32 + 1) * 64).to_string());
+            id = f.method;
+            is_wz_aes = true;
         }
         if item.is_encrypted() && !is_wz_aes {
             if item.is_strong_encrypted() {
@@ -310,18 +328,16 @@ impl ZipHandler {
             PropId::ATime => ntfs_unix_time_to_prop(item.from_central, extra, ntfs_extra::ATIME, unix_time::ATIME)
                 .map(PropValue::Time)
                 .unwrap_or(PropValue::Empty),
-            PropId::MTime => {
-                match ntfs_unix_time_to_prop(item.from_central, extra, ntfs_extra::MTIME, unix_time::MTIME) {
-                    Some(t) => PropValue::Time(t),
-                    None => {
-                        if item.time != 0 {
-                            FileTime::from_dos(item.time).map(PropValue::Time).unwrap_or(PropValue::Empty)
-                        } else {
-                            PropValue::Empty
-                        }
+            PropId::MTime => match ntfs_unix_time_to_prop(item.from_central, extra, ntfs_extra::MTIME, unix_time::MTIME) {
+                Some(t) => PropValue::Time(t),
+                None => {
+                    if item.time != 0 {
+                        FileTime::from_dos(item.time).map(PropValue::Time).unwrap_or(PropValue::Empty)
+                    } else {
+                        PropValue::Empty
                     }
                 }
-            }
+            },
             PropId::TimeType => {
                 let t = if extra.get_ntfs_time(ntfs_extra::MTIME).is_some() {
                     0 // kWindows
@@ -340,12 +356,7 @@ impl ZipHandler {
                     // BytesToString stops at the first zero byte.
                     let c = &item.comment;
                     let len = c.iter().position(|&b| b == 0).unwrap_or(c.len());
-                    PropValue::Str(item.get_unicode_string(
-                        &c[..len],
-                        true,
-                        self.force_code_page,
-                        self.specified_code_page,
-                    ))
+                    PropValue::Str(item.get_unicode_string(&c[..len], true, self.force_code_page, self.specified_code_page))
                 } else {
                     PropValue::Empty
                 }

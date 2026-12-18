@@ -161,8 +161,7 @@ impl ImplodeDecoder {
         let mut win = OutWindow::new(K_HISTORY_SIZE << 1, output); // 16 KB
         let mut bs = BitlDecoder::new(InBuffer::new(input, 1 << 18));
 
-        let num_dist_direct_bits =
-            if self.flags & 2 != 0 { K_NUM_DIST_DIRECT_BITS_BIG } else { K_NUM_DIST_DIRECT_BITS_SMALL };
+        let num_dist_direct_bits = if self.flags & 2 != 0 { K_NUM_DIST_DIRECT_BITS_BIG } else { K_NUM_DIST_DIRECT_BITS_SMALL };
         let literals_on = self.flags & 4 != 0;
         let min_match_len: u32 = if literals_on { 3 } else { 2 };
 
@@ -170,8 +169,7 @@ impl ImplodeDecoder {
             self.in_processed = bs.processed_size();
             return Err(SzError::Data(String::new()));
         }
-        if !build_huff(&mut bs, &mut self.len_decoder, K_LEN_TABLE_SIZE)
-            || !build_huff(&mut bs, &mut self.dist_decoder, K_DIST_TABLE_SIZE)
+        if !build_huff(&mut bs, &mut self.len_decoder, K_LEN_TABLE_SIZE) || !build_huff(&mut bs, &mut self.dist_decoder, K_DIST_TABLE_SIZE)
         {
             self.in_processed = bs.processed_size();
             return Err(SzError::Data(String::new()));
@@ -182,18 +180,14 @@ impl ImplodeDecoder {
         let mut pos: u64 = 0;
 
         while pos < un_pack_size {
-            if pos - prev_progress >= (1 << 18) {
-                if let Some(p) = progress {
-                    prev_progress = pos;
-                    p.progress(bs.processed_size(), pos)?;
-                }
+            if pos - prev_progress >= (1 << 18)
+                && let Some(p) = progress
+            {
+                prev_progress = pos;
+                p.progress(bs.processed_size(), pos)?;
             }
             if bs.read_bits(1) != 0 {
-                let b = if literals_on {
-                    self.lit_decoder.decode(&mut bs) as u8
-                } else {
-                    bs.read_bits(8) as u8
-                };
+                let b = if literals_on { self.lit_decoder.decode(&mut bs) as u8 } else { bs.read_bits(8) as u8 };
                 win.put_byte(b)?;
                 pos += 1;
             } else {

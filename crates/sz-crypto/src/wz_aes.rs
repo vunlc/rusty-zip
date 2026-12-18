@@ -104,17 +104,12 @@ impl BaseCoder {
     /// `Init2`.
     fn init2(&mut self) {
         self.hmac_over_calc = 0;
-        const DK_SIZE_MAX32: usize = (2 * K_AES_KEY_SIZE_MAX + WZ_AES_PWD_VERIF_SIZE + 3) / 4;
+        const DK_SIZE_MAX32: usize = (2 * K_AES_KEY_SIZE_MAX + WZ_AES_PWD_VERIF_SIZE).div_ceil(4);
         let mut dk = [0u8; DK_SIZE_MAX32 * 4];
         let key_size = self.key.key_size();
         let dk_size = 2 * key_size + ((WZ_AES_PWD_VERIF_SIZE + 3) & !3);
         let salt_size = self.key.salt_size();
-        pbkdf2_hmac_sha1(
-            &self.key.password,
-            &self.key.salt[..salt_size],
-            K_NUM_KEY_GEN_ITERATIONS,
-            &mut dk[..dk_size],
-        );
+        pbkdf2_hmac_sha1(&self.key.password, &self.key.salt[..salt_size], K_NUM_KEY_GEN_ITERATIONS, &mut dk[..dk_size]);
         self.hmac.set_key(&dk[key_size..2 * key_size]);
         self.key.pwd_verif_computed.copy_from_slice(&dk[2 * key_size..2 * key_size + WZ_AES_PWD_VERIF_SIZE]);
         self.aes.set_key_size(key_size);

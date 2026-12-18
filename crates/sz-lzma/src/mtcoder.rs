@@ -15,9 +15,9 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Read};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::Mutex;
 use sz_core::{CoderProgress, SzError};
 
 pub const MTCODER_THREADS_MAX: usize = 256;
@@ -204,11 +204,14 @@ where
                     stop_reading = true;
                 }
                 // Start one more worker per read block, up to the limit (MtCoder.c ThreadFunc2).
-                if num_started < num_threads && in_flight >= num_started {
-                    if let Some(coder) = coders_iter.next() {
-                        num_started += 1;
-                        let done_tx = done_tx.clone();
-                        scope.spawn(move || loop {
+                if num_started < num_threads
+                    && in_flight >= num_started
+                    && let Some(coder) = coders_iter.next()
+                {
+                    num_started += 1;
+                    let done_tx = done_tx.clone();
+                    scope.spawn(move || {
+                        loop {
                             let job = {
                                 let rx = job_rx.lock().unwrap();
                                 rx.recv()
@@ -227,8 +230,8 @@ where
                             if done_tx.send(Done { index: job.index, input: job.input, out: job.out, res }).is_err() {
                                 break;
                             }
-                        });
-                    }
+                        }
+                    });
                 }
                 let out = free_out.pop().unwrap_or_default();
                 job_tx.send(Job { index: next_read, input: blk, out, finished }).expect("worker alive");
@@ -260,13 +263,13 @@ where
                 }
                 free_out.push(d.out);
             }
-            if first_err.is_none() {
-                if let Some(p) = progress {
-                    let i = shared.total_in.load(Ordering::Relaxed);
-                    let o = shared.total_out.load(Ordering::Relaxed);
-                    if let Err(e) = p.progress(i, o) {
-                        fail(e, &mut first_err);
-                    }
+            if first_err.is_none()
+                && let Some(p) = progress
+            {
+                let i = shared.total_in.load(Ordering::Relaxed);
+                let o = shared.total_out.load(Ordering::Relaxed);
+                if let Err(e) = p.progress(i, o) {
+                    fail(e, &mut first_err);
                 }
             }
             if first_err.is_some() {

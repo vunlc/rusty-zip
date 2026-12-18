@@ -12,10 +12,7 @@ fn corpus() -> Vec<(String, Vec<u8>)> {
         ("abab".to_string(), b"abababababababababababababab".to_vec()),
         ("kwkwk".to_string(), b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_vec()),
     ];
-    for (i, k) in [DataKind::Text, DataKind::Mixed, DataKind::Random, DataKind::Zeros, DataKind::Binary]
-        .into_iter()
-        .enumerate()
-    {
+    for (i, k) in [DataKind::Text, DataKind::Mixed, DataKind::Random, DataKind::Zeros, DataKind::Binary].into_iter().enumerate() {
         for (j, &n) in [100usize, 5000, 70_000, 300_000].iter().enumerate() {
             v.push((format!("{k:?}_{n}"), gen_data(k, n, (i * 10 + j) as u64 + 1)));
         }
@@ -30,8 +27,7 @@ fn shrink_roundtrip_and_7zz() {
             let packed = shrink_encode(&data, clear_every);
             let mut d = ShrinkDecoder::new();
             d.set_finish_mode(true);
-            let out = decode_to_vec(&mut d, &packed, Some(data.len() as u64))
-                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            let out = decode_to_vec(&mut d, &packed, Some(data.len() as u64)).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(out == data, "shrink mismatch {name} clear_every={clear_every}");
             assert_eq!(d.in_processed(), Some(packed.len() as u64), "{name}");
             // without size: decodes to the end of input
@@ -91,15 +87,12 @@ fn implode_roundtrip_and_7zz() {
                 let mut d = ImplodeDecoder::new();
                 d.set_decoder_props(&[flags as u8]).unwrap();
                 d.set_finish_mode(true);
-                let out = decode_to_vec(&mut d, &packed, Some(data.len() as u64))
-                    .unwrap_or_else(|e| panic!("{name} flags={flags}: {e}"));
+                let out = decode_to_vec(&mut d, &packed, Some(data.len() as u64)).unwrap_or_else(|e| panic!("{name} flags={flags}: {e}"));
                 assert!(out == data, "implode mismatch {name} flags={flags}");
                 assert_eq!(d.in_processed(), Some(packed.len() as u64), "{name} flags={flags}");
                 if data.len() <= 70_000 {
                     let zip = make_zip("f.bin", 6, flags, &packed, &data);
-                    if let Some((ok, ref_out)) =
-                        extract_with_7zz(&zip, "zip", &format!("imp{}{}{}", name, flags, zp))
-                    {
+                    if let Some((ok, ref_out)) = extract_with_7zz(&zip, "zip", &format!("imp{}{}{}", name, flags, zp)) {
                         n7 += 1;
                         assert!(ok, "7zz failed on implode {name} flags={flags}");
                         assert!(ref_out == data, "7zz output differs for implode {name} flags={flags}");

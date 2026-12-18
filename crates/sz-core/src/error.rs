@@ -69,12 +69,11 @@ impl std::error::Error for SzError {
 impl From<io::Error> for SzError {
     fn from(e: io::Error) -> Self {
         // Allow errors to be tunnelled through io::Read/Write implementations.
-        if e.kind() == io::ErrorKind::Other {
-            if let Some(inner) = e.get_ref() {
-                if let Some(t) = inner.downcast_ref::<TunnelError>() {
-                    return t.to_sz();
-                }
-            }
+        if e.kind() == io::ErrorKind::Other
+            && let Some(inner) = e.get_ref()
+            && let Some(t) = inner.downcast_ref::<TunnelError>()
+        {
+            return t.to_sz();
         }
         if e.kind() == io::ErrorKind::UnexpectedEof {
             return SzError::UnexpectedEnd;

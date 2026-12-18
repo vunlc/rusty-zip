@@ -262,11 +262,11 @@ pub fn hash_calc(codecs: &Codecs, censor: &Censor, options: &HashOptions, ui: &d
                     let phy = dir_items.get_phy_path(i);
                     match std::fs::File::open(&phy) {
                         Ok(f) => {
-                            if let Ok(md) = f.metadata() {
-                                if md.len() > di.size {
-                                    total_size += md.len() - di.size;
-                                    ui.set_total(total_size)?;
-                                }
+                            if let Ok(md) = f.metadata()
+                                && md.len() > di.size
+                            {
+                                total_size += md.len() - di.size;
+                                ui.set_total(total_size)?;
                             }
                             Box::new(f)
                         }
@@ -315,9 +315,7 @@ pub fn hash_files(codecs: &Codecs, paths: &[std::path::PathBuf], methods: &[Stri
     let mut censor = Censor::default();
     let props = crate::wildcard::CensorPathProps { recursive: true, wildcard_matching: false, ..Default::default() };
     for p in paths {
-        censor
-            .add_item(CensorPathMode::AbsPath, true, &p.to_string_lossy(), &props)
-            .map_err(SzError::InvalidArg)?;
+        censor.add_item(CensorPathMode::AbsPath, true, &p.to_string_lossy(), &props).map_err(SzError::InvalidArg)?;
     }
     let opts = HashOptions { methods: methods.to_vec(), path_mode: Some(CensorPathMode::RelatPath), ..Default::default() };
     hash_calc(codecs, &censor, &opts, ui)

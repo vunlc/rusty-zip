@@ -21,13 +21,18 @@ pub fn calc_from_val_percents(val: u64, percents: u64) -> u64 {
     let r = percents % 100;
     let mut res = 0u64;
     if q != 0 {
-        if val > u64::MAX / q {
-            return u64::MAX;
+        // if (val > (UInt64)(Int64)-1 / q) return (UInt64)(Int64)-1;
+        match val.checked_mul(q) {
+            Some(v) => res = v,
+            None => return u64::MAX,
         }
-        res = val * q;
     }
     if r != 0 {
-        let v2 = if val <= u64::MAX / r { val * r / 100 } else { val / 100 * r };
+        // val <= max / r ? val * r / 100 : val / 100 * r
+        let v2 = match val.checked_mul(r) {
+            Some(v) => v / 100,
+            None => val / 100 * r,
+        };
         res = res.wrapping_add(v2);
         if res < v2 {
             return u64::MAX;
@@ -221,11 +226,7 @@ fn set_log_size_prop(number: u64) -> Result<PropValue> {
     if number >= 64 {
         return Err(invalid("log size"));
     }
-    if number < 32 {
-        Ok(PropValue::U32(1u32 << number))
-    } else {
-        Ok(PropValue::U64(1u64 << number))
-    }
+    if number < 32 { Ok(PropValue::U32(1u32 << number)) } else { Ok(PropValue::U64(1u64 << number)) }
 }
 
 /// StringToDictSize.
@@ -348,10 +349,7 @@ fn convert_property(src: &PropValue, vt: VarType) -> Option<PropValue> {
 }
 
 fn is_log_size_prop(id: CoderPropId) -> bool {
-    matches!(
-        id,
-        CoderPropId::DictionarySize | CoderPropId::UsedMemorySize | CoderPropId::BlockSize | CoderPropId::BlockSize2
-    )
+    matches!(id, CoderPropId::DictionarySize | CoderPropId::UsedMemorySize | CoderPropId::BlockSize | CoderPropId::BlockSize2)
 }
 
 /// SplitParam: "d=24" -> ("d","24"); "x9" -> ("x","9").
@@ -566,7 +564,14 @@ impl MethodProps {
             return (*v).clamp(100_000, 900_000);
         }
         let level = self.get_level();
-        100_000 * if level >= 5 { 9 } else if level >= 1 { level * 2 - 1 } else { 1 }
+        100_000
+            * if level >= 5 {
+                9
+            } else if level >= 1 {
+                level * 2 - 1
+            } else {
+                1
+            }
     }
 
     pub fn get_ppmd_mem_size(&self) -> u64 {

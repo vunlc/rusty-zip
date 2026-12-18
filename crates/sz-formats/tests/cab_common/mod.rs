@@ -8,10 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use sz_core::stream::{FileInStream, MemInStream};
-use sz_core::{
-    AskMode, ExtractCallback, InArchive, InStreamRef, OpResult, OpenCallback, Progress, PropId, PropValue, Result,
-    SzError,
-};
+use sz_core::{AskMode, ExtractCallback, InArchive, InStreamRef, OpResult, OpenCallback, Progress, PropId, PropValue, Result, SzError};
 
 pub fn have_7zz() -> bool {
     if sz_testutil::reference_7zz().is_none() {
@@ -126,8 +123,8 @@ pub fn extract(h: &mut dyn InArchive, indices: Option<&[u32]>) -> (BTreeMap<u32,
 pub fn test_all(h: &mut dyn InArchive) -> BTreeMap<u32, OpResult> {
     let cb = MemExtract::default();
     h.extract(None, true, &cb).unwrap();
-    let r = cb.results.lock().unwrap().clone();
-    r
+
+    cb.results.lock().unwrap().clone()
 }
 
 pub fn all_ok(r: &BTreeMap<u32, OpResult>) -> bool {
@@ -218,7 +215,7 @@ pub fn win_attrib_str(mut wa: u32) -> String {
 }
 
 fn time_str(t: sz_core::FileTime) -> String {
-    use sz_core::time::{local_offset_secs, prec, TICKS_PER_SEC};
+    use sz_core::time::{TICKS_PER_SEC, local_offset_secs, prec};
     let mut ns100 = 0u32;
     let mut level = 7i32;
     let p = t.prec;
@@ -261,6 +258,8 @@ pub fn prop_to_string(id: PropId, v: &PropValue) -> String {
     match (id, v) {
         (_, PropValue::Empty) => String::new(),
         (_, PropValue::Str(s)) => s.clone(),
+        // ConvertPropertyToString: a zero FILETIME is shown as empty
+        (_, PropValue::Time(t)) if t.ticks == 0 => String::new(),
         (_, PropValue::Time(t)) => time_str(*t),
         (PropId::Crc, PropValue::U32(x)) => format!("{x:08X}"),
         (PropId::Attrib, PropValue::U32(x)) => win_attrib_str(*x),
@@ -271,7 +270,13 @@ pub fn prop_to_string(id: PropId, v: &PropValue) -> String {
         (_, PropValue::U32(x)) => x.to_string(),
         (_, PropValue::U64(x)) => x.to_string(),
         (_, PropValue::I64(x)) => x.to_string(),
-        (_, PropValue::Bool(b)) => if *b { "+".into() } else { "-".into() },
+        (_, PropValue::Bool(b)) => {
+            if *b {
+                "+".into()
+            } else {
+                "-".into()
+            }
+        }
         (_, PropValue::Bytes(b)) => b.iter().map(|x| format!("{x:02x}")).collect(),
     }
 }
@@ -302,10 +307,10 @@ pub fn parse_slt(out: &str) -> Slt {
             continue;
         }
         if line.is_empty() {
-            if section == 2 {
-                if let Some(b) = cur.take() {
-                    slt.items.push(b);
-                }
+            if section == 2
+                && let Some(b) = cur.take()
+            {
+                slt.items.push(b);
             }
             continue;
         }
@@ -416,7 +421,6 @@ pub fn compare_extract(h: &mut dyn InArchive, arc: &Path, ty: &str) {
     let r = test_all(h);
     assert!(all_ok(&r), "test: {r:?}");
 }
-
 
 /// Fixture directory for format `fmt` (tests/fixtures/<fmt>).
 pub fn fixture_dir(fmt: &str) -> PathBuf {

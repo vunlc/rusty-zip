@@ -28,8 +28,7 @@ impl<'a> BitlDecoder<'a> {
 
     #[allow(dead_code)]
     pub fn extra_bits_were_read(&self) -> bool {
-        self.stream.num_extra_bytes > 4
-            || K_NUM_BIG_VALUE_BITS - self.bit_pos < (self.stream.num_extra_bytes << 3)
+        self.stream.num_extra_bytes > 4 || K_NUM_BIG_VALUE_BITS - self.bit_pos < (self.stream.num_extra_bytes << 3)
     }
 
     #[inline(always)]
@@ -94,8 +93,7 @@ impl<'a> BitmDecoder<'a> {
     }
 
     pub fn extra_bits_were_read(&self) -> bool {
-        self.stream.num_extra_bytes > 4
-            || K_NUM_BIG_VALUE_BITS - self.bit_pos < (self.stream.num_extra_bytes << 3)
+        self.stream.num_extra_bytes > 4 || K_NUM_BIG_VALUE_BITS - self.bit_pos < (self.stream.num_extra_bytes << 3)
     }
 
     #[inline(always)]

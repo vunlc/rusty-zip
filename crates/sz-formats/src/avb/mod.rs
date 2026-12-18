@@ -180,12 +180,8 @@ impl InArchive for AvbHandler {
         self.stream = Some(stream.clone());
         if let Ok(Some(s)) = cont_get_stream(&stream, self.extract_info(0)) {
             let mut buf = vec![0u8; 1 << 11];
-            if s.read_exact_at(0, &mut buf).is_ok() {
-                if let Some(ext_size) = ext_phy_size(&buf) {
-                    if ext_size == self.footer.original_image_size {
-                        self.ext = Some("ext");
-                    }
-                }
+            if s.read_exact_at(0, &mut buf).is_ok() && ext_phy_size(&buf) == Some(self.footer.original_image_size) {
+                self.ext = Some("ext");
             }
         }
         Ok(())
@@ -201,9 +197,7 @@ impl InArchive for AvbHandler {
 
     fn item_property(&self, _index: u32, prop: PropId) -> Result<PropValue> {
         Ok(match prop {
-            PropId::Path if !self.name.is_empty() => {
-                PropValue::Str(format!("{}.{}", self.name, self.ext.unwrap_or("img")))
-            }
+            PropId::Path if !self.name.is_empty() => PropValue::Str(format!("{}.{}", self.name, self.ext.unwrap_or("img"))),
             PropId::PackSize | PropId::Size => PropValue::U64(self.footer.original_image_size),
             PropId::Extension => PropValue::Str(self.ext.unwrap_or("img").into()),
             _ => PropValue::Empty,

@@ -74,10 +74,10 @@ impl OutWindow<'_> {
     fn flush_part(&mut self) {
         let w = &mut *self.w;
         let size = if w.stream_pos >= w.pos { w.buf_size - w.stream_pos } else { w.pos - w.stream_pos };
-        if self.err.is_none() {
-            if let Err(e) = self.out.write_all(&w.buf[w.stream_pos as usize..(w.stream_pos + size) as usize]) {
-                self.err = Some(e);
-            }
+        if self.err.is_none()
+            && let Err(e) = self.out.write_all(&w.buf[w.stream_pos as usize..(w.stream_pos + size) as usize])
+        {
+            self.err = Some(e);
         }
         w.stream_pos += size;
         if w.stream_pos == w.buf_size {

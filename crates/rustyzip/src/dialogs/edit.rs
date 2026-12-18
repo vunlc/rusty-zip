@@ -45,15 +45,12 @@ impl ComboDialog {
             let o = full.min;
             let xc = full.width() / crate::theme::DLU_X - 2.0 * M;
             label(ui, dlu(o, M, M, xc, 8.0), &me.static_text, egui::Align::Min, true);
-            let id = Id::new("combo_value");
+            let id = Id::unique("combo_value");
             if me.multiline {
                 let ys = full.height() / crate::theme::DLU_Y;
                 let r = dlu(o, M, 20.0, xc, ys - 20.0 - 2.0 * M - super::BYS - 4.0);
                 super::white_box(ui, r);
-                ui.put(
-                    r.shrink(2.0),
-                    egui::TextEdit::multiline(&mut me.value).id(id).frame(egui::Frame::NONE).font(crate::theme::font()),
-                );
+                ui.put(r.shrink(2.0), egui::TextEdit::multiline(&mut me.value).id(id).frame(egui::Frame::NONE).font(crate::theme::font()));
             } else {
                 let hist = me.history.clone();
                 combo_edit(ui, dlu(o, M, 20.0, xc, 14.0), id, &mut me.value, &hist, true);

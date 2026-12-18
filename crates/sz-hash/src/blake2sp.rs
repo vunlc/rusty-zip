@@ -81,8 +81,8 @@ fn blake2s_compress(s: &mut [u32], input: &[u8]) {
 
 /// `Blake2sp_Compress2`: block k of `data` goes to leaf `k % 8` (always starting at leaf 0).
 fn blake2sp_compress2(states: &mut [u32; NSW * BLAKE2SP_PARALLEL_DEGREE], data: &[u8]) {
-    debug_assert!(data.len() % BLAKE2S_BLOCK_SIZE == 0 && !data.is_empty());
-    for (k, block) in data.chunks_exact(BLAKE2S_BLOCK_SIZE).enumerate() {
+    debug_assert!(data.len().is_multiple_of(BLAKE2S_BLOCK_SIZE) && !data.is_empty());
+    for (k, block) in data.as_chunks::<BLAKE2S_BLOCK_SIZE>().0.iter().enumerate() {
         let i = k & (BLAKE2SP_PARALLEL_DEGREE - 1);
         blake2s_compress(&mut states[i * NSW..i * NSW + NSW], block);
     }

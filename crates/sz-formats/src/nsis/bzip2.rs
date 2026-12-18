@@ -88,7 +88,7 @@ impl<R: BufRead> BitReader<R> {
     /// Fills up to `K_MAX_HUFFMAN_LEN` bits if input is available (UPDATE_VAL x3).
     #[inline]
     fn fill_for_huff(&mut self) -> io::Result<()> {
-        while self.num_bits < K_MAX_HUFFMAN_LEN && self.num_bits <= 24 {
+        while self.num_bits < K_MAX_HUFFMAN_LEN {
             match self.next_byte()? {
                 Some(b) => {
                     self.value |= (b as u32) << (24 - self.num_bits);
@@ -253,6 +253,7 @@ impl<R: BufRead> NsisBzip2Decoder<R> {
     }
 
     /// GetInputProcessedSize (bytes taken from the input).
+    #[allow(dead_code)]
     pub fn input_processed(&self) -> u64 {
         self.br.in_processed
     }
@@ -309,7 +310,7 @@ impl<R: BufRead> NsisBzip2Decoder<R> {
         }
         let alpha_size = (num_in_use + 2) as usize;
         let mut lens = [0u8; K_MAX_ALPHA_SIZE];
-        for t in 0..num_tables as usize {
+        for huff in self.huffs.iter_mut().take(num_tables as usize) {
             let mut len = br.read_bits(K_NUM_LEVELS_BITS)?;
             for l in lens.iter_mut().take(alpha_size) {
                 loop {
@@ -328,7 +329,7 @@ impl<R: BufRead> NsisBzip2Decoder<R> {
             for l in lens.iter_mut().skip(alpha_size) {
                 *l = 0;
             }
-            if !self.huffs[t].build(&lens) {
+            if !huff.build(&lens) {
                 return Err(data_err());
             }
         }

@@ -15,7 +15,10 @@ fn main() {
         let dt = st.elapsed().as_secs_f64();
         println!(
             "level {level} threads {threads:2}: {} -> {} bytes in {:.3}s = {:.1} MB/s",
-            r.in_size, r.out_size, dt, data.len() as f64 / dt / 1e6
+            r.in_size,
+            r.out_size,
+            dt,
+            data.len() as f64 / dt / 1e6
         );
     }
 }

@@ -5,8 +5,9 @@
 //! empty stored block (sync flush) so that the chunk outputs concatenate into one standard
 //! Deflate stream. CRC-32 of each chunk is computed by the same worker and combined in order.
 
-use crate::encoder::{Coder, EncSettings};
+use crate::encoder::{Coder, CoderCache, EncSettings};
 use crate::props::DeflateProps;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::sync::mpsc;
@@ -26,6 +27,11 @@ pub struct ParallelDeflateResult {
     pub crc32: u32,
 }
 
+thread_local! {
+    /// Encoder buffers kept per worker thread between chunks.
+    static CACHE: RefCell<Option<CoderCache>> = const { RefCell::new(None) };
+}
+
 /// Encodes `data` as Deflate blocks, using `dict` (the plaintext preceding `data`; only the
 /// last 32 KiB are used) as match history. If `is_last`, the final block has BFINAL set;
 /// otherwise the output ends with an empty stored block (byte aligned), so that outputs of
@@ -36,7 +42,8 @@ pub fn compress_chunk(dict: &[u8], data: &[u8], is_last: bool, props: &DeflatePr
     let mut buf = Vec::with_capacity(dict.len() + data.len());
     buf.extend_from_slice(dict);
     buf.extend_from_slice(data);
-    let mut coder = Coder::new(&settings, false, None, Some(buf)).expect("deflate encoder allocation");
+    let cache = CACHE.with(|c| c.borrow_mut().take()).unwrap_or_default();
+    let mut coder = Coder::new(&settings, false, None, Some(buf), cache).expect("deflate encoder allocation");
     coder.init_match_finder();
     coder.skip_history(dict.len() as u32);
     coder.code(is_last, |_, _| Ok(())).expect("in-memory deflate encoding cannot fail");
@@ -50,7 +57,10 @@ pub fn compress_chunk(dict: &[u8], data: &[u8], is_last: bool, props: &DeflatePr
     } else {
         w.flush_byte();
     }
-    std::mem::take(&mut w.out)
+    let out = std::mem::take(&mut w.out);
+    let cache = coder.into_cache();
+    CACHE.with(|c| *c.borrow_mut() = Some(cache));
+    out
 }
 
 fn read_full(input: &mut dyn Read, n: usize) -> std::io::Result<Vec<u8>> {
@@ -104,10 +114,7 @@ pub fn compress_parallel(
     let mut next_write: u64 = 0;
     let mut res = ParallelDeflateResult { in_size: 0, out_size: 0, crc32: 0 };
 
-    let mut write_ready = |reorder: &mut BTreeMap<u64, ChunkOut>,
-                           next_write: &mut u64,
-                           res: &mut ParallelDeflateResult|
-     -> Result<()> {
+    let mut write_ready = |reorder: &mut BTreeMap<u64, ChunkOut>, next_write: &mut u64, res: &mut ParallelDeflateResult| -> Result<()> {
         while let Some(c) = reorder.remove(next_write) {
             output.write_all(&c.data)?;
             res.crc32 = sz_hash::crc32_combine(res.crc32, c.crc, c.len);

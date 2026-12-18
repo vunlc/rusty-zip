@@ -31,11 +31,7 @@ pub fn arc_info() -> ArcInfo {
         id: 0xEE,
         signatures: SIGNATURES,
         signature_offset: item::header::USTAR_MAGIC_OFFSET,
-        flags: arc_flags::START_OPEN
-            | arc_flags::SYM_LINKS
-            | arc_flags::HARD_LINKS
-            | arc_flags::MTIME
-            | arc_flags::MTIME_DEFAULT,
+        flags: arc_flags::START_OPEN | arc_flags::SYM_LINKS | arc_flags::HARD_LINKS | arc_flags::MTIME | arc_flags::MTIME_DEFAULT,
         time_flags: TIME_FLAGS,
         create,
         can_update: true,

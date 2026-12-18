@@ -41,9 +41,7 @@ fn huffman_matches_c() {
         };
         let maxv = [2u64, 10, 300, 5000, 1 << 13, 1 << 16][iter % 6];
         let zero_ratio = rng.below(4);
-        let mut freqs: Vec<u32> = (0..n)
-            .map(|_| if rng.below(4) < zero_ratio { 0 } else { rng.below(maxv) as u32 })
-            .collect();
+        let mut freqs: Vec<u32> = (0..n).map(|_| if rng.below(4) < zero_ratio { 0 } else { rng.below(maxv) as u32 }).collect();
         if iter % 13 == 0 {
             // geometric frequencies -> deep trees -> exercises length limiting
             let mut f = 1u32;
@@ -79,8 +77,7 @@ fn huffman_matches_c() {
         let mut p = vec![0u32; n];
         let mut lens = vec![0u8; n];
         sz_lzfind::huffman_generate(freqs, &mut p, &mut lens, *max_len);
-        let cp: Vec<u32> =
-            out.stdout[pos..pos + 4 * n].chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+        let cp: Vec<u32> = out.stdout[pos..pos + 4 * n].chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
         pos += 4 * n;
         let cl = &out.stdout[pos..pos + n];
         pos += n;

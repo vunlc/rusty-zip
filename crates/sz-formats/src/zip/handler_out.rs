@@ -2,10 +2,10 @@
 //! UpdateItems and SetProperties (IOutArchive / ISetProperties).
 
 use super::add_common::CompressionMethodMode;
-use super::handler::{ZipHandler, METHOD_NAMES1, METHOD_NAMES2, METHOD_NAMES2_START};
+use super::handler::{METHOD_NAMES1, METHOD_NAMES2, METHOD_NAMES2_START, ZipHandler};
 use super::header::method;
-use super::item::{real_code_page, CP_OEMCP, CP_UTF8};
-use super::update::{update, ZipUpdateItem};
+use super::item::{CP_OEMCP, CP_UTF8, real_code_page};
+use super::update::{ZipUpdateItem, update};
 use sz_core::time::prec;
 use sz_core::util::string_to_codepage;
 use sz_core::{FileTime, OutArchive, PropValue, Result, SzError, UpdateCallback, UpdateItem, WriteSeek};
@@ -23,10 +23,10 @@ fn is_simple_ascii_string(s: &str) -> bool {
 /// FindZipMethod.
 fn find_zip_method(s: &str) -> Option<u16> {
     for (i, n) in METHOD_NAMES1.iter().enumerate() {
-        if let Some(n) = n {
-            if n.eq_ignore_ascii_case(s) {
-                return Some(i as u16);
-            }
+        if let Some(n) = n
+            && n.eq_ignore_ascii_case(s)
+        {
+            return Some(i as u16);
         }
     }
     for (i, n) in METHOD_NAMES2.iter().enumerate() {
@@ -71,10 +71,10 @@ impl ZipHandler {
             }
             if u.new_props {
                 ui.attrib = u.attrib;
-                if ui.attrib & FILE_ATTRIBUTE_UNIX_EXTENSION == 0 {
-                    if let Some(mode) = u.posix_attrib {
-                        ui.attrib |= FILE_ATTRIBUTE_UNIX_EXTENSION | (mode << 16);
-                    }
+                if ui.attrib & FILE_ATTRIBUTE_UNIX_EXTENSION == 0
+                    && let Some(mode) = u.posix_attrib
+                {
+                    ui.attrib |= FILE_ATTRIBUTE_UNIX_EXTENSION | (mode << 16);
                 }
                 ui.is_dir = u.is_dir;
                 let mut name = u.name.clone();
@@ -153,11 +153,7 @@ impl ZipHandler {
         }
         let (update_items, there_are_aes_updates, largest) = self.convert_items(items)?;
 
-        let mut options = CompressionMethodMode {
-            base: self.props.clone(),
-            data_size_reduce: largest,
-            ..Default::default()
-        };
+        let mut options = CompressionMethodMode { base: self.props.clone(), data_size_reduce: largest, ..Default::default() };
         if let Some(pw) = cb.password() {
             if !self.force_aes_mode {
                 options.base.is_aes_mode = there_are_aes_updates;
@@ -174,18 +170,18 @@ impl ZipHandler {
         }
 
         let mut main_method = self.main_method;
-        if main_method < 0 {
-            if let Some(m) = self.props.multi.methods.first() {
-                let name = &m.method_name;
-                if !name.is_empty() {
-                    match find_zip_method(name) {
-                        Some(id) => main_method = id as i32,
-                        None => {
-                            if name.eq_ignore_ascii_case("BZip2") {
-                                main_method = method::BZIP2 as i32;
-                            } else {
-                                return Err(SzError::Unsupported(format!("method {name} is not supported in zip")));
-                            }
+        if main_method < 0
+            && let Some(m) = self.props.multi.methods.first()
+        {
+            let name = &m.method_name;
+            if !name.is_empty() {
+                match find_zip_method(name) {
+                    Some(id) => main_method = id as i32,
+                    None => {
+                        if name.eq_ignore_ascii_case("BZip2") {
+                            main_method = method::BZIP2 as i32;
+                        } else {
+                            return Err(SzError::Unsupported(format!("method {name} is not supported in zip")));
                         }
                     }
                 }

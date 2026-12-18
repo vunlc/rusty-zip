@@ -34,6 +34,16 @@ static CRC: [u32; 256] = {
     t
 };
 
+/// The heap buffers of a [`MatchFinder`], kept between encoder runs (7-Zip keeps the
+/// `CMatchFinder` allocation of a `CCoder` across `Code` calls: MatchFinder_Create reuses the
+/// buffers when the sizes are unchanged).
+#[derive(Default)]
+pub struct MfBufs {
+    buf: Vec<u8>,
+    hash: Vec<u32>,
+    son: Vec<u32>,
+}
+
 pub struct MatchFinder<'a> {
     /// bufBase (stream mode) or the whole input (direct mode).
     buf: Vec<u8>,
@@ -69,10 +79,14 @@ fn hash_zip(cur: &[u8]) -> usize {
 
 impl<'a> MatchFinder<'a> {
     /// MatchFinder_Construct + MatchFinder_Create (stream mode when `stream` is Some,
-    /// direct input over `direct` otherwise).
+    /// direct input over `direct` otherwise). Buffers of `reuse` are used when their sizes fit
+    /// (their contents need no clearing: `init` clears the hash table, and the window and `son`
+    /// entries are always written before they are read, as in LzFind.c).
+    #[allow(clippy::too_many_arguments)]
     pub fn create(
         stream: Option<&'a mut dyn Read>,
         direct: Option<Vec<u8>>,
+        reuse: MfBufs,
         bt_mode: bool,
         history_size: u32,
         keep_add_buffer_before: u32,
@@ -86,6 +100,7 @@ impl<'a> MatchFinder<'a> {
         }
         let keep_size_after = kaa;
         let direct_input = direct.is_some();
+        let MfBufs { buf: old_buf, mut hash, mut son } = reuse;
         let (buf, block_size, direct_input_rem) = match direct {
             Some(v) => {
                 let n = v.len();
@@ -96,11 +111,18 @@ impl<'a> MatchFinder<'a> {
                 if bs == 0 {
                     return None;
                 }
-                (vec![0u8; bs as usize], bs, 0)
+                let buf = if old_buf.len() == bs as usize { old_buf } else { vec![0u8; bs as usize] };
+                (buf, bs, 0)
             }
         };
         let cyclic_buffer_size = history_size + 1;
         let num_sons = (cyclic_buffer_size as usize) << (bt_mode as usize);
+        if hash.len() != HASH_SIZE {
+            hash = vec![0u32; HASH_SIZE];
+        }
+        if son.len() != num_sons {
+            son = vec![0u32; num_sons];
+        }
         Some(MatchFinder {
             buf,
             buffer: 0,
@@ -115,8 +137,8 @@ impl<'a> MatchFinder<'a> {
             direct_input,
             direct_input_rem,
             match_max_len,
-            hash: vec![0u32; HASH_SIZE],
-            son: vec![0u32; num_sons],
+            hash,
+            son,
             cut_value: 32,
             stream,
             block_size,
@@ -125,6 +147,12 @@ impl<'a> MatchFinder<'a> {
             history_size,
             result: None,
         })
+    }
+
+    /// Returns the buffers for reuse by a later `create` (the window only in stream mode).
+    pub fn into_bufs(self) -> MfBufs {
+        let buf = if self.direct_input { Vec::new() } else { self.buf };
+        MfBufs { buf, hash: self.hash, son: self.son }
     }
 
     #[inline(always)]
@@ -295,19 +323,21 @@ impl<'a> MatchFinder<'a> {
         self.hash[hv] = self.pos;
         // SAFETY: lenLimit >= 3 bytes are available after `cur` (MatchFinder_SetLimits) and the
         // window keeps `cyclicBufferSize` bytes of history before `cur`.
-        let n = unsafe { get_matches_spec1(
-            len_limit,
-            cur_match,
-            self.pos,
-            &self.buf,
-            cur,
-            &mut self.son,
-            self.cyclic_buffer_pos as usize,
-            self.cyclic_buffer_size,
-            self.cut_value,
-            distances,
-            2,
-        ) };
+        let n = unsafe {
+            get_matches_spec1(
+                len_limit,
+                cur_match,
+                self.pos,
+                &self.buf,
+                cur,
+                &mut self.son,
+                self.cyclic_buffer_pos as usize,
+                self.cyclic_buffer_size,
+                self.cut_value,
+                distances,
+                2,
+            )
+        };
         self.move_pos();
         n
     }
@@ -325,19 +355,21 @@ impl<'a> MatchFinder<'a> {
         let cur_match = self.hash[hv];
         self.hash[hv] = self.pos;
         // SAFETY: as for bt3zip_get_matches.
-        let n = unsafe { hc_get_matches_spec(
-            len_limit as usize,
-            cur_match,
-            self.pos,
-            &self.buf,
-            cur,
-            &mut self.son,
-            self.cyclic_buffer_pos as usize,
-            self.cyclic_buffer_size,
-            self.cut_value,
-            distances,
-            2,
-        ) };
+        let n = unsafe {
+            hc_get_matches_spec(
+                len_limit as usize,
+                cur_match,
+                self.pos,
+                &self.buf,
+                cur,
+                &mut self.son,
+                self.cyclic_buffer_pos as usize,
+                self.cyclic_buffer_size,
+                self.cut_value,
+                distances,
+                2,
+            )
+        };
         self.move_pos();
         n
     }
@@ -353,21 +385,23 @@ impl<'a> MatchFinder<'a> {
             }
             let cur = self.buffer;
             let hv = hash_zip(&self.buf[cur..cur + 3]);
-        debug_assert!(hv < self.hash.len());
+            debug_assert!(hv < self.hash.len());
             let cur_match = self.hash[hv];
             self.hash[hv] = self.pos;
             // SAFETY: as for bt3zip_get_matches.
-            unsafe { skip_matches_spec(
-                len_limit,
-                cur_match,
-                self.pos,
-                &self.buf,
-                cur,
-                &mut self.son,
-                self.cyclic_buffer_pos as usize,
-                self.cyclic_buffer_size,
-                self.cut_value,
-            ) };
+            unsafe {
+                skip_matches_spec(
+                    len_limit,
+                    cur_match,
+                    self.pos,
+                    &self.buf,
+                    cur,
+                    &mut self.son,
+                    self.cyclic_buffer_pos as usize,
+                    self.cyclic_buffer_size,
+                    self.cut_value,
+                )
+            };
             self.move_pos();
             num -= 1;
         }
@@ -396,7 +430,7 @@ impl<'a> MatchFinder<'a> {
             let mut s = cyc_pos;
             while num2 != 0 {
                 let hv = hash_zip(&self.buf[cur..cur + 3]);
-        debug_assert!(hv < self.hash.len());
+                debug_assert!(hv < self.hash.len());
                 let cur_match = self.hash[hv];
                 self.hash[hv] = pos;
                 cur += 1;
@@ -412,7 +446,6 @@ impl<'a> MatchFinder<'a> {
             }
         }
     }
-
 }
 
 fn get_block_size(keep_size_before: u32, keep_size_after: u32, history_size: u32) -> u32 {
@@ -422,10 +455,8 @@ fn get_block_size(keep_size_before: u32, keep_size_after: u32, history_size: u32
     }
     let k_block_size_max = 0u32.wrapping_sub(K_BLOCK_SIZE_ALIGN);
     let rem = k_block_size_max.wrapping_sub(block_size);
-    let reserve = (block_size >> (if block_size < (1u32 << 30) { 1 } else { 2 }))
-        + (1 << 12)
-        + K_BLOCK_MOVE_ALIGN as u32
-        + K_BLOCK_SIZE_ALIGN;
+    let reserve =
+        (block_size >> (if block_size < (1u32 << 30) { 1 } else { 2 })) + (1 << 12) + K_BLOCK_MOVE_ALIGN as u32 + K_BLOCK_SIZE_ALIGN;
     if block_size >= k_block_size_max || rem < K_BLOCK_SIZE_RESERVE_MIN {
         return 0;
     }
@@ -443,6 +474,43 @@ fn normalize3(sub_value: u32, items: &mut [u32]) {
     for v in items.iter_mut() {
         *v = (*v).max(sub_value) - sub_value;
     }
+}
+
+/// Length of the common prefix of `a[start..]` and `b[start..]` (at most `lim`), as a safe
+/// wrapper of [`match_len`].
+#[inline]
+pub fn common_len(data: &[u8], a: usize, b: usize, start: usize, lim: usize) -> usize {
+    assert!(a.max(b) + lim <= data.len());
+    // SAFETY: bounds checked by the assert above.
+    unsafe { match_len(data.as_ptr(), a, b, start.min(lim), lim) }
+}
+
+/// Returns the first `i` in `start..lim` with `p[a + i] != p[b + i]`, or `lim`. Compares
+/// 8 bytes at a time (the result equals the byte loop of LzFind.c).
+///
+/// # Safety
+/// `a + lim` and `b + lim` must be <= the length of the buffer at `p`.
+#[inline(always)]
+unsafe fn match_len(p: *const u8, a: usize, b: usize, mut i: usize, lim: usize) -> usize {
+    // SAFETY: every load below reads bytes at indexes < a + lim and < b + lim.
+    unsafe {
+        while i + 8 <= lim {
+            let x = (p.add(a + i) as *const u64).read_unaligned();
+            let y = (p.add(b + i) as *const u64).read_unaligned();
+            let d = u64::from_le(x ^ y);
+            if d != 0 {
+                return i + (d.trailing_zeros() >> 3) as usize;
+            }
+            i += 8;
+        }
+        while i < lim {
+            if *p.add(a + i) != *p.add(b + i) {
+                return i;
+            }
+            i += 1;
+        }
+    }
+    i
 }
 
 /// Hc_GetMatchesSpec.
@@ -479,8 +547,8 @@ unsafe fn hc_get_matches_spec(
             break;
         }
         let delta = delta as usize;
-        let idx = cyclic_buffer_pos.wrapping_sub(delta)
-            .wrapping_add(if cyclic_buffer_pos < delta { cyclic_buffer_size as usize } else { 0 });
+        let idx =
+            cyclic_buffer_pos.wrapping_sub(delta).wrapping_add(if cyclic_buffer_pos < delta { cyclic_buffer_size as usize } else { 0 });
         cur_match = *sp.add(idx);
         debug_assert!(delta <= cur);
         // SAFETY: cur - delta >= 0 (match positions are inside the kept history) and all
@@ -488,23 +556,17 @@ unsafe fn hc_get_matches_spec(
         unsafe {
             let p = buf.as_ptr();
             if *p.add(cur + max_len) == *p.add(cur + max_len - delta) {
-                let mut c = cur;
-                loop {
-                    if *p.add(c) != *p.add(c - delta) {
-                        break;
-                    }
-                    c += 1;
-                    if c == lim {
-                        d[di] = (lim - cur) as u32;
-                        d[di + 1] = (delta - 1) as u32;
-                        return di + 2;
-                    }
+                let len = match_len(p, cur - delta, cur, 0, len_limit);
+                debug_assert!(di + 2 <= d.len());
+                if len == len_limit {
+                    *d.get_unchecked_mut(di) = len as u32;
+                    *d.get_unchecked_mut(di + 1) = (delta - 1) as u32;
+                    return di + 2;
                 }
-                let len = c - cur;
                 if max_len < len {
                     max_len = len;
-                    d[di] = len as u32;
-                    d[di + 1] = (delta - 1) as u32;
+                    *d.get_unchecked_mut(di) = len as u32;
+                    *d.get_unchecked_mut(di + 1) = (delta - 1) as u32;
                     di += 2;
                 }
             }
@@ -552,9 +614,11 @@ unsafe fn get_matches_spec1(
         let p = buf.as_ptr();
         loop {
             let delta = pos.wrapping_sub(cur_match) as usize;
-            let pair = (cyclic_buffer_pos.wrapping_sub(delta)
-                .wrapping_add(if cyclic_buffer_pos < delta { cyclic_buffer_size as usize } else { 0 }))
-                << 1;
+            let pair = (cyclic_buffer_pos.wrapping_sub(delta).wrapping_add(if cyclic_buffer_pos < delta {
+                cyclic_buffer_size as usize
+            } else {
+                0
+            })) << 1;
             debug_assert!(delta <= cur);
             let mut len = len0.min(len1);
             let pair0 = *sp.add(pair);
@@ -562,22 +626,12 @@ unsafe fn get_matches_spec1(
             unsafe {
                 let pb = cur - delta;
                 if *p.add(pb + len) == *p.add(cur + len) {
-                    len += 1;
-                    if len != len_limit && *p.add(pb + len) == *p.add(cur + len) {
-                        loop {
-                            len += 1;
-                            if len == len_limit {
-                                break;
-                            }
-                            if *p.add(pb + len) != *p.add(cur + len) {
-                                break;
-                            }
-                        }
-                    }
+                    len = match_len(p, pb, cur, len + 1, len_limit);
                     if (max_len as usize) < len {
                         max_len = len as u32;
-                        d[di] = len as u32;
-                        d[di + 1] = (delta - 1) as u32;
+                        debug_assert!(di + 2 <= d.len());
+                        *d.get_unchecked_mut(di) = len as u32;
+                        *d.get_unchecked_mut(di + 1) = (delta - 1) as u32;
                         di += 2;
                         if len == len_limit {
                             *sp.add(ptr1) = pair0;
@@ -639,24 +693,18 @@ unsafe fn skip_matches_spec(
         let p = buf.as_ptr();
         loop {
             let delta = pos.wrapping_sub(cur_match) as usize;
-            let pair = (cyclic_buffer_pos.wrapping_sub(delta)
-                .wrapping_add(if cyclic_buffer_pos < delta { cyclic_buffer_size as usize } else { 0 }))
-                << 1;
+            let pair = (cyclic_buffer_pos.wrapping_sub(delta).wrapping_add(if cyclic_buffer_pos < delta {
+                cyclic_buffer_size as usize
+            } else {
+                0
+            })) << 1;
             debug_assert!(delta <= cur);
             let mut len = len0.min(len1);
             // SAFETY: as in get_matches_spec1.
             unsafe {
                 let pb = cur - delta;
                 if *p.add(pb + len) == *p.add(cur + len) {
-                    loop {
-                        len += 1;
-                        if len == len_limit {
-                            break;
-                        }
-                        if *p.add(pb + len) != *p.add(cur + len) {
-                            break;
-                        }
-                    }
+                    len = match_len(p, pb, cur, len + 1, len_limit);
                     if len == len_limit {
                         *sp.add(ptr1) = *sp.add(pair);
                         *sp.add(ptr0) = *sp.add(pair + 1);

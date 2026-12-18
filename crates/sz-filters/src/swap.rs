@@ -8,16 +8,16 @@ use sz_core::Filter;
 
 /// z7_SwapBytes2: swaps the bytes of each 16-bit item of `data` (length must be even).
 pub fn swap_bytes2(data: &mut [u8]) {
-    debug_assert!(data.len() % 2 == 0);
-    for c in data.chunks_exact_mut(2) {
+    debug_assert!(data.len().is_multiple_of(2));
+    for c in data.as_chunks_mut::<2>().0 {
         c.swap(0, 1);
     }
 }
 
 /// z7_SwapBytes4: reverses the bytes of each 32-bit item of `data` (length multiple of 4).
 pub fn swap_bytes4(data: &mut [u8]) {
-    debug_assert!(data.len() % 4 == 0);
-    for c in data.chunks_exact_mut(4) {
+    debug_assert!(data.len().is_multiple_of(4));
+    for c in data.as_chunks_mut::<4>().0 {
         let v = u32::from_ne_bytes([c[0], c[1], c[2], c[3]]).swap_bytes();
         c.copy_from_slice(&v.to_ne_bytes());
     }

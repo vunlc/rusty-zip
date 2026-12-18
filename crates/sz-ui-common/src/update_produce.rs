@@ -59,12 +59,11 @@ pub fn update_produce(
                 if pair.state == PairState::OnlyOnDisk {
                     return Err(UPDATE_ACTION_SET_COLLISION.into());
                 }
-                if pair.state == PairState::OnlyInArchive {
-                    if let Some(h) = pair.host_index {
-                        if pairs[h].dir_index.is_some() {
-                            continue;
-                        }
-                    }
+                if pair.state == PairState::OnlyInArchive
+                    && let Some(h) = pair.host_index
+                    && pairs[h].dir_index.is_some()
+                {
+                    continue;
                 }
                 up2.new_data = false;
                 up2.new_props = false;

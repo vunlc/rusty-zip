@@ -3,28 +3,20 @@
 use super::block_in_stream::BlockPackData;
 use super::header::method;
 use super::input::{DatabaseEx, InArchive as CabInArchive, MvDatabaseEx};
-use super::item::{utf8_to_unicode_escaped, NUM_METHODS_MAX};
+use super::item::{NUM_METHODS_MAX, utf8_to_unicode_escaped};
 use crate::common::item_name_utils::win_path_to_os_path;
 use std::io::Write;
 use sz_core::error::error_flags;
 use sz_core::{
-    AskMode, Decoder, ExtractCallback, FileTime, InArchive, InStreamRef, OpResult, OpenCallback, PropId, PropValue,
-    Result, SzError,
+    AskMode, Decoder, ExtractCallback, FileTime, InArchive, InStreamRef, OpResult, OpenCallback, PropId, PropValue, Result, SzError,
 };
 use sz_deflate::DeflateDecoder;
 use sz_lzx::{LzxDecoder, QuantumDecoder};
 
-pub const PROPS: [PropId; 6] =
-    [PropId::Path, PropId::Size, PropId::MTime, PropId::Attrib, PropId::Method, PropId::Block];
+pub const PROPS: [PropId; 6] = [PropId::Path, PropId::Size, PropId::MTime, PropId::Attrib, PropId::Method, PropId::Block];
 
-pub const ARC_PROPS: [PropId; 6] = [
-    PropId::TotalPhySize,
-    PropId::Method,
-    PropId::NumBlocks,
-    PropId::NumVolumes,
-    PropId::VolumeIndex,
-    PropId::Id,
-];
+pub const ARC_PROPS: [PropId; 6] =
+    [PropId::TotalPhySize, PropId::Method, PropId::NumBlocks, PropId::NumVolumes, PropId::VolumeIndex, PropId::Id];
 
 const METHODS: [&str; 4] = ["None", "MSZip", "Quantum", "LZX"];
 
@@ -132,7 +124,7 @@ impl CabHandler {
                 }
             }
 
-            cb.set_completed(num_items)?;
+            cb.open_set_completed(Some(num_items), None)?;
 
             loop {
                 let mut other_arc: Option<Vec<u8>> = None;
@@ -389,11 +381,8 @@ impl CabHandler {
                     if !keep_input_buffer {
                         block_pack_data.init_for_new_block();
                     }
-                    let Some((pack_size, unpack_size)) = block_pack_data.read(
-                        db2.stream.as_ref(),
-                        &mut in_pos,
-                        db2.arc_info.get_data_block_reserve_size(),
-                    )?
+                    let Some((pack_size, unpack_size)) =
+                        block_pack_data.read(db2.stream.as_ref(), &mut in_pos, db2.arc_info.get_data_block_reserve_size())?
                     else {
                         ok = false;
                         break;
@@ -456,9 +445,7 @@ impl CabHandler {
                                     match r {
                                         Ok(()) => {
                                             w?;
-                                            Ok(d.is_finished()
-                                                && d.is_final_block()
-                                                && d.in_processed() == Some(input.len() as u64))
+                                            Ok(d.is_finished() && d.is_final_block() && d.in_processed() == Some(input.len() as u64))
                                         }
                                         Err(SzError::Data(_)) | Err(SzError::UnexpectedEnd) => {
                                             w?;
@@ -633,11 +620,7 @@ impl<'a> FolderOutStream<'a> {
         }
 
         let mut ask_mode = if self.extract_statuses[self.current_index as usize] {
-            if self.test_mode {
-                AskMode::Test
-            } else {
-                AskMode::Extract
-            }
+            if self.test_mode { AskMode::Test } else { AskMode::Extract }
         } else {
             AskMode::Skip
         };
@@ -699,12 +682,12 @@ impl<'a> FolderOutStream<'a> {
                             res = w.write_all(&d[..num_bytes_to_write as usize]).map_err(SzError::from);
                         }
                     }
-                    if self.temp_buf_mode {
-                        if let Some(d) = data {
-                            let n = num_bytes_to_write as usize;
-                            self.temp_buf[self.temp_buf_written..self.temp_buf_written + n].copy_from_slice(&d[..n]);
-                            self.temp_buf_written += n;
-                        }
+                    if self.temp_buf_mode
+                        && let Some(d) = data
+                    {
+                        let n = num_bytes_to_write as usize;
+                        self.temp_buf[self.temp_buf_written..self.temp_buf_written + n].copy_from_slice(&d[..n]);
+                        self.temp_buf_written += n;
                     }
                 }
                 if res.is_err() {
@@ -725,10 +708,11 @@ impl<'a> FolderOutStream<'a> {
                         let mut result = self.open_file();
                         self.file_is_open = true;
                         self.current_index += 1;
-                        if result.is_ok() && self.temp_buf_mode {
-                            if let Some(w) = self.real_out.as_mut() {
-                                result = w.write_all(&self.temp_buf[..self.temp_buf_written]).map_err(SzError::from);
-                            }
+                        if result.is_ok()
+                            && self.temp_buf_mode
+                            && let Some(w) = self.real_out.as_mut()
+                        {
+                            result = w.write_all(&self.temp_buf[..self.temp_buf_written]).map_err(SzError::from);
                         }
                         self.close_file()?;
                         result?;
@@ -931,11 +915,7 @@ impl InArchive for CabHandler {
             PropId::Name => {
                 if db.volumes.len() == 1 {
                     let ai = &db.volumes[0].arc_info;
-                    if ai.set_id != 0 {
-                        PropValue::Str(format!("{}_{}.cab", ai.set_id, ai.cabinet_number + 1))
-                    } else {
-                        PropValue::Empty
-                    }
+                    if ai.set_id != 0 { PropValue::Str(format!("{}_{}.cab", ai.set_id, ai.cabinet_number + 1)) } else { PropValue::Empty }
                 } else {
                     PropValue::Empty
                 }

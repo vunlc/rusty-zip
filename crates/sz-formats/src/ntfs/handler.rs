@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use sz_core::stream::MemInStream;
 use sz_core::util::{get_u16, get_u32, get_u64};
 use sz_core::{
-    AskMode, ExtractCallback, FileTime, InArchive, InStream, InStreamRef, OpResult, OpenCallback, PropId, PropValue,
-    Result, SzError,
+    AskMode, ExtractCallback, FileTime, InArchive, InStream, InStreamRef, OpResult, OpenCallback, PropId, PropSlot, PropValue, Result,
+    SzError,
 };
 
 const VIRTUAL_FOLDER_SYSTEM: &str = "[SYSTEM]";
@@ -325,6 +325,9 @@ impl Attr {
             }
             data_size = len.wrapping_sub(offs);
         } else {
+            if len < 0x18 {
+                return (0, ty);
+            }
             data_size = get_u32(p, 0x10);
             offs = get_u16(p, 0x14) as u32;
         }
@@ -545,10 +548,7 @@ impl MftRec {
     }
     fn is_magic_can_ignore(&self) -> bool {
         self.is_magic_empty()
-            || matches!(
-                self.magic,
-                MAGIC_BAAD | MAGIC_INDX | MAGIC_HOLE | MAGIC_RSTR | MAGIC_RCRD | MAGIC_CHKD | MAGIC_FFFFFFFF
-            )
+            || matches!(self.magic, MAGIC_BAAD | MAGIC_INDX | MAGIC_HOLE | MAGIC_RSTR | MAGIC_RCRD | MAGIC_CHKD | MAGIC_FFFFFFFF)
     }
     fn in_use(&self) -> bool {
         (self.flags & 1) != 0
@@ -688,12 +688,7 @@ impl MftRec {
         let bytes_alloc = get_u32(p, 0x1C);
         self.base_mft_ref = get_u64(p, 0x20);
         let limit = num_sectors << sector_size_log;
-        if attr_offs >= limit
-            || (attr_offs & 7) != 0
-            || (bytes_in_use & 7) != 0
-            || bytes_in_use > limit
-            || bytes_alloc != limit
-        {
+        if attr_offs >= limit || (attr_offs & 7) != 0 || (bytes_in_use & 7) != 0 || bytes_in_use > limit || bytes_alloc != limit {
             return false;
         }
         let limit = bytes_in_use;
@@ -737,14 +732,14 @@ impl MftRec {
                     }
                 }
                 _ => {
-                    if let Some(vi) = vol_info.as_deref_mut() {
-                        if attr.non_resident == 0 {
-                            if ty == ATTR_TYPE_VOLUME_NAME && vi.vol_name.is_empty() {
-                                vi.vol_name = get_string(&attr.data, attr.data.len() / 2);
-                            } else if ty == ATTR_TYPE_VOLUME_INFO && attr.data.len() >= 12 {
-                                vi.fs_ver_major = attr.data[8] as i32;
-                                vi.fs_ver_minor = attr.data[9];
-                            }
+                    if let Some(vi) = vol_info.as_deref_mut()
+                        && attr.non_resident == 0
+                    {
+                        if ty == ATTR_TYPE_VOLUME_NAME && vi.vol_name.is_empty() {
+                            vi.vol_name = get_string(&attr.data, attr.data.len() / 2);
+                        } else if ty == ATTR_TYPE_VOLUME_INFO && attr.data.len() >= 12 {
+                            vi.fs_ver_major = attr.data[8] as i32;
+                            vi.fs_ver_minor = attr.data[9];
                         }
                     }
                 }
@@ -800,17 +795,22 @@ const K_ITEM_PROPS: &[PropId] = &[
     PropId::IsDeleted,
 ];
 
+/// kArcProps in 7-Zip's order, with the user-defined (kpidUserDefined + n) entries.
+const ARC_LAYOUT: &[PropSlot] = &[
+    PropSlot::Std(PropId::VolumeName),
+    PropSlot::Std(PropId::FileSystem),
+    PropSlot::Std(PropId::ClusterSize),
+    PropSlot::Std(PropId::SectorSize),
+    PropSlot::User("MFT Record Size"),
+    PropSlot::Std(PropId::HeadersSize),
+    PropSlot::Std(PropId::CTime),
+    PropSlot::Std(PropId::Id),
+];
+
 /// kArcProps. The "MFT Record Size" entry (kpidUserDefined) has no `PropId`; it is available via
 /// [`NtfsHandler::mft_record_size`].
-const K_ARC_PROPS: &[PropId] = &[
-    PropId::VolumeName,
-    PropId::FileSystem,
-    PropId::ClusterSize,
-    PropId::SectorSize,
-    PropId::HeadersSize,
-    PropId::CTime,
-    PropId::Id,
-];
+const K_ARC_PROPS: &[PropId] =
+    &[PropId::VolumeName, PropId::FileSystem, PropId::ClusterSize, PropId::SectorSize, PropId::HeadersSize, PropId::CTime, PropId::Id];
 
 /// CHandler + CDatabase.
 pub struct NtfsHandler {
@@ -1122,10 +1122,10 @@ impl NtfsHandler {
         let phy_size_max = h.phy_size_max();
         if file_size >= phy_size_max {
             let (a, b) = hdr.split_at_mut(512);
-            if let Ok(512) = stream.read_full_at(h.num_sectors << h.sector_size_log, &mut b[..512]) {
-                if a[..512] == b[..512] {
-                    self.phy_size = phy_size_max;
-                }
+            if let Ok(512) = stream.read_full_at(h.num_sectors << h.sector_size_log, &mut b[..512])
+                && a[..512] == b[..512]
+            {
+                self.phy_size = phy_size_max;
             }
         }
 
@@ -1139,8 +1139,7 @@ impl NtfsHandler {
         let mft_size;
         {
             let mut mft_rec = MftRec::new();
-            if !mft_rec.parse_rec(&mut rec0, h.sector_size_log, num_sectors_in_rec, 0, &mut self.reparse_data_vector, None)
-            {
+            if !mft_rec.parse_rec(&mut rec0, h.sector_size_log, num_sectors_in_rec, 0, &mut self.reparse_data_vector, None) {
                 return Err(SzError::NotArchive);
             }
             if !mft_rec.is_magic_file() {
@@ -1163,7 +1162,7 @@ impl NtfsHandler {
         if num_files > 1 << 30 {
             return Err(SzError::NotArchive);
         }
-        cb.set_total(mft_size);
+        cb.open_set_total(Some(num_files), Some(mft_size));
         // CObjectVector reserves pointers only; cap our reservation by what the file can hold.
         self.recs.reserve((num_files.min(file_size >> h.mft_record_size_log) as usize).min(1 << 20));
 
@@ -1173,7 +1172,7 @@ impl NtfsHandler {
         let mut pos64 = 0u64;
         loop {
             if (self.recs.len() & 0x3FFF) == 0 {
-                cb.set_completed(pos64)?;
+                cb.open_set_completed(Some(self.recs.len() as u64), Some(pos64))?;
             }
             let mut read_size = buf_size;
             let rem = mft_size - pos64;
@@ -1214,7 +1213,7 @@ impl NtfsHandler {
                 self.recs.push(rec);
                 off += rec_size;
                 if (self.recs.len() & 0x3FFF) == 0 {
-                    cb.set_completed(pos64)?;
+                    cb.open_set_completed(Some(self.recs.len() as u64), Some(pos64))?;
                 }
             }
         }
@@ -1331,7 +1330,7 @@ impl NtfsHandler {
                 self.items.push(item);
                 item.parent_host = (self.items.len() - 1) as i32;
                 if (self.items.len() & 0xFFFFF) == 0 {
-                    cb.check_break()?;
+                    cb.open_set_completed(Some(self.items.len() as u64), None)?;
                 }
                 let mut di = 0;
                 while di < rec.data_attrs.len() {
@@ -1343,6 +1342,9 @@ impl NtfsHandler {
                             self.there_are_alt_streams = true;
                             item.data_index = di as i32;
                             self.items.push(item);
+                            if (self.items.len() & 0xFFFFF) == 0 {
+                                cb.open_set_completed(Some(self.items.len() as u64), None)?;
+                            }
                         }
                     }
                     di = attr.next_attr_index;
@@ -1577,11 +1579,7 @@ impl InArchive for NtfsHandler {
             PropId::ShortName => {
                 if !item.is_alt_stream() {
                     let d = rec.find_dos_name(item.name_index as usize);
-                    if d >= 0 {
-                        PropValue::Str(u16_to_string(&rec.file_names[d as usize].name))
-                    } else {
-                        PropValue::Empty
-                    }
+                    if d >= 0 { PropValue::Str(u16_to_string(&rec.file_names[d as usize].name)) } else { PropValue::Empty }
                 } else {
                     PropValue::Empty
                 }
@@ -1698,6 +1696,24 @@ impl InArchive for NtfsHandler {
 
     fn archive_prop_ids(&self) -> &[PropId] {
         K_ARC_PROPS
+    }
+
+    fn user_archive_props(&self) -> Vec<(&'static str, PropValue)> {
+        vec![("MFT Record Size", PropValue::U32(self.mft_record_size()))]
+    }
+
+    fn archive_prop_layout(&self) -> Vec<PropSlot> {
+        ARC_LAYOUT.to_vec()
+    }
+
+    fn item_parent(&self, index: u32) -> Option<(u32, bool)> {
+        let (par, alt) = self.parent(index);
+        u32::try_from(par).ok().map(|p| (p, alt))
+    }
+
+    /// GetRawPropInfo: kpidNtReparse, kpidNtSecure.
+    fn raw_prop_ids(&self) -> &[PropId] {
+        &[PropId::NtReparse, PropId::NtSecure]
     }
 
     fn extract(&mut self, indices: Option<&[u32]>, test: bool, cb: &dyn ExtractCallback) -> Result<()> {

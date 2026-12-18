@@ -11,12 +11,7 @@ fn load() -> Vec<u8> {
         return std::fs::read(p).expect("read input");
     }
     let mut v = Vec::new();
-    for p in [
-        "/usr/bin/vim",
-        "/usr/bin/sqlite3",
-        "/usr/bin/dig",
-        "/usr/lib/dyld",
-    ] {
+    for p in ["/usr/bin/vim", "/usr/bin/sqlite3", "/usr/bin/dig", "/usr/lib/dyld"] {
         if let Ok(d) = std::fs::read(p) {
             v.extend(d);
         }
@@ -58,11 +53,7 @@ fn bench_filter(name: &str, data: &[u8], mut make: impl FnMut(bool) -> Box<dyn F
         run(&mut buf, &mut d)
     });
     assert!(buf == data, "{name}: round trip failed");
-    println!(
-        "{name:8} encode {:8.0} MB/s   decode {:8.0} MB/s",
-        mbps(data.len(), te),
-        mbps(data.len(), td)
-    );
+    println!("{name:8} encode {:8.0} MB/s   decode {:8.0} MB/s", mbps(data.len(), te), mbps(data.len(), td));
 }
 
 fn main() {
@@ -87,9 +78,7 @@ fn main() {
         let [m, c, j, r] = &mut s;
         let mut inp = &data[..];
         let t = Instant::now();
-        Bcj2Encoder::new()
-            .encode(&mut inp, m, c, j, r, Some(data.len() as u64), None)
-            .unwrap();
+        Bcj2Encoder::new().encode(&mut inp, m, c, j, r, Some(data.len() as u64), None).unwrap();
         t.elapsed().as_secs_f64()
     });
     let mut out = Vec::with_capacity(data.len());
@@ -97,23 +86,9 @@ fn main() {
         out.clear();
         let [mut a, mut b, mut c, mut e] = [&s[0][..], &s[1][..], &s[2][..], &s[3][..]];
         let t = Instant::now();
-        Bcj2Decoder::new()
-            .decode(
-                &mut a,
-                &mut b,
-                &mut c,
-                &mut e,
-                &mut out,
-                Some(data.len() as u64),
-                None,
-            )
-            .unwrap();
+        Bcj2Decoder::new().decode(&mut a, &mut b, &mut c, &mut e, &mut out, Some(data.len() as u64), None).unwrap();
         t.elapsed().as_secs_f64()
     });
     assert!(out == data);
-    println!(
-        "BCJ2     encode {:8.0} MB/s   decode {:8.0} MB/s",
-        mbps(data.len(), te),
-        mbps(data.len(), td)
-    );
+    println!("BCJ2     encode {:8.0} MB/s   decode {:8.0} MB/s", mbps(data.len(), te), mbps(data.len(), td));
 }

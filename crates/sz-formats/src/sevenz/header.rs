@@ -63,8 +63,5 @@ pub const K_AES: u64 = 0x6F10701;
 
 /// IsFilterMethod.
 pub fn is_filter_method(m: u64) -> bool {
-    matches!(
-        m,
-        K_DELTA | K_ARM64 | K_RISCV | K_BCJ | K_BCJ2 | K_PPC | K_IA64 | K_ARM | K_ARMT | K_SPARC | K_SWAP2 | K_SWAP4
-    )
+    matches!(m, K_DELTA | K_ARM64 | K_RISCV | K_BCJ | K_BCJ2 | K_PPC | K_IA64 | K_ARM | K_ARMT | K_SPARC | K_SWAP2 | K_SWAP4)
 }

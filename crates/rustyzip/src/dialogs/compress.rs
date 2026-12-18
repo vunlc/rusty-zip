@@ -31,6 +31,12 @@ const Y_OPT: f32 = 80.0;
 const ARC_FOLDER_OFFS: f32 = 40.0;
 const Y_PSW: f32 = Y_OPT + 64.0 + 8.0;
 
+/// "Create SFX archive" is enabled only when the console SFX module (7zCon.sfx) is installed
+/// next to the executable (RustyZip.app/Contents/MacOS/7zCon.sfx).
+fn sfx_module_available() -> bool {
+    crate::engine::sfx_module().is_some()
+}
+
 pub struct CompressDialog {
     pub win: DlgWin,
     pub sources: Vec<PathBuf>,
@@ -46,7 +52,6 @@ pub struct CompressDialog {
     parameters: String,
     update_mode: usize,
     path_mode: usize,
-    sfx: bool,
     shared: bool,
     delete_after: bool,
     password1: String,
@@ -76,12 +81,19 @@ fn path_mode_index(m: CompressPathMode) -> usize {
 }
 
 impl CompressDialog {
-    pub fn new(sources: Vec<PathBuf>, base_dir: PathBuf, info: &CompressInfo, formats: Vec<String>, default_format: Option<&str>) -> CompressDialog {
+    pub fn new(
+        sources: Vec<PathBuf>,
+        base_dir: PathBuf,
+        info: &CompressInfo,
+        formats: Vec<String>,
+        default_format: Option<&str>,
+    ) -> CompressDialog {
         let (xs, ys) = client(XC, YC);
         let mut formats = formats;
         formats.sort_by_key(|a| a.to_lowercase());
         let wanted = default_format.unwrap_or(&info.arc_type).to_string();
-        let format_sel = formats.iter().position(|f| f.eq_ignore_ascii_case(&wanted)).or_else(|| formats.iter().position(|f| f == "7z")).unwrap_or(0);
+        let format_sel =
+            formats.iter().position(|f| f.eq_ignore_ascii_case(&wanted)).or_else(|| formats.iter().position(|f| f == "7z")).unwrap_or(0);
         let fmt = formats.get(format_sel).cloned().unwrap_or_else(|| "7z".into());
         let mut params = CompressParams::new(SysInfo::detect(), &fmt, info.formats.clone());
         // Level from the last session (m_RegistryInfo.Level) if the format has no own level.
@@ -105,7 +117,6 @@ impl CompressDialog {
             parameters: String::new(),
             update_mode: update_mode_index(info.update_mode),
             path_mode: path_mode_index(info.path_mode),
-            sfx: false,
             shared: info.compress_shared,
             delete_after: info.delete_after,
             password1: String::new(),
@@ -141,6 +152,34 @@ impl CompressDialog {
         self.arc_name = self.params.rename_for_format(&self.arc_name, &prev, prev_sfx, &self.original_file_name);
     }
 
+    /// OnButtonSFX: SFX on -> the extension is replaced by kExeExt; off -> kExeExt is removed
+    /// and the format's extension is added back (SetArchiveName2(false)).
+    fn on_button_sfx(&mut self) {
+        if self.params.is_sfx() {
+            self.arc_name = compress_logic::sfx_file_name(&self.arc_name);
+        } else {
+            let name = compress_logic::strip_sfx_ext(&self.arc_name);
+            let cur = self.params.arc.clone();
+            self.arc_name = self.params.rename_for_format(&name, &cur, false, &self.original_file_name);
+        }
+    }
+
+    /// A click on "Create SFX archive" (screenshot automation).
+    pub fn click_sfx(&mut self, b: bool) {
+        if sfx_module_available() && self.params.sfx_enabled() {
+            self.params.on_sfx_changed(b);
+            self.on_button_sfx();
+        }
+    }
+
+    /// CheckSFXNameChange: a level / method change that disables SFX renames the archive.
+    fn check_sfx_name_change(&mut self, prev_sfx: bool) {
+        if prev_sfx != self.params.is_sfx() {
+            let cur = self.params.arc.clone();
+            self.arc_name = self.params.rename_for_format(&self.arc_name, &cur, prev_sfx, &self.original_file_name);
+        }
+    }
+
     /// OnOK: validation + request.
     fn on_ok(&mut self) -> Option<CompressRequest> {
         let p = &self.params;
@@ -148,7 +187,10 @@ impl CompressDialog {
         let enc_spec = p.get_encryption_method_spec();
         if is_zip {
             if !self.password1.is_ascii() {
-                self.msg = Some(MsgBox::error("RustyZip", "Use only English letters, numbers and special characters (!, #, $, ...) for password."));
+                self.msg = Some(MsgBox::error(
+                    "RustyZip",
+                    "Use only English letters, numbers and special characters (!, #, $, ...) for password.",
+                ));
                 return None;
             }
             if enc_spec.to_ascii_lowercase().starts_with("aes") && self.password1.len() > 99 {
@@ -227,7 +269,7 @@ impl CompressDialog {
                 2 => CompressPathMode::Absolute,
                 _ => CompressPathMode::Relative,
             },
-            create_sfx: p.is_sfx(),
+            create_sfx: sfx_module_available() && p.is_sfx(),
             compress_shared: self.shared,
             delete_after: self.delete_after,
             nt: self.nt.clone(),
@@ -282,7 +324,14 @@ impl CompressDialog {
             label(ui, dlu(o, M + ARC_FOLDER_OFFS, M, XC - ARC_FOLDER_OFFS, 8.0), &me.arc_dir.replace('&', "&&"), egui::Align::Min, true);
             label(ui, dlu(o, M, 12.0 + 8.0, ARC_FOLDER_OFFS, 8.0), "&Archive:", egui::Align::Min, true);
             let hist = me.history.clone();
-            if let Some(i) = combo_edit(ui, dlu(o, M + ARC_FOLDER_OFFS, 18.0, XC - BXS_DOTS - 12.0 - ARC_FOLDER_OFFS, 14.0), Id::new("arc_name"), &mut me.arc_name, &hist, true) {
+            if let Some(i) = combo_edit(
+                ui,
+                dlu(o, M + ARC_FOLDER_OFFS, 18.0, XC - BXS_DOTS - 12.0 - ARC_FOLDER_OFFS, 14.0),
+                Id::unique("arc_name"),
+                &mut me.arc_name,
+                &hist,
+                true,
+            ) {
                 let _ = i;
             }
             if button(ui, dlu(o, xs - M - BXS_DOTS, 16.0, BXS_DOTS, BYS), "...", true, false).clicked() {
@@ -290,37 +339,54 @@ impl CompressDialog {
             }
             // left column
             label(ui, dlu(o, M, 41.0, G0XS, 8.0), "Archive &format:", egui::Align::Min, true);
-            if let Some(i) = combo(ui, dlu(o, G1X, 39.0, G1XS, 14.0), Id::new("fmt"), &me.formats, Some(me.format_sel), true) {
+            if let Some(i) = combo(ui, dlu(o, G1X, 39.0, G1XS, 14.0), Id::unique("fmt"), &me.formats, Some(me.format_sel), true) {
                 action = Some(Action::Format(i));
             }
             let texts = |c: &compress_logic::Combo| c.items.iter().map(|x| x.0.clone()).collect::<Vec<_>>();
             label(ui, dlu(o, M, 62.0, G0XS, 8.0), "Compression &level:", egui::Align::Min, true);
-            if let Some(i) = combo(ui, dlu(o, G1X, 60.0, G1XS, 14.0), Id::new("lvl"), &texts(&p.level), p.level.sel, p.level.enabled()) {
+            if let Some(i) = combo(ui, dlu(o, G1X, 60.0, G1XS, 14.0), Id::unique("lvl"), &texts(&p.level), p.level.sel, p.level.enabled()) {
                 action = Some(Action::Level(i));
             }
             label(ui, dlu(o, M, 83.0, G0XS, 8.0), "Compression &method:", egui::Align::Min, true);
-            if let Some(i) = combo(ui, dlu(o, G1X, 81.0, G1XS, 14.0), Id::new("mth"), &texts(&p.method), p.method.sel, p.method.enabled()) {
+            if let Some(i) =
+                combo(ui, dlu(o, G1X, 81.0, G1XS, 14.0), Id::unique("mth"), &texts(&p.method), p.method.sel, p.method.enabled())
+            {
                 action = Some(Action::Method(i));
             }
             label(ui, dlu(o, M, 104.0, G0XS, 8.0), "&Dictionary size:", egui::Align::Min, true);
-            if let Some(i) = combo(ui, dlu(o, G1X, 102.0, G1XS, 14.0), Id::new("dict"), &texts(&p.dictionary), p.dictionary.sel, p.dictionary.enabled()) {
+            if let Some(i) = combo(
+                ui,
+                dlu(o, G1X, 102.0, G1XS, 14.0),
+                Id::unique("dict"),
+                &texts(&p.dictionary),
+                p.dictionary.sel,
+                p.dictionary.enabled(),
+            ) {
                 action = Some(Action::Dict(i));
             }
             label(ui, dlu(o, M, 125.0, G0XS, 8.0), if p.order_mode() { "&Model order:" } else { "&Word size:" }, egui::Align::Min, true);
-            if let Some(i) = combo(ui, dlu(o, G1X, 123.0, G1XS, 14.0), Id::new("order"), &texts(&p.order), p.order.sel, p.order.enabled()) {
+            if let Some(i) =
+                combo(ui, dlu(o, G1X, 123.0, G1XS, 14.0), Id::unique("order"), &texts(&p.order), p.order.sel, p.order.enabled())
+            {
                 action = Some(Action::Order(i));
             }
             label(ui, dlu(o, M, 146.0, G0XS, 8.0), "&Solid Block size:", egui::Align::Min, true);
-            if let Some(i) = combo(ui, dlu(o, G1X, 144.0, G1XS, 14.0), Id::new("solid"), &texts(&p.solid), p.solid.sel, p.solid.enabled()) {
+            if let Some(i) =
+                combo(ui, dlu(o, G1X, 144.0, G1XS, 14.0), Id::unique("solid"), &texts(&p.solid), p.solid.sel, p.solid.enabled())
+            {
                 action = Some(Action::Solid(i));
             }
             label(ui, dlu(o, M, 167.0, G0XS, 8.0), "Number of CPU &threads:", egui::Align::Min, true);
-            if let Some(i) = combo(ui, dlu(o, G1X, 165.0, G1XS - 40.0, 14.0), Id::new("thr"), &texts(&p.threads), p.threads.sel, p.threads.enabled()) {
+            if let Some(i) =
+                combo(ui, dlu(o, G1X, 165.0, G1XS - 40.0, 14.0), Id::unique("thr"), &texts(&p.threads), p.threads.sel, p.threads.enabled())
+            {
                 action = Some(Action::Threads(i));
             }
             value_text(ui, dlu(o, G1X + G1XS - 40.0, 167.0, 40.0, 8.0), &p.hw_threads_text, Align2::RIGHT_CENTER);
             label(ui, dlu(o, M, 184.0, G2XS, 8.0), "Memory usage for Compressing:", egui::Align::Min, true);
-            if let Some(i) = combo(ui, dlu(o, G3X, 188.0, G3XS, 14.0), Id::new("mem"), &texts(&p.mem_use), p.mem_use.sel, p.mem_use.enabled()) {
+            if let Some(i) =
+                combo(ui, dlu(o, G3X, 188.0, G3XS, 14.0), Id::unique("mem"), &texts(&p.mem_use), p.mem_use.sel, p.mem_use.enabled())
+            {
                 action = Some(Action::MemUse(i));
             }
             let (comp_mem, de_mem) = p.memory_usage_texts();
@@ -329,9 +395,9 @@ impl CompressDialog {
             value_text(ui, dlu(o, G3X, 208.0, G3XS, 8.0), &de_mem, Align2::RIGHT_CENTER);
             label(ui, dlu(o, M, 225.0, G_SIZE, 8.0), "Split to &volumes, bytes:", egui::Align::Min, true);
             let vols: Vec<String> = VOLUME_SIZES.iter().map(|s| s.to_string()).collect();
-            combo_edit(ui, dlu(o, M, 237.0, G_SIZE, 14.0), Id::new("vol"), &mut me.volumes, &vols, true);
+            combo_edit(ui, dlu(o, M, 237.0, G_SIZE, 14.0), Id::unique("vol"), &mut me.volumes, &vols, true);
             label(ui, dlu(o, M, 256.0, G_SIZE, 8.0), "Parameters:", egui::Align::Min, true);
-            text_edit(ui, dlu(o, M, 268.0, G_SIZE, 14.0), Id::new("params"), &mut me.parameters, false, true);
+            text_edit(ui, dlu(o, M, 268.0, G_SIZE, 14.0), Id::unique("params"), &mut me.parameters, false, true);
             if button(ui, dlu(o, M, 292.0, BXS, BYS), "Options", true, false).clicked() {
                 action = Some(Action::Options);
             }
@@ -340,17 +406,25 @@ impl CompressDialog {
             // right column
             label(ui, dlu(o, G4X, 41.0, 80.0, 8.0), "&Update mode:", egui::Align::Min, true);
             let ums: Vec<String> = UPDATE_MODES.iter().map(|s| s.to_string()).collect();
-            if let Some(i) = combo(ui, dlu(o, G4X + 84.0, 39.0, G4XS - 84.0, 14.0), Id::new("upd"), &ums, Some(me.update_mode), true) {
+            if let Some(i) = combo(ui, dlu(o, G4X + 84.0, 39.0, G4XS - 84.0, 14.0), Id::unique("upd"), &ums, Some(me.update_mode), true) {
                 me.update_mode = i;
             }
             label(ui, dlu(o, G4X, 61.0, 80.0, 8.0), "Path mode:", egui::Align::Min, true);
             let pms: Vec<String> = COMPRESS_PATH_MODES.iter().map(|s| s.to_string()).collect();
-            if let Some(i) = combo(ui, dlu(o, G4X + 84.0, 59.0, G4XS - 84.0, 14.0), Id::new("pm"), &pms, Some(me.path_mode), true) {
+            if let Some(i) = combo(ui, dlu(o, G4X + 84.0, 59.0, G4XS - 84.0, 14.0), Id::unique("pm"), &pms, Some(me.path_mode), true) {
                 me.path_mode = i;
             }
             group_box(ui, dlu(o, G4X, Y_OPT, G4XS, 64.0), "Options", true);
             let mut sfx = p.is_sfx();
-            if checkbox(ui, dlu(o, G4X2, Y_OPT + 14.0, G4XS2, 10.0), &mut sfx, "Create SF&X archive", p.sfx_enabled() && false).changed() {
+            if checkbox(
+                ui,
+                dlu(o, G4X2, Y_OPT + 14.0, G4XS2, 10.0),
+                &mut sfx,
+                "Create SF&X archive",
+                sfx_module_available() && p.sfx_enabled(),
+            )
+            .changed()
+            {
                 action = Some(Action::Sfx(sfx));
             }
             checkbox(ui, dlu(o, G4X2, Y_OPT + 30.0, G4XS2, 10.0), &mut me.shared, "Compress shared files", true);
@@ -359,17 +433,30 @@ impl CompressDialog {
             let enc = fi.encrypt();
             group_box(ui, dlu(o, G4X, Y_PSW, G4XS, 128.0), "Encryption", enc);
             label(ui, dlu(o, G4X2, Y_PSW + 14.0, G4XS2, 8.0), "Enter &password:", egui::Align::Min, enc);
-            text_edit(ui, dlu(o, G4X2, Y_PSW + 26.0, G4XS2, 14.0), Id::new("pw1"), &mut me.password1, !me.show_password, enc);
+            text_edit(ui, dlu(o, G4X2, Y_PSW + 26.0, G4XS2, 14.0), Id::unique("pw1"), &mut me.password1, !me.show_password, enc);
             if !me.show_password {
                 label(ui, dlu(o, G4X2, Y_PSW + 46.0, G4XS2, 8.0), "Reenter password:", egui::Align::Min, enc);
-                text_edit(ui, dlu(o, G4X2, Y_PSW + 58.0, G4XS2, 14.0), Id::new("pw2"), &mut me.password2, true, enc);
+                text_edit(ui, dlu(o, G4X2, Y_PSW + 58.0, G4XS2, 14.0), Id::unique("pw2"), &mut me.password2, true, enc);
             }
             checkbox(ui, dlu(o, G4X2, Y_PSW + 79.0, G4XS2, 10.0), &mut me.show_password, "Show Password", enc);
             label(ui, dlu(o, G4X2, Y_PSW + 95.0, 100.0, 8.0), "&Encryption method:", egui::Align::Min, enc);
-            if let Some(i) = combo(ui, dlu(o, G4X2 + 100.0, Y_PSW + 93.0, G4XS2 - 100.0, 14.0), Id::new("encm"), &texts(&p.encryption), p.encryption.sel, enc && p.encryption.enabled()) {
+            if let Some(i) = combo(
+                ui,
+                dlu(o, G4X2 + 100.0, Y_PSW + 93.0, G4XS2 - 100.0, 14.0),
+                Id::unique("encm"),
+                &texts(&p.encryption),
+                p.encryption.sel,
+                enc && p.encryption.enabled(),
+            ) {
                 action = Some(Action::Encryption(i));
             }
-            checkbox(ui, dlu(o, G4X2, Y_PSW + 111.0, G4XS2, 10.0), &mut me.encrypt_names, "Encrypt file &names", enc && fi.encrypt_file_names());
+            checkbox(
+                ui,
+                dlu(o, G4X2, Y_PSW + 111.0, G4XS2, 10.0),
+                &mut me.encrypt_names,
+                "Encrypt file &names",
+                enc && fi.encrypt_file_names(),
+            );
 
             // buttons
             let bx1 = xs - M - BXS;
@@ -387,10 +474,17 @@ impl CompressDialog {
         });
         self.win = win;
         if let Some(a) = action {
+            let prev_sfx = self.params.is_sfx();
             match a {
                 Action::Format(i) => self.change_format(i),
-                Action::Level(i) => self.params.on_level_changed(i),
-                Action::Method(i) => self.params.on_method_changed(i),
+                Action::Level(i) => {
+                    self.params.on_level_changed(i);
+                    self.check_sfx_name_change(prev_sfx);
+                }
+                Action::Method(i) => {
+                    self.params.on_method_changed(i);
+                    self.check_sfx_name_change(prev_sfx);
+                }
                 Action::Dict(i) => self.params.on_dictionary_changed(i),
                 Action::Order(i) => self.params.order.sel = Some(i),
                 Action::Solid(i) => self.params.solid.sel = Some(i),
@@ -399,14 +493,21 @@ impl CompressDialog {
                 }
                 Action::MemUse(i) => self.params.on_mem_use_changed(i),
                 Action::Encryption(i) => self.params.encryption.sel = Some(i),
-                Action::Sfx(b) => self.params.on_sfx_changed(b),
+                Action::Sfx(b) => {
+                    self.params.on_sfx_changed(b);
+                    self.on_button_sfx();
+                }
                 Action::Options => self.options = Some(OptionsDialog::new(self.nt.clone(), &self.params.arc)),
                 Action::Browse => {
                     let dir = self.final_archive_path().parent().map(|p| p.to_path_buf()).unwrap_or_else(|| self.base_dir.clone());
                     let fname = self.final_archive_path().file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                     if let Some(p) = rfd::FileDialog::new().set_directory(dir).set_file_name(fname).save_file() {
-                        self.arc_dir = format!("{}/", p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default().trim_end_matches('/'));
+                        self.arc_dir =
+                            format!("{}/", p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default().trim_end_matches('/'));
                         self.arc_name = p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                        if self.params.is_sfx() {
+                            self.arc_name = compress_logic::sfx_file_name(&self.arc_name);
+                        }
                     }
                 }
                 Action::Ok => {
@@ -521,7 +622,14 @@ impl OptionsDialog {
             checkbox(ui, dlu(o, nt_x, ty + 14.0, colon, 10.0), &mut me.prec_set, ":", !precs.is_empty());
             label(ui, dlu(o, nt_x + colon, ty + 14.0, nt_w - 76.0 - colon, 8.0), "Timestamp precision:", egui::Align::Min, me.prec_set);
             let names: Vec<String> = precs.iter().map(|&p| prec_name(p)).collect();
-            if let Some(i) = combo(ui, dlu(o, nt_x + nt_w - 76.0, ty + 12.0, 76.0, 14.0), Id::new("prec"), &names, Some(me.prec_sel), me.prec_set && !names.is_empty()) {
+            if let Some(i) = combo(
+                ui,
+                dlu(o, nt_x + nt_w - 76.0, ty + 12.0, 76.0, 14.0),
+                Id::unique("prec"),
+                &names,
+                Some(me.prec_sel),
+                me.prec_set && !names.is_empty(),
+            ) {
                 me.prec_sel = i;
             }
             checkbox(ui, dlu(o, nt_x, ty + 28.0, colon, 10.0), &mut me.m_set, ":", true);
@@ -531,8 +639,20 @@ impl OptionsDialog {
             checkbox(ui, dlu(o, nt_x, ty + 56.0, colon, 10.0), &mut me.a_set, ":", true);
             checkbox(ui, dlu(o, nt_x + colon, ty + 56.0, nt_w - colon, 10.0), &mut me.a_val, "Store last access time", me.a_set);
             checkbox(ui, dlu(o, nt_x, ty + 72.0, colon, 16.0), &mut me.z_set, ":", true);
-            checkbox_multiline(ui, dlu(o, nt_x + colon, ty + 72.0, nt_w - colon, 16.0), &mut me.z_val, "Set archive time to latest file time", me.z_set);
-            checkbox_multiline(ui, dlu(o, nt_x, ty + 92.0, nt_w, 16.0), &mut me.nt.preserve_atime, "Do not change source files last access time", true);
+            checkbox_multiline(
+                ui,
+                dlu(o, nt_x + colon, ty + 72.0, nt_w - colon, 16.0),
+                &mut me.z_val,
+                "Set archive time to latest file time",
+                me.z_set,
+            );
+            checkbox_multiline(
+                ui,
+                dlu(o, nt_x, ty + 92.0, nt_w, 16.0),
+                &mut me.nt.preserve_atime,
+                "Do not change source files last access time",
+                true,
+            );
             let bx1 = xs - M - BXS;
             let bx2 = bx1 - M - BXS;
             let bx3 = bx2 - M - BXS;

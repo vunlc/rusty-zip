@@ -5,16 +5,16 @@
 //! a single standard gzip member. With `mt=1` (or small inputs) the output is byte-identical to
 //! 7-Zip's.
 
-use super::stream_common::{copy_stream, ExtractProgress, PosReader, SingleMethodProps, SpillBuffer, SPILL_MEM_LIMIT};
+use super::stream_common::{ExtractProgress, PosReader, UpdateProgress, copy_stream, decode_for_open};
 use crate::common::crc::crc32_update;
-use crate::common::handler_out::HandlerTimeOptions;
+use crate::common::handler_out::{HandlerTimeOptions, SingleMethodProps};
 use crate::common::in_stream_with_crc::SequentialInStreamWithCrc;
 use std::io::Write;
 use sz_core::error::error_flags;
 use sz_core::time::prec;
 use sz_core::{
-    AskMode, Decoder, Encoder, ExtractCallback, FileTime, InArchive, InStreamRef, IsArcResult, OpResult, OpenCallback,
-    OutArchive, Progress, PropId, PropValue, Result, SzError, UpdateCallback, UpdateItem, WriteSeek,
+    AskMode, Decoder, Encoder, ExtractCallback, FileTime, InArchive, InStreamRef, IsArcResult, OpResult, OpenCallback, OutArchive,
+    Progress, PropId, PropValue, Result, SzError, UpdateCallback, UpdateItem, WriteSeek,
 };
 use sz_deflate::{DeflateDecoder, DeflateEncoder, DeflateProps};
 
@@ -40,8 +40,26 @@ mod extra_flags {
 const HOST_OS: u8 = 3;
 
 const HOST_OSES: [&str; 20] = [
-    "FAT", "AMIGA", "VMS", "Unix", "VM/CMS", "Atari", "HPFS", "Macintosh", "Z-System", "CP/M", "TOPS-20", "NTFS",
-    "SMS/QDOS", "Acorn", "VFAT", "MVS", "BeOS", "Tandem", "OS/400", "OS/X",
+    "FAT",
+    "AMIGA",
+    "VMS",
+    "Unix",
+    "VM/CMS",
+    "Atari",
+    "HPFS",
+    "Macintosh",
+    "Z-System",
+    "CP/M",
+    "TOPS-20",
+    "NTFS",
+    "SMS/QDOS",
+    "Acorn",
+    "VFAT",
+    "MVS",
+    "BeOS",
+    "Tandem",
+    "OS/400",
+    "OS/X",
 ];
 
 const NAME_MAX_LEN: usize = 1 << 12;
@@ -474,12 +492,7 @@ impl GzHandler {
                     return Err(SzError::InvalidArg(name));
                 }
                 let p = self.time_options.prec;
-                if p != u32::MAX
-                    && p != 0
-                    && p != prec::UNIX as u32
-                    && p != prec::HIGH_PREC as u32
-                    && p != prec::BASE as u32
-                {
+                if p != u32::MAX && p != 0 && p != prec::UNIX as u32 && p != prec::HIGH_PREC as u32 && p != prec::BASE as u32 {
                     return Err(SzError::InvalidArg(name));
                 }
                 continue;
@@ -490,16 +503,23 @@ impl GzHandler {
     }
 
     /// UpdateArchive (new data).
-    fn update_archive(&self, out: &mut dyn Write, mut unpack_size: u64, item: &mut GzItem, ui: &UpdateItem, cb: &dyn UpdateCallback) -> Result<()> {
+    fn update_archive(
+        &self,
+        out: &mut dyn Write,
+        mut unpack_size: u64,
+        item: &mut GzItem,
+        ui: &UpdateItem,
+        cb: &dyn UpdateCallback,
+    ) -> Result<()> {
         let Some(file_in) = cb.get_stream(0)? else {
             return Err(SzError::Other("S_FALSE: can't open the input file".into()));
         };
         // IStreamGetProps: size and mtime from the client item
         unpack_size = unpack_size.max(ui.size);
-        if self.time_options.write_mtime.val {
-            if let Some(t) = &ui.mtime {
-                item.time = filetime_to_unix32(t);
-            }
+        if self.time_options.write_mtime.val
+            && let Some(t) = &ui.mtime
+        {
+            item.time = filetime_to_unix32(t);
         }
         cb.set_total(unpack_size);
         cb.set_completed(0)?;
@@ -510,7 +530,7 @@ impl GzHandler {
         item.write_header(out)?;
 
         let threads = self.props.common.num_threads.max(1) as usize;
-        let progress = ExtractProgress { cb, in_base: 0, out_base: 0, in_size_is_main: true };
+        let progress = UpdateProgress { cb, in_base: 0, out_base: 0 };
         let (crc, size) = if threads > 1 && unpack_size > sz_deflate::DEFAULT_CHUNK_SIZE as u64 {
             let mut dp = DeflateProps::default();
             for (id, v) in self.props.coder_props() {
@@ -587,9 +607,7 @@ impl InArchive for GzHandler {
 
     fn item_property(&self, _index: u32, prop: PropId) -> Result<PropValue> {
         Ok(match prop {
-            PropId::Path if self.item.name_is_present() => {
-                PropValue::Str(String::from_utf8_lossy(&self.item.name).into_owned())
-            }
+            PropId::Path if self.item.name_is_present() => PropValue::Str(crate::common::utf_convert::utf8_to_unicode(&self.item.name)),
             // gzip specification: MTIME = 0 means no time stamp is available.
             PropId::MTime if self.item.time != 0 => PropValue::Time(FileTime::from_unix_secs(self.item.time as i64)),
             PropId::TimeType if self.item.time != 0 => PropValue::U32(1),
@@ -632,7 +650,7 @@ impl InArchive for GzHandler {
                 PropValue::U32(v)
             }
             PropId::Name if self.item.name_is_present() => {
-                PropValue::Str(format!("{}.gz", String::from_utf8_lossy(&self.item.name)))
+                PropValue::Str(format!("{}.gz", crate::common::utf_convert::utf8_to_unicode(&self.item.name)))
             }
             _ => PropValue::Empty,
         })
@@ -667,17 +685,23 @@ impl InArchive for GzHandler {
         cb.set_operation_result(0, res, false)
     }
 
-    /// Decodes the whole stream into memory / a temp file (see `stream_common`).
     fn item_stream(&mut self, index: u32) -> Result<Option<InStreamRef>> {
+        self.item_stream_with(index, &sz_core::NoOpenCallback)
+    }
+
+    /// Decodes the whole stream into memory / a temp file (see `stream_common`), reporting
+    /// the bytes to `cb`.
+    fn item_stream_with(&mut self, index: u32, cb: &dyn OpenCallback) -> Result<Option<InStreamRef>> {
         if index != 0 || self.stream.is_none() {
             return Ok(None);
         }
-        let mut sp = SpillBuffer::new(SPILL_MEM_LIMIT);
-        let r = self.decode_all(Some(&mut sp), &sz_core::NoOpenCallback)?;
+        let unpack = self.unpack_size_defined.then_some(self.unpack_size);
+        let pack = if self.pack_size_defined || self.stream.is_some() { Some(self.pack_size) } else { None };
+        let (r, s) = decode_for_open(cb, unpack, pack, |out, p| self.decode_all(Some(out), p))?;
         if r == OpResult::IsNotArc {
             return Ok(None);
         }
-        Ok(Some(sp.into_stream()?))
+        Ok(Some(s))
     }
 
     fn set_open_properties(&mut self, props: &[(String, PropValue)]) -> Result<()> {
@@ -694,11 +718,7 @@ impl OutArchive for GzHandler {
     fn file_time_type(&self) -> u32 {
         // GET_FileTimeType_NotDefined_for_GetFileTimeType == kWindows in 7-Zip 22+
         let not_defined = 0;
-        if if self.is_arc { self.item.time == 0 } else { !self.time_options.write_mtime.val } {
-            not_defined
-        } else {
-            1
-        }
+        if if self.is_arc { self.item.time == 0 } else { !self.time_options.write_mtime.val } { not_defined } else { 1 }
     }
 
     fn set_properties(&mut self, props: &[(String, PropValue)]) -> Result<()> {

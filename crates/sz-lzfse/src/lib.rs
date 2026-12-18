@@ -34,8 +34,8 @@ const NUM_LIT_STATES: usize = 1 << 10;
 const K_L_EXTRA: [u8; NUM_L_SYMBOLS] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 5, 8];
 const K_M_EXTRA: [u8; NUM_M_SYMBOLS] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 5, 8, 11];
 const K_D_EXTRA: [u8; NUM_D_SYMBOLS] = [
-    0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 8, 8, 8, 8,
-    9, 9, 9, 9, 10, 10, 10, 10, 11, 11, 11, 11, 12, 12, 12, 12, 13, 13, 13, 13, 14, 14, 14, 14, 15, 15, 15, 15,
+    0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 8, 8, 8, 8, 9, 9, 9, 9, 10, 10, 10, 10,
+    11, 11, 11, 11, 12, 12, 12, 12, 13, 13, 13, 13, 14, 14, 14, 14, 15, 15, 15, 15,
 ];
 
 fn data_err() -> SzError {
@@ -461,13 +461,7 @@ impl ByteSource for ReadSource<'_> {
 }
 
 /// Port of CDecoder::DecodeLzfse.
-fn decode_lzfse_block(
-    win: &mut Window,
-    src: &mut dyn ByteSource,
-    scratch: &mut Scratch,
-    mut unpack_size: u32,
-    version: u8,
-) -> Result<()> {
+fn decode_lzfse_block(win: &mut Window, src: &mut dyn ByteSource, scratch: &mut Scratch, mut unpack_size: u32, version: u8) -> Result<()> {
     if version == SIGNATURE_LZFSE_V1 {
         // 7-Zip: "we need examples to test LZFSE-V1 code"
         return Err(SzError::Unsupported("LZFSE-V1".into()));
@@ -485,12 +479,7 @@ fn decode_lzfse_block(
         return Err(data_err());
     }
     let v = get_u64(&temp, 8);
-    let mut lit_state = [
-        (v & 0x3FF) as u32,
-        ((v >> 10) & 0x3FF) as u32,
-        ((v >> 20) & 0x3FF) as u32,
-        ((v >> 30) & 0x3FF) as u32,
-    ];
+    let mut lit_state = [(v & 0x3FF) as u32, ((v >> 10) & 0x3FF) as u32, ((v >> 20) & 0x3FF) as u32, ((v >> 30) & 0x3FF) as u32];
     let lmd_payload_size = ((v >> 40) & 0xFFFFF) as u32;
     let lmd_bits = ((v >> 60) & 0xF) as i32 - 7;
     if lmd_bits > 0 {
@@ -510,10 +499,8 @@ fn decode_lzfse_block(
     // ---- frequency tables ----
     let mut freqs = [0u16; NUM_SYMBOLS];
     {
-        const NUM_BITS_TABLE: [u8; 32] =
-            [2, 3, 2, 5, 2, 3, 2, 8, 2, 3, 2, 5, 2, 3, 2, 14, 2, 3, 2, 5, 2, 3, 2, 8, 2, 3, 2, 5, 2, 3, 2, 14];
-        const VALUE_TABLE: [u8; 32] =
-            [0, 2, 1, 4, 0, 3, 1, 8, 0, 2, 1, 5, 0, 3, 1, 24, 0, 2, 1, 6, 0, 3, 1, 8, 0, 2, 1, 7, 0, 3, 1, 24];
+        const NUM_BITS_TABLE: [u8; 32] = [2, 3, 2, 5, 2, 3, 2, 8, 2, 3, 2, 5, 2, 3, 2, 14, 2, 3, 2, 5, 2, 3, 2, 8, 2, 3, 2, 5, 2, 3, 2, 14];
+        const VALUE_TABLE: [u8; 32] = [0, 2, 1, 4, 0, 3, 1, 8, 0, 2, 1, 5, 0, 3, 1, 24, 0, 2, 1, 6, 0, 3, 1, 8, 0, 2, 1, 7, 0, 3, 1, 24];
         // read the whole header at once (sizes are bounded: header_size <= 2^32, but valid
         // headers are < 1 KiB; read lazily in chunks to avoid huge allocations)
         let mut hdr = vec![0u8; (header_size as usize).min(4096)];
@@ -590,7 +577,7 @@ fn decode_lzfse_block(
         init_lit_table(freqs_lit, &mut lit_decoder);
         let mut inb = BitIn::new(buf, literal_bits).ok_or_else(data_err)?;
         let lits = &mut scratch.literals[..num_literals as usize];
-        for chunk in lits.chunks_exact_mut(4) {
+        for chunk in lits.as_chunks_mut::<4>().0 {
             if !inb.flush() {
                 return Err(data_err());
             }
@@ -739,10 +726,10 @@ impl LzfseDecoder {
         if source.pos != src.len() {
             return Err(data_err());
         }
-        if let Some(s) = out_size {
-            if win.total != s {
-                return Err(data_err());
-            }
+        if let Some(s) = out_size
+            && win.total != s
+        {
+            return Err(data_err());
         }
         Ok(())
     }
@@ -922,9 +909,7 @@ impl Decoder for LzfseDecoder {
         self.in_processed = source.processed;
         res?;
         w?;
-        if (!self.lzvn_mode && self.in_size.is_some_and(|s| s != self.in_processed))
-            || out_size.is_some_and(|s| s != total)
-        {
+        if (!self.lzvn_mode && self.in_size.is_some_and(|s| s != self.in_processed)) || out_size.is_some_and(|s| s != total) {
             return Err(data_err());
         }
         Ok(())

@@ -45,12 +45,12 @@ fn check_tar(path: &Path, dir: &Path) {
             if hard.is_some() {
                 continue;
             }
-            if let Ok(m) = std::fs::symlink_metadata(&fp) {
-                if m.is_file() {
-                    let want = std::fs::read(&fp).unwrap();
-                    assert_eq!(data[&i].len(), want.len(), "{p}");
-                    assert!(data[&i] == want, "{p} data differs");
-                }
+            if let Ok(m) = std::fs::symlink_metadata(&fp)
+                && m.is_file()
+            {
+                let want = std::fs::read(&fp).unwrap();
+                assert_eq!(data[&i].len(), want.len(), "{p}");
+                assert!(data[&i] == want, "{p} data differs");
             }
         }
     }
@@ -281,4 +281,56 @@ fn is_arc_signature() {
     let ai = sz_formats::tar::arc_info();
     assert_eq!(ai.name, "tar");
     assert_eq!(&h[257..262], ai.signatures[0]);
+}
+
+#[path = "names_common/mod.rs"]
+mod names;
+
+/// ustar header block for `name` (regular file of `size` bytes, or directory with `typeflag` '5').
+fn ustar_header(name: &[u8], size: usize, typeflag: u8) -> [u8; 512] {
+    let mut h = [0u8; 512];
+    h[..name.len()].copy_from_slice(name);
+    h[100..108].copy_from_slice(if typeflag == b'5' { b"0000755\0" } else { b"0000644\0" });
+    h[108..116].copy_from_slice(b"0000000\0");
+    h[116..124].copy_from_slice(b"0000000\0");
+    h[124..136].copy_from_slice(format!("{size:011o}\0").as_bytes());
+    h[136..148].copy_from_slice(b"14707362061\0");
+    h[156] = typeflag;
+    h[257..265].copy_from_slice(b"ustar\x0000");
+    h[148..156].copy_from_slice(b"        ");
+    let sum: u32 = h.iter().map(|&b| b as u32).sum();
+    h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    h
+}
+
+/// Names with invalid UTF-8 (bad lead byte, truncated sequence, encoded surrogate) are
+/// converted with ConvertUTF8ToUnicode, as 7zz does (listing and extracted names); the code page
+/// property doesn't change that on macOS (g_ForceToUTF8).
+#[test]
+fn invalid_utf8_names() {
+    let mut tar = Vec::new();
+    let names: [&[u8]; 4] = [b"caf\xE9.txt", b"ok\xE2\x82.txt", b"\xED\xA0\x80s.txt", b"good\xC3\xA9.txt"];
+    tar.extend_from_slice(&ustar_header(b"d\xFF/", 0, b'5'));
+    for n in names.iter().chain([&&b"d\xFF/f.txt"[..]]) {
+        tar.extend_from_slice(&ustar_header(n, 3, b'0'));
+        let mut blk = [0u8; 512];
+        blk[..3].copy_from_slice(b"hi\n");
+        tar.extend_from_slice(&blk);
+    }
+    tar.extend_from_slice(&[0u8; 1024]);
+    let dir = tmpdir();
+    let p = dir.path().join("names.tar");
+    std::fs::write(&p, &tar).unwrap();
+    let h = names::open(Box::new(TarHandler::new()), &p);
+    names::check_against_7zz(
+        h.as_ref(),
+        &p,
+        "tar",
+        &["d\u{EFFF}", "caf\u{EFE9}.txt", "ok\u{EFE2}\u{EF82}.txt", "\u{EFED}\u{EFA0}\u{EF80}s.txt", "good\u{E9}.txt", "d\u{EFFF}/f.txt"],
+    );
+    // a code page other than UTF-8 gives the same names
+    let mut h2 = TarHandler::new();
+    h2.set_open_properties(&[("cp".to_string(), PropValue::U32(1252))]).unwrap();
+    let h2 = names::open(Box::new(h2), &p);
+    assert_eq!(names::paths(h2.as_ref()), names::paths(h.as_ref()));
 }

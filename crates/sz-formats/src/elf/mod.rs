@@ -3,11 +3,11 @@
 
 pub(crate) mod prop_utils;
 
-use crate::mub::cont::{extract_ranges, ExtractInfo};
+use crate::mub::cont::{ExtractInfo, extract_ranges};
 use prop_utils::{astring_to_string, flags_pairs_to_string, flags_to_string, type_pair_to_string, type_to_string};
 use sz_core::error::error_flags;
 use sz_core::registry::arc_flags;
-use sz_core::{ArcInfo, ExtractCallback, InArchive, InStreamRef, OpResult, OpenCallback, PropId, PropValue, Result, SzError};
+use sz_core::{ArcInfo, ExtractCallback, InArchive, InStreamRef, OpResult, OpenCallback, PropId, PropSlot, PropValue, Result, SzError};
 
 fn get16(p: &[u8], be: bool) -> u16 {
     let a = [p[0], p[1]];
@@ -296,38 +296,210 @@ impl Section {
 
 /// g_Machines ("" = NULL entry).
 const MACHINES: &[&str] = &[
-    "None", "AT&T WE 32100", "SPARC", "Intel 386", "Motorola 68000", "Motorola 88000", "Intel 486",
-    "Intel i860", "MIPS", "IBM S/370", "MIPS RS3000 LE", "RS6000", "", "", "", "PA-RISC", "nCUBE",
-    "Fujitsu VPP500", "SPARC 32+", "Intel i960", "PowerPC", "PowerPC 64-bit", "IBM S/390", "SPU", "", "", "",
-    "", "", "", "", "", "", "", "", "", "NEX v800", "Fujitsu FR20", "TRW RH-32", "Motorola RCE", "ARM",
-    "Alpha-STD", "Hitachi SH", "SPARC-V9", "Siemens Tricore", "ARC", "H8/300", "H8/300H", "H8S", "H8/500",
-    "IA-64", "Stanford MIPS-X", "Motorola ColdFire", "M68HC12", "Fujitsu MMA", "Siemens PCP", "Sony nCPU",
-    "Denso NDR1", "Motorola StarCore", "Toyota ME16", "ST100", "Advanced Logic TinyJ", "AMD64", "Sony DSP",
-    "", "", "Siemens FX66", "ST9+", "ST7", "MC68HC16", "MC68HC11", "MC68HC08", "MC68HC05",
-    "Silicon Graphics SVx", "ST19", "Digital VAX", "Axis CRIS", "Infineon JAVELIN", "Element 14 FirePath",
-    "LSI ZSP", "MMIX", "HUANY", "SiTera Prism", "Atmel AVR", "Fujitsu FR30", "Mitsubishi D10V",
-    "Mitsubishi D30V", "NEC v850", "Mitsubishi M32R", "Matsushita MN10300", "Matsushita MN10200", "picoJava",
-    "OpenRISC", "ARC Tangent-A5", "Tensilica Xtensa", "Alphamosaic VideoCore", "Thompson MM GPP",
-    "National Semiconductor 32K", "Tenor Network TPC", "Trebia SNP 1000", "ST200", "Ubicom IP2xxx", "MAX",
-    "NS CompactRISC", "Fujitsu F2MC16", "TI msp430", "Blackfin (DSP)", "SE S1C33", "Sharp embedded",
-    "Arca RISC", "Unicore", "eXcess", "DXP", "Altera Nios II", "NS CRX", "Motorola XGATE",
-    "Infineon C16x/XC16x", "Renesas M16C", "Microchip Technology dsPIC30F", "Freescale CE", "Renesas M32C",
-    "", "", "", "", "", "", "", "", "", "", "Altium TSK3000", "Freescale RS08", "Analog Devices SHARC",
-    "Cyan Technology eCOG2", "Sunplus S+core7 RISC", "NJR 24-bit DSP", "Broadcom VideoCore III",
-    "Lattice FPGA", "SE C17", "TI TMS320C6000", "TI TMS320C2000", "TI TMS320C55x", "", "", "", "", "", "", "",
-    "", "", "", "", "", "", "", "", "", "", "STM 64bit VLIW Data Signal", "Cypress M8C", "Renesas R32C",
-    "NXP TriMedia", "Qualcomm Hexagon", "Intel 8051", "STMicroelectronics STxP7x", "Andes",
-    "Cyan Technology eCOG1X", "Dallas Semiconductor MAXQ30", "NJR 16-bit DSP", "M2000", "Cray NV2",
-    "Renesas RX", "Imagination Technologies META", "MCST Elbrus", "Cyan Technology eCOG16",
-    "National Semiconductor CR16", "Freescale ETPUnit", "Infineon SLE9X", "Intel L10M", "Intel K10M", "",
-    "ARM64", "", "Atmel AVR32", "STM8", "Tilera TILE64", "Tilera TILEPro", "Xilinx MicroBlaze", "NVIDIA CUDA",
-    "Tilera TILE-Gx", "CloudShield", "KIPO-KAIST Core-A 1st", "KIPO-KAIST Core-A 2nd",
-    "Synopsys ARCompact V2", "Open8", "Renesas RL78", "Broadcom VideoCore V", "Renesas 78KOR",
+    "None",
+    "AT&T WE 32100",
+    "SPARC",
+    "Intel 386",
+    "Motorola 68000",
+    "Motorola 88000",
+    "Intel 486",
+    "Intel i860",
+    "MIPS",
+    "IBM S/370",
+    "MIPS RS3000 LE",
+    "RS6000",
+    "",
+    "",
+    "",
+    "PA-RISC",
+    "nCUBE",
+    "Fujitsu VPP500",
+    "SPARC 32+",
+    "Intel i960",
+    "PowerPC",
+    "PowerPC 64-bit",
+    "IBM S/390",
+    "SPU",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "NEX v800",
+    "Fujitsu FR20",
+    "TRW RH-32",
+    "Motorola RCE",
+    "ARM",
+    "Alpha-STD",
+    "Hitachi SH",
+    "SPARC-V9",
+    "Siemens Tricore",
+    "ARC",
+    "H8/300",
+    "H8/300H",
+    "H8S",
+    "H8/500",
+    "IA-64",
+    "Stanford MIPS-X",
+    "Motorola ColdFire",
+    "M68HC12",
+    "Fujitsu MMA",
+    "Siemens PCP",
+    "Sony nCPU",
+    "Denso NDR1",
+    "Motorola StarCore",
+    "Toyota ME16",
+    "ST100",
+    "Advanced Logic TinyJ",
+    "AMD64",
+    "Sony DSP",
+    "",
+    "",
+    "Siemens FX66",
+    "ST9+",
+    "ST7",
+    "MC68HC16",
+    "MC68HC11",
+    "MC68HC08",
+    "MC68HC05",
+    "Silicon Graphics SVx",
+    "ST19",
+    "Digital VAX",
+    "Axis CRIS",
+    "Infineon JAVELIN",
+    "Element 14 FirePath",
+    "LSI ZSP",
+    "MMIX",
+    "HUANY",
+    "SiTera Prism",
+    "Atmel AVR",
+    "Fujitsu FR30",
+    "Mitsubishi D10V",
+    "Mitsubishi D30V",
+    "NEC v850",
+    "Mitsubishi M32R",
+    "Matsushita MN10300",
+    "Matsushita MN10200",
+    "picoJava",
+    "OpenRISC",
+    "ARC Tangent-A5",
+    "Tensilica Xtensa",
+    "Alphamosaic VideoCore",
+    "Thompson MM GPP",
+    "National Semiconductor 32K",
+    "Tenor Network TPC",
+    "Trebia SNP 1000",
+    "ST200",
+    "Ubicom IP2xxx",
+    "MAX",
+    "NS CompactRISC",
+    "Fujitsu F2MC16",
+    "TI msp430",
+    "Blackfin (DSP)",
+    "SE S1C33",
+    "Sharp embedded",
+    "Arca RISC",
+    "Unicore",
+    "eXcess",
+    "DXP",
+    "Altera Nios II",
+    "NS CRX",
+    "Motorola XGATE",
+    "Infineon C16x/XC16x",
+    "Renesas M16C",
+    "Microchip Technology dsPIC30F",
+    "Freescale CE",
+    "Renesas M32C",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "Altium TSK3000",
+    "Freescale RS08",
+    "Analog Devices SHARC",
+    "Cyan Technology eCOG2",
+    "Sunplus S+core7 RISC",
+    "NJR 24-bit DSP",
+    "Broadcom VideoCore III",
+    "Lattice FPGA",
+    "SE C17",
+    "TI TMS320C6000",
+    "TI TMS320C2000",
+    "TI TMS320C55x",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "STM 64bit VLIW Data Signal",
+    "Cypress M8C",
+    "Renesas R32C",
+    "NXP TriMedia",
+    "Qualcomm Hexagon",
+    "Intel 8051",
+    "STMicroelectronics STxP7x",
+    "Andes",
+    "Cyan Technology eCOG1X",
+    "Dallas Semiconductor MAXQ30",
+    "NJR 16-bit DSP",
+    "M2000",
+    "Cray NV2",
+    "Renesas RX",
+    "Imagination Technologies META",
+    "MCST Elbrus",
+    "Cyan Technology eCOG16",
+    "National Semiconductor CR16",
+    "Freescale ETPUnit",
+    "Infineon SLE9X",
+    "Intel L10M",
+    "Intel K10M",
+    "",
+    "ARM64",
+    "",
+    "Atmel AVR32",
+    "STM8",
+    "Tilera TILE64",
+    "Tilera TILEPro",
+    "Xilinx MicroBlaze",
+    "NVIDIA CUDA",
+    "Tilera TILE-Gx",
+    "CloudShield",
+    "KIPO-KAIST Core-A 1st",
+    "KIPO-KAIST Core-A 2nd",
+    "Synopsys ARCompact V2",
+    "Open8",
+    "Renesas RL78",
+    "Broadcom VideoCore V",
+    "Renesas 78KOR",
     "Freescale 56800EX",
 ];
 
-const MACHINE_PAIRS: &[(u32, &str)] =
-    &[(243, "RISC-V"), (258, "LoongArch"), (0x9026, "Alpha"), (0xbaab, "Xilinx MicroBlaze")];
+const MACHINE_PAIRS: &[(u32, &str)] = &[(243, "RISC-V"), (258, "LoongArch"), (0x9026, "Alpha"), (0xbaab, "Xilinx MicroBlaze")];
 
 const OS: &[(u32, &str)] = &[
     (0, "None"),
@@ -380,15 +552,8 @@ const TYPES: &[&str] = &["None", "Relocatable file", "Executable file", "Shared 
 
 const ITEM_PROPS: &[PropId] =
     &[PropId::Path, PropId::Size, PropId::VirtualSize, PropId::Offset, PropId::Va, PropId::Type, PropId::Characts];
-const ARC_PROPS: &[PropId] = &[
-    PropId::Cpu,
-    PropId::Bit64,
-    PropId::BigEndian,
-    PropId::HostOS,
-    PropId::Characts,
-    PropId::Comment,
-    PropId::HeadersSize,
-];
+const ARC_PROPS: &[PropId] =
+    &[PropId::Cpu, PropId::Bit64, PropId::BigEndian, PropId::HostOS, PropId::Characts, PropId::Comment, PropId::HeadersSize];
 
 /// Names of the user-defined item properties (kpidUserDefined + n) in kProps order:
 /// "Entry Size" (kpidEntrySize), "Link Section" (kpidLinkSection), "Info Section" (kpidInfoSection).
@@ -448,10 +613,10 @@ impl ElfHandler {
             return if show_null { PropValue::Str("NULL".into()) } else { PropValue::Empty };
         }
         let p = &self.names_data;
-        if offset < p.len() {
-            if let Some(end) = p[offset..].iter().position(|&c| c == 0) {
-                return PropValue::Str(astring_to_string(&p[offset..offset + end]));
-            }
+        if offset < p.len()
+            && let Some(end) = p[offset..].iter().position(|&c| c == 0)
+        {
+            return PropValue::Str(astring_to_string(&p[offset..offset + end]));
         }
         PropValue::Str("ERROR".into())
     }
@@ -717,6 +882,18 @@ impl InArchive for ElfHandler {
 
     fn archive_prop_ids(&self) -> &[PropId] {
         ARC_PROPS
+    }
+
+    fn user_archive_props(&self) -> Vec<(&'static str, PropValue)> {
+        ElfHandler::user_archive_props(self)
+    }
+
+    fn user_item_props(&self, index: u32) -> Vec<(&'static str, PropValue)> {
+        ElfHandler::user_item_props(self, index)
+    }
+
+    fn item_prop_layout(&self) -> Vec<PropSlot> {
+        ITEM_PROPS.iter().map(|&p| PropSlot::Std(p)).chain(USER_ITEM_PROP_NAMES.iter().map(|&n| PropSlot::User(n))).collect()
     }
 
     fn extract(&mut self, indices: Option<&[u32]>, test: bool, cb: &dyn ExtractCallback) -> Result<()> {

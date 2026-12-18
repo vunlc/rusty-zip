@@ -50,9 +50,6 @@ impl ViewMode {
             _ => ViewMode::Details,
         }
     }
-    pub fn index(self) -> usize {
-        self as usize
-    }
 }
 
 /// Window placement (kPositionValueName / CWindowInfo).
@@ -71,16 +68,7 @@ pub struct WindowInfo {
 
 impl Default for WindowInfo {
     fn default() -> Self {
-        WindowInfo {
-            x: -1.0,
-            y: -1.0,
-            width: 900.0,
-            height: 600.0,
-            maximized: false,
-            num_panels: 1,
-            current_panel: 0,
-            split_pos: 0.5,
-        }
+        WindowInfo { x: -1.0, y: -1.0, width: 900.0, height: 600.0, maximized: false, num_panels: 1, current_panel: 0, split_pos: 0.5 }
     }
 }
 
@@ -106,6 +94,10 @@ pub struct FmOptions {
     pub viewer: String,
     pub editor: String,
     pub diff: String,
+    /// The version control folder (registry value `7vc` of the File Manager,
+    /// ReadReg_VerCtrlPath). Like 7-Zip it has no UI: set it in settings.json. Together with
+    /// `diff` it shows the hidden "Ver ..." File menu commands (ver_ctrl.rs).
+    pub ver_ctrl_path: String,
 }
 
 impl Default for FmOptions {
@@ -126,6 +118,7 @@ impl Default for FmOptions {
             viewer: String::new(),
             editor: String::new(),
             diff: String::new(),
+            ver_ctrl_path: String::new(),
         }
     }
 }
@@ -215,6 +208,8 @@ pub struct Settings {
     /// Panel paths (kPanelPathValueName + index).
     pub panel_paths: Vec<String>,
     pub list_modes: Vec<ViewMode>,
+    /// Flat view inside archives per panel (ReadFlatView / SaveFlatView: _flatModeForArc).
+    pub flat_views: Vec<bool>,
     /// Column settings per folder type id.
     pub columns: BTreeMap<String, ListViewInfo>,
     pub toolbars: ToolbarOptions,
@@ -227,7 +222,6 @@ pub struct Settings {
     pub extract: ExtractInfo,
     pub timestamp_level: i32,
     pub auto_refresh: bool,
-    pub flat_view: bool,
 }
 
 impl Default for Settings {
@@ -236,6 +230,7 @@ impl Default for Settings {
             window: WindowInfo::default(),
             panel_paths: Vec::new(),
             list_modes: vec![ViewMode::Details, ViewMode::Details],
+            flat_views: vec![false, false],
             columns: BTreeMap::new(),
             toolbars: ToolbarOptions::default(),
             favorites: vec![String::new(); 10],
@@ -246,7 +241,6 @@ impl Default for Settings {
             extract: ExtractInfo::default(),
             timestamp_level: crate::format::TS_LEVEL_MIN,
             auto_refresh: true,
-            flat_view: false,
         }
     }
 }
@@ -256,10 +250,7 @@ pub const MAX_FOLDER_HISTORY: usize = 100;
 
 impl Settings {
     pub fn path() -> PathBuf {
-        dirs::data_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("RustyZip")
-            .join("settings.json")
+        dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("RustyZip").join("settings.json")
     }
 
     pub fn load() -> Settings {
@@ -267,10 +258,7 @@ impl Settings {
     }
 
     pub fn load_from(path: &std::path::Path) -> Settings {
-        let mut s: Settings = std::fs::read(path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let mut s: Settings = std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         s.favorites.resize(10, String::new());
         s
     }
@@ -332,11 +320,7 @@ mod tests {
         assert_eq!(s.folder_history, vec!["/a/", "/b/"]);
         s.columns.insert(
             "FSFolder".into(),
-            ListViewInfo {
-                columns: vec![ColumnInfo { prop: 4, visible: true, width: 200.0 }],
-                sort_prop: Some(7),
-                ascending: false,
-            },
+            ListViewInfo { columns: vec![ColumnInfo { prop: 4, visible: true, width: 200.0 }], sort_prop: Some(7), ascending: false },
         );
         s.compress.formats.push(FormatOptions { format: "7z".into(), level: 9, ..Default::default() });
         let p = std::env::temp_dir().join(format!("rustyzip-settings-{}.json", std::process::id()));

@@ -33,12 +33,7 @@ pub fn run_7zz(args: &[&str], cwd: Option<&Path>) -> String {
     }
     let out = c.output().expect("run 7zz");
     if !out.status.success() {
-        panic!(
-            "7zz {:?} failed: {}\n{}",
-            args,
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
+        panic!("7zz {:?} failed: {}\n{}", args, String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     }
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
@@ -90,9 +85,41 @@ pub enum DataKind {
 }
 
 const WORDS: &[&str] = &[
-    "the", "quick", "brown", "fox", "jumps", "over", "lazy", "dog", "archive", "compression", "seven", "zip",
-    "rust", "port", "stream", "header", "block", "dictionary", "match", "literal", "length", "distance",
-    "huffman", "entropy", "window", "buffer", "file", "folder", "\n", ", ", ". ", "data", "and", "of", "to",
+    "the",
+    "quick",
+    "brown",
+    "fox",
+    "jumps",
+    "over",
+    "lazy",
+    "dog",
+    "archive",
+    "compression",
+    "seven",
+    "zip",
+    "rust",
+    "port",
+    "stream",
+    "header",
+    "block",
+    "dictionary",
+    "match",
+    "literal",
+    "length",
+    "distance",
+    "huffman",
+    "entropy",
+    "window",
+    "buffer",
+    "file",
+    "folder",
+    "\n",
+    ", ",
+    ". ",
+    "data",
+    "and",
+    "of",
+    "to",
 ];
 
 pub fn gen_data(kind: DataKind, len: usize, seed: u64) -> Vec<u8> {
@@ -208,10 +235,8 @@ pub fn diff_trees(a: &Path, b: &Path) -> Vec<String> {
     for rel in la {
         let pa = a.join(&rel);
         let pb = b.join(&rel);
-        if pa.is_file() {
-            if std::fs::read(&pa).ok() != std::fs::read(&pb).ok() {
-                diffs.push(format!("content differs: {}", rel.display()));
-            }
+        if pa.is_file() && std::fs::read(&pa).ok() != std::fs::read(&pb).ok() {
+            diffs.push(format!("content differs: {}", rel.display()));
         }
     }
     diffs

@@ -33,6 +33,8 @@ pub struct ProgressData {
     pub completed: u64,
     pub files_done: u64,
     pub files_total: u64,
+    /// CProgressSync::_filesProgressMode.
+    pub files_progress_mode: bool,
     pub in_size: u64,
     pub out_size: u64,
     pub current_file: String,
@@ -49,6 +51,7 @@ impl Default for ProgressData {
             completed: 0,
             files_done: 0,
             files_total: u64::MAX,
+            files_progress_mode: false,
             in_size: u64::MAX,
             out_size: u64::MAX,
             current_file: String::new(),
@@ -177,6 +180,9 @@ impl OpUi for ProgressShared {
             d.files_total = total;
         });
     }
+    fn set_files_progress_mode(&self, files_mode: bool) {
+        self.with(|d| d.files_progress_mode = files_mode);
+    }
     fn set_ratio_info(&self, in_size: u64, out_size: u64) {
         self.with(|d| {
             d.in_size = in_size;
@@ -231,7 +237,25 @@ impl OpUi for ProgressShared {
 pub enum JobOutput {
     None,
     Hash(HashResult),
+    /// An opened archive folder (open jobs).
+    Folder(crate::folder::SendFolder),
 }
+
+static CONTEXT: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
+
+/// Registers the UI context used by jobs started outside of a frame (panel opens).
+pub fn set_context(ctx: &egui::Context) {
+    let _ = CONTEXT.set(ctx.clone());
+}
+
+/// The registered UI context (a detached one in tests).
+pub fn context() -> egui::Context {
+    CONTEXT.get().cloned().unwrap_or_default()
+}
+
+/// CProgressDialog::WaitMode: the window appears only when the operation takes longer than
+/// this (kCreateDelay), or when it asks a question.
+pub const WAIT_MODE_DELAY: Duration = Duration::from_millis(500);
 
 /// What to do after a job finished.
 #[derive(Debug, Clone)]
@@ -243,6 +267,10 @@ pub enum JobFollowUp {
     /// Delete the given source paths (Add with "Delete files after compression" is done by the
     /// engine; this is for FS move fallbacks).
     Nothing,
+    /// An archive was opened for panel `panel` (see `Panel::finish_open`).
+    OpenArchive { panel: usize, kind: crate::panel::OpenKind },
+    /// Reload the panels and focus / select `name` in panel `panel` (rename, create folder).
+    RefreshFocus { panel: usize, name: String },
 }
 
 /// A running operation.
@@ -257,6 +285,11 @@ pub struct Job {
     pub background: bool,
     /// Message shown when nothing failed, e.g. "There are no errors" for Test.
     pub ok_message: Option<String>,
+    /// CProgressDialog::WaitMode: no window for the first [`WAIT_MODE_DELAY`]; the main window
+    /// is blocked meanwhile.
+    pub wait_mode: bool,
+    /// The dialog closes when the job ends and the caller reports errors itself (open).
+    pub auto_close: bool,
 }
 
 impl Job {
@@ -282,7 +315,18 @@ impl Job {
                 ctx2.request_repaint();
             })
             .ok();
-        Job { shared, compressing, follow_up, handle, result, background: false, ok_message: None }
+        Job { shared, compressing, follow_up, handle, result, background: false, ok_message: None, wait_mode: false, auto_close: false }
+    }
+
+    /// Cancels the operation and waits (up to `timeout`) for the worker to clean up
+    /// (partial archives are deleted by the engine on abort).
+    pub fn cancel_and_wait(&mut self, timeout: Duration) {
+        self.shared.cancel();
+        let start = Instant::now();
+        while !self.is_finished() && start.elapsed() < timeout {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = self.take_result();
     }
 
     pub fn is_finished(&self) -> bool {
@@ -292,10 +336,10 @@ impl Job {
     /// Takes the result once finished.
     pub fn take_result(&mut self) -> Option<Result<JobOutput>> {
         let r = self.result.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if r.is_some() {
-            if let Some(h) = self.handle.take() {
-                let _ = h.join();
-            }
+        if r.is_some()
+            && let Some(h) = self.handle.take()
+        {
+            let _ = h.join();
         }
         r
     }

@@ -58,7 +58,13 @@ fn guid_braced(g: &[u8; 16]) -> String {
     // inverse of ParseFromFormatedHexString
     let mut order = [0usize; 16];
     for (pos, o) in order.iter_mut().enumerate() {
-        *o = if pos < 4 { pos ^ 3 } else if pos < 8 { pos ^ 1 } else { pos };
+        *o = if pos < 4 {
+            pos ^ 3
+        } else if pos < 8 {
+            pos ^ 1
+        } else {
+            pos
+        };
     }
     let h: Vec<String> = order.iter().map(|&i| format!("{:02X}", g[i])).collect();
     format!("{{{}-{}-{}-{}-{}}}", h[0..4].concat(), h[4..6].concat(), h[6..8].concat(), h[8..10].concat(), h[10..16].concat())
@@ -70,11 +76,8 @@ fn build_vhdx(s: &Spec) -> Vec<u8> {
     let is_diff = s.parent.is_some();
     let chunk_ratio = 1usize << (20 + 3 + 9 - s.block_log);
     let num_blocks = s.virt_size.div_ceil(block as u64) as usize;
-    let total_entries = if is_diff {
-        num_blocks.div_ceil(chunk_ratio) * (chunk_ratio + 1)
-    } else {
-        num_blocks + (num_blocks - 1) / chunk_ratio
-    };
+    let total_entries =
+        if is_diff { num_blocks.div_ceil(chunk_ratio) * (chunk_ratio + 1) } else { num_blocks + (num_blocks - 1) / chunk_ratio };
     let mut f = vec![0u8; 3 * MB];
     // file identifier
     f[..8].copy_from_slice(b"vhdxfile");
@@ -291,6 +294,8 @@ fn dynamic_image() {
     assert_eq!(prop_str(h.as_ref(), 0, PropId::Extension).as_deref(), Some("mbr"));
     assert_eq!(prop_str(h.as_ref(), 0, PropId::Path), None);
     assert_eq!(h.archive_property(PropId::Method).unwrap(), PropValue::Str("dynamic".into()));
+    assert_eq!(h.user_archive_props(), vec![("Parent", PropValue::Empty)]);
+    assert_eq!(check_prop_layouts(h.as_ref(), Some(0)).0, ["Parent"]);
     let (data, res) = extract(h.as_mut(), None);
     assert_eq!(res.get(&0), Some(&OpResult::Ok));
     assert!(data[&0] == expect);
@@ -370,6 +375,12 @@ fn differencing_image() {
     let mut h = open_path(vhdx::arc_info().create, &path).unwrap();
     assert_eq!(h.archive_property(PropId::Method).unwrap(), PropValue::Str("Differencing -> dynamic".into()));
     assert_eq!(h.archive_property(PropId::NumVolumes).unwrap(), PropValue::U32(2));
+    let user = h.user_archive_props();
+    assert_eq!(user.iter().map(|(n, _)| *n).collect::<Vec<_>>(), ["Parent"]);
+    assert!(matches!(&user[0].1, PropValue::Str(s) if s.contains("parent.vhdx")), "{user:?}");
+    if have_7zz() {
+        assert_eq!(user[0].1.as_str(), slt_7zz(&path, "VHDX").arc.get("Parent").map(String::as_str));
+    }
     let (data, res) = extract(h.as_mut(), None);
     assert_eq!(res.get(&0), Some(&OpResult::Ok));
     assert!(data[&0] == expect);
@@ -400,4 +411,35 @@ fn corrupt_headers() {
     let h = open_mem(vhdx::arc_info().create, img2).unwrap();
     let e = h.archive_property(PropId::Error).unwrap();
     assert_eq!(e.as_str(), Some("Region tables mismatch\nIncorrect region table"));
+}
+
+#[path = "dfvfs_common/mod.rs"]
+mod dfvfs;
+
+/// Real-world images from dfVFS (tests/fixtures/vhdx/README.md): a qemu dynamic disk and a
+/// Windows differencing disk with its fixed parent (2 MiB blocks, 4 KiB physical sectors).
+#[test]
+fn dfvfs_images_match_7zz() {
+    let create: Create = vhdx::arc_info().create;
+    let dir = scratch("vhdx-dfvfs");
+    let ext2 = dfvfs::unpack("vhdx", "ext2.vhdx", dir.path());
+    let h = dfvfs::check_against_7zz(create, &ext2, "VHDX", &[]);
+    assert_eq!(h.item_property(0, PropId::Size).unwrap(), PropValue::U64(4 << 20));
+
+    let parent = dfvfs::unpack("vhdx", "fat-parent.vhdx", dir.path());
+    dfvfs::check_against_7zz(create, &parent, "VHDX", &[]);
+    let diff = dfvfs::unpack("vhdx", "fat-differential.vhdx", dir.path());
+    let h = dfvfs::check_against_7zz(create, &diff, "VHDX", &[]);
+    assert_eq!(h.archive_property(PropId::NumVolumes).unwrap(), PropValue::U32(2));
+
+    // the differencing image without its parent: data can't be read (7zz agrees)
+    let alone = scratch("vhdx-dfvfs-alone");
+    let diff2 = alone.path().join("fat-differential.vhdx");
+    std::fs::copy(&diff, &diff2).unwrap();
+    let mut h = open_path(create, &diff2).unwrap();
+    assert!(!all_ok(&test_all(h.as_mut())));
+    if have_7zz() {
+        let (ok, _) = sz_testutil::try_7zz(&["t", "-tVHDX", diff2.to_str().unwrap()], None);
+        assert!(!ok);
+    }
 }

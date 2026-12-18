@@ -4,15 +4,15 @@
 //! archive error / warning flags, and item path helpers (CArc::GetItem*).
 
 use crate::default_name::get_default_name2;
-use crate::load_codecs::{ext_info, find_extension, Codecs};
-use crate::set_properties::{convert_properties, Property};
+use crate::load_codecs::{Codecs, ext_info, find_extension};
+use crate::set_properties::{Property, convert_properties};
 use crate::ui::OpenUi;
 use crate::wildcard::{extract_file_name_from_path, split_path_to_parts};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc as StdArc, Mutex};
 use sz_core::error::error_flags;
-use sz_core::registry::{arc_flags, IsArcResult};
+use sz_core::registry::{IsArcResult, arc_flags};
 use sz_core::stream::{FileInStream, MemInStream, SubInStream};
 use sz_core::time::prec;
 use sz_core::{ArcInfo, FileTime, InArchive, InStreamRef, OpenCallback, Progress, PropId, PropValue, Result, SzError};
@@ -125,11 +125,11 @@ fn parse_type_params(s: &str, t: &mut OpenType) -> bool {
         }
         return true;
     }
-    if let Some(rest) = s.strip_prefix('s') {
-        if let Some(v) = parse_complex_size(rest) {
-            t.max_start_offset = Some(v);
-            return true;
-        }
+    if let Some(rest) = s.strip_prefix('s')
+        && let Some(v) = parse_complex_size(rest)
+    {
+        t.max_start_offset = Some(v);
+        return true;
     }
     false
 }
@@ -174,6 +174,9 @@ fn parse_type(codecs: &Codecs, s: &str) -> Option<OpenType> {
 pub fn parse_open_types(codecs: &Codecs, s: &str) -> Option<Vec<OpenType>> {
     let mut types = Vec::new();
     let mut is_hash = false;
+    if s.is_empty() {
+        return Some(types);
+    }
     for name in s.split('.') {
         if name.is_empty() {
             return None;
@@ -346,7 +349,7 @@ fn read_error_flags(v: Result<PropValue>) -> (u32, bool) {
 }
 
 impl Arc {
-    pub fn info<'c>(&self, codecs: &'c Codecs) -> &'static ArcInfo {
+    pub fn info(&self, codecs: &Codecs) -> &'static ArcInfo {
         let _ = codecs;
         codecs.formats[self.format_index]
     }
@@ -426,15 +429,15 @@ impl Arc {
         match self.archive.item_property(index, PropId::MTime)? {
             PropValue::Time(t) => {
                 let mut t = crate::prop_id_utils::normalize_time(t);
-                if t.prec == 0 {
-                    if let Ok(PropValue::U32(v)) = self.archive.item_property(index, PropId::TimeType) {
-                        t.prec = match v {
-                            0 => prec::HUNDRED_NS,
-                            1 => prec::UNIX,
-                            2 => prec::DOS,
-                            x => x as u8,
-                        };
-                    }
+                if t.prec == 0
+                    && let Ok(PropValue::U32(v)) = self.archive.item_property(index, PropId::TimeType)
+                {
+                    t.prec = match v {
+                        0 => prec::HUNDRED_NS,
+                        1 => prec::UNIX,
+                        2 => prec::DOS,
+                        x => x as u8,
+                    };
                 }
                 Ok(Some(t))
             }
@@ -452,13 +455,29 @@ impl Arc {
         if self.ask_alt_stream {
             item.is_alt_stream = self.is_item_alt_stream(index)?;
         }
-        if write_to_alt_stream_if_colon || item.is_alt_stream {
-            if let Some(colon) = find_alt_stream_colon_in_path(&item.path) {
-                item.main_path.truncate(colon);
-                item.alt_stream_name = item.path[colon + 1..].to_string();
-                item.main_is_dir = colon == 0 || item.path.as_bytes()[colon - 1] == b'/';
-                item.is_alt_stream = true;
+        let mut need_find_alt_stream = false;
+        if item.is_alt_stream {
+            need_find_alt_stream = true;
+            // GetRawProps->GetParent: parentType == NParentType::kAltStream
+            if let Some((parent, true)) = self.archive.item_parent(index) {
+                match self.archive.item_property(index, PropId::Name)? {
+                    PropValue::Str(s) => item.alt_stream_name = s,
+                    PropValue::Empty => {}
+                    _ => return Err(SzError::Other("E_FAIL".into())),
+                }
+                need_find_alt_stream = false;
+                item.parent_index = Some(parent);
+                item.main_path = self.get_item_path2(parent)?;
+                item.main_is_dir = self.is_item_dir(parent)?;
             }
+        }
+        if (write_to_alt_stream_if_colon || need_find_alt_stream)
+            && let Some(colon) = find_alt_stream_colon_in_path(&item.path)
+        {
+            item.main_path.truncate(colon);
+            item.alt_stream_name = item.path[colon + 1..].to_string();
+            item.main_is_dir = colon == 0 || item.path.as_bytes()[colon - 1] == b'/';
+            item.is_alt_stream = true;
         }
         item.path_parts = split_path_to_parts(&item.main_path);
         Ok(item)
@@ -612,12 +631,13 @@ impl<'a> OpenCallbackImp<'a> {
     }
 }
 
+/// IProgress of COpenCallbackImp: handlers report open progress through
+/// IArchiveOpenCallback (`open_set_total` / `open_set_completed`); a plain SetTotal is ignored
+/// and a plain SetCompleted only checks for a break, as in ArchiveOpenCallback.cpp.
 impl Progress for OpenCallbackImp<'_> {
-    fn set_total(&self, total: u64) {
-        let _ = self.ui.open_set_total(None, Some(total));
-    }
-    fn set_completed(&self, completed: u64) -> Result<()> {
-        self.ui.open_set_completed(None, Some(completed + self.offset.load(Ordering::Relaxed)))
+    fn set_total(&self, _total: u64) {}
+    fn set_completed(&self, _completed: u64) -> Result<()> {
+        self.ui.open_check_break()
     }
     fn add_completed(&self, _delta: u64) -> Result<()> {
         self.ui.open_check_break()
@@ -628,6 +648,23 @@ impl Progress for OpenCallbackImp<'_> {
 }
 
 impl OpenCallback for OpenCallbackImp<'_> {
+    /// COpenCallbackImp::SetTotal -> Callback->Open_SetTotal(files, bytes).
+    fn open_set_total(&self, files: Option<u64>, bytes: Option<u64>) {
+        // CArchiveOpenCallback_Offset::SetTotal ignores the totals of a handler opened at an offset.
+        if self.offset.load(Ordering::Relaxed) == 0 {
+            let _ = self.ui.open_set_total(files, bytes);
+        }
+    }
+
+    /// COpenCallbackImp::SetCompleted -> Callback->Open_SetCompleted(files, bytes). While the
+    /// archive is searched at an offset, the bytes are relative to the whole file
+    /// (CArchiveOpenCallback_Offset).
+    fn open_set_completed(&self, files: Option<u64>, bytes: Option<u64>) -> Result<()> {
+        let off = self.offset.load(Ordering::Relaxed);
+        let bytes = if off != 0 { Some(off + bytes.unwrap_or(0)) } else { bytes };
+        self.ui.open_set_completed(files, bytes)
+    }
+
     fn password(&self) -> Result<String> {
         if let Some(p) = self.password.lock().unwrap().clone() {
             self.password_was_asked.store(true, Ordering::Relaxed);
@@ -879,7 +916,10 @@ impl ArchiveLink {
             if main_subfile >= arc.archive.num_items() {
                 break;
             }
-            let sub_stream = match arc.archive.item_stream(main_subfile) {
+            // IInArchiveGetStream::GetStream; handlers that must decode the item first report
+            // the bytes through the open callback and stop on a break.
+            let sub_stream = match arc.archive.item_stream_with(main_subfile, cb) {
+                Err(SzError::Aborted) => return Err(SzError::Aborted),
                 Ok(Some(s)) => s,
                 _ => break,
             };
@@ -920,6 +960,39 @@ pub fn open_archive(path: &Path, opts: &OpenOptions, ui: &dyn OpenUi) -> Result<
     let p = path.to_string_lossy().into_owned();
     match link.open(&p, opts, ui) {
         Ok(()) => Ok(link),
+        Err(SzError::NotArchive) if link.password_was_asked => Err(SzError::WrongPassword),
+        Err(e) => Err(e),
+    }
+}
+
+/// FileManager CPanel::OpenItemAsArchive (IInArchiveGetStream path): opens item `index` of
+/// the top archive of `parent` as a nested archive, reading it through the handler's item
+/// stream. Handlers that decode the item before returning the stream (gz, bz2, xz, 7z ...)
+/// report the bytes to `ui` (`open_set_total` / `open_set_completed`) and stop with
+/// `Err(Aborted)` when `ui` breaks. Returns `Err(Unsupported)` if the handler can't give a
+/// seekable stream for the item; the caller then extracts the item to a temporary folder
+/// (like 7-Zip's GUI) and opens that file with [`open_archive`].
+pub fn open_item_as_archive(parent: &mut ArchiveLink, index: u32, opts: &OpenOptions, ui: &dyn OpenUi) -> Result<ArchiveLink> {
+    let item_path = parent.item_path(index)?;
+    let mtime = parent.top().get_item_mtime(index)?;
+    let stream = {
+        let cb = OpenCallbackImp::new(ui, PathBuf::new(), item_path.clone(), parent.password.clone());
+        cb.sub_archive_mode.store(true, Ordering::Relaxed);
+        parent.archive_mut().item_stream_with(index, &cb)?
+    }
+    .ok_or_else(|| SzError::Unsupported("the archive handler has no stream for this item".into()))?;
+    let mut op = opts.clone();
+    op.stream = Some(stream);
+    op.std_in_mode = false;
+    let mut link = ArchiveLink::new(opts.codecs.clone());
+    match link.open(&item_path, &op, ui) {
+        Ok(()) => {
+            if let Some(top) = link.arcs.first_mut() {
+                top.subfile_index = Some(index);
+                top.mtime = mtime;
+            }
+            Ok(link)
+        }
         Err(SzError::NotArchive) if link.password_was_asked => Err(SzError::WrongPassword),
         Err(e) => Err(e),
     }
@@ -1028,13 +1101,15 @@ fn open_stream(
         let (mut is_zip, mut is_rar) = (false, false);
         {
             let b = extension.as_bytes();
-            if let Some(&c) = b.first() {
-                if matches!(c, b'z' | b'Z' | b'r' | b'R') && b.len() > 1 && b[1..].iter().all(u8::is_ascii_digit) {
-                    if c == b'z' || c == b'Z' {
-                        is_zip = true;
-                    } else {
-                        is_rar = true;
-                    }
+            if let Some(&c) = b.first()
+                && matches!(c, b'z' | b'Z' | b'r' | b'R')
+                && b.len() > 1
+                && b[1..].iter().all(u8::is_ascii_digit)
+            {
+                if c == b'z' || c == b'Z' {
+                    is_zip = true;
+                } else {
+                    is_rar = true;
                 }
             }
         }
@@ -1081,11 +1156,11 @@ fn open_stream(
                     return Ok(Err(non_open));
                 }
                 for slot in slots.iter_mut().take(num_finded) {
-                    if let Some(idx) = *slot {
-                        if codecs.formats[idx].has_flag(arc_flags::BACKWARD_OPEN) {
-                            order2.push(idx);
-                            *slot = None;
-                        }
+                    if let Some(idx) = *slot
+                        && codecs.formats[idx].has_flag(arc_flags::BACKWARD_OPEN)
+                    {
+                        order2.push(idx);
+                        *slot = None;
                     }
                 }
                 // MakeCheckOrder(NULL, 0) and MakeCheckOrder(data)
@@ -1113,10 +1188,10 @@ fn open_stream(
         if order.len() >= 2 {
             let i_iso = order.iter().position(|&i| codecs.formats[i].name.eq_ignore_ascii_case("iso"));
             let i_udf = order.iter().position(|&i| codecs.formats[i].name.eq_ignore_ascii_case("udf"));
-            if let (Some(a), Some(b)) = (i_iso, i_udf) {
-                if b > a {
-                    order.swap(a, b);
-                }
+            if let (Some(a), Some(b)) = (i_iso, i_udf)
+                && b > a
+            {
+                order.swap(a, b);
             }
         }
         num_main_types = num_finded;
@@ -1128,8 +1203,7 @@ fn open_stream(
     // ---------- OPEN main type by extension ----------
     if mode.can_return_arc {
         let num_check = if format_index.is_some() { num_main_types } else { order.len() };
-        for i in 0..num_check {
-            let fi = order[i];
+        for (i, &fi) in order.iter().enumerate().take(num_check) {
             let ai = codecs.formats[fi];
             let mut exact_only = false;
             if i >= num_main_types {
@@ -1138,7 +1212,7 @@ fn open_stream(
                 }
                 exact_only = true;
             }
-            cb.set_total(file_size);
+            cb.open_set_total(None, Some(file_size));
             let mut arc = new_arc(codecs, fi, path, &stream, file_size, props)?;
             let limit = if !exact_only && search_marker_in_handler { Some(max_start_offset) } else { Some(0) };
             let ok = try_open(&mut arc, stream.clone(), limit, cb)?;
@@ -1200,13 +1274,15 @@ fn open_stream(
         }
     }
 
-    if format_index.is_some() && !mode.can_return_parser {
+    if let Some(format_index) = format_index
+        && !mode.can_return_parser
+    {
         if let Some(m) = mode.max_start_offset {
             if m == 0 {
                 return Ok(Err(non_open));
             }
         } else {
-            let ai = codecs.formats[format_index.unwrap()];
+            let ai = codecs.formats[format_index];
             if find_extension(ai, &extension).is_some() && ai.has_flag(arc_flags::FIND_SIGNATURE) && search_marker_in_handler {
                 return Ok(Err(non_open));
             }
@@ -1275,7 +1351,7 @@ fn open_stream(
         }
         for &fi in &sorted {
             let ai = codecs.formats[fi];
-            cb.set_total(file_size);
+            cb.open_set_total(None, Some(file_size));
             let mut arc = new_arc(codecs, fi, path, &stream, file_size, props)?;
             let ok = try_open(&mut arc, stream.clone(), Some(0), cb)?;
             if !ok {
@@ -1461,10 +1537,10 @@ fn finish_open(codecs: &Codecs, mut arc: Arc) -> OpenAttempt {
 /// Sets the archive file mtime (CArc::MTime) from the file system (used for items without
 /// a modification time).
 pub fn set_arc_mtime_from_file(arc: &mut Arc, path: &Path) {
-    if let Ok(md) = std::fs::metadata(path) {
-        if let Ok(t) = md.modified() {
-            arc.mtime = Some(FileTime::from_system(t));
-        }
+    if let Ok(md) = std::fs::metadata(path)
+        && let Ok(t) = md.modified()
+    {
+        arc.mtime = Some(FileTime::from_system(t));
     }
 }
 

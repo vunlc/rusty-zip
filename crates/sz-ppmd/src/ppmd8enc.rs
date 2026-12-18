@@ -3,7 +3,7 @@
 
 use crate::common::*;
 use crate::ppmd8::*;
-use crate::ppmd8dec::{correct_sum_range, K_BOT, K_TOP};
+use crate::ppmd8dec::{K_BOT, K_TOP, correct_sum_range};
 
 /// Range encoder state of CPpmd8 (Range, Low).
 #[derive(Clone, Copy, Debug)]

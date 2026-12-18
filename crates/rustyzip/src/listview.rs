@@ -108,7 +108,7 @@ fn row_name(panel: &Panel, row: usize) -> String {
 pub fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, icons: &mut Icons, focused: bool, full_row: bool, show_grid: bool) -> ListOutput {
     let mut out = ListOutput::default();
     let inner = crate::widgets::list_frame(ui, rect);
-    let id = Id::new(("listview", panel as *const Panel as usize));
+    let id = Id::unique(("listview", panel as *const Panel as usize));
     let mode = panel.view_mode;
 
     // Files dropped from Finder.
@@ -118,11 +118,8 @@ pub fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, icons: &mut Icons, focus
         out.dropped = dropped;
     }
 
-    let body_rect = if mode == ViewMode::Details {
-        Rect::from_min_max(pos2(inner.min.x, inner.min.y + HEADER_H), inner.max)
-    } else {
-        inner
-    };
+    let body_rect =
+        if mode == ViewMode::Details { Rect::from_min_max(pos2(inner.min.x, inner.min.y + HEADER_H), inner.max) } else { inner };
 
     // ---- body ----
     let visible_cols = panel.visible_columns();
@@ -220,10 +217,10 @@ pub fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, icons: &mut Icons, focus
             }
         };
 
-        if let Some(r) = scroll_to {
-            if r < n {
-                ui.scroll_to_rect(cell_rect(r, origin), None);
-            }
+        if let Some(r) = scroll_to
+            && r < n
+        {
+            ui.scroll_to_rect(cell_rect(r, origin), None);
         }
 
         let sel_fill = if focused { SEL_BG } else { SEL_BG_INACTIVE };
@@ -255,14 +252,20 @@ pub fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, icons: &mut Icons, focus
                     let name_w = visible_cols.first().map(|&c| panel.columns[c].width).unwrap_or(160.0);
                     let icon = Rect::from_min_size(pos2(cell.min.x + 4.0, cell.center().y - 8.0), vec2(16.0, 16.0));
                     let tw = painter.layout_no_wrap(name.clone(), font.clone(), TEXT).size().x;
-                    let label = Rect::from_min_max(pos2(icon.max.x + 2.0, cell.min.y), pos2((icon.max.x + 6.0 + tw).min(cell.min.x + name_w - 1.0), cell.max.y));
+                    let label = Rect::from_min_max(
+                        pos2(icon.max.x + 2.0, cell.min.y),
+                        pos2((icon.max.x + 6.0 + tw).min(cell.min.x + name_w - 1.0), cell.max.y),
+                    );
                     let hit = if full_row { cell } else { Rect::from_min_max(cell.min, pos2(label.max.x, cell.max.y)) };
                     (icon, label, hit)
                 }
                 ViewMode::SmallIcons | ViewMode::List => {
                     let icon = Rect::from_min_size(pos2(cell.min.x + 2.0, cell.center().y - 8.0), vec2(16.0, 16.0));
                     let tw = painter.layout_no_wrap(name.clone(), font.clone(), TEXT).size().x;
-                    let label = Rect::from_min_max(pos2(icon.max.x + 2.0, cell.min.y), pos2((icon.max.x + 6.0 + tw).min(cell.max.x - 4.0), cell.max.y));
+                    let label = Rect::from_min_max(
+                        pos2(icon.max.x + 2.0, cell.min.y),
+                        pos2((icon.max.x + 6.0 + tw).min(cell.max.x - 4.0), cell.max.y),
+                    );
                     (icon, label, Rect::from_min_max(cell.min, label.max))
                 }
                 ViewMode::LargeIcons => {
@@ -278,7 +281,9 @@ pub fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, icons: &mut Icons, focus
             // Background
             let bg_rect = match mode {
                 ViewMode::Details if full_row => cell,
-                ViewMode::Details | ViewMode::SmallIcons | ViewMode::List => label_rect.expand2(vec2(1.0, 0.0)).union(icon_rect.expand(1.0)),
+                ViewMode::Details | ViewMode::SmallIcons | ViewMode::List => {
+                    label_rect.expand2(vec2(1.0, 0.0)).union(icon_rect.expand(1.0))
+                }
                 ViewMode::LargeIcons => hit_rect,
             };
             if selected {
@@ -323,28 +328,34 @@ pub fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, icons: &mut Icons, focus
                 }
             }
             // Other columns (Details)
-            if mode == ViewMode::Details {
-                if let Some(item) = panel.item_of_row(row) {
-                    let mut x = cell.min.x;
-                    for (k, &c) in visible_cols.iter().enumerate() {
-                        let col = &panel.columns[c];
-                        let w = col.width;
-                        if k > 0 && x < vis.max.x && x + w > vis.min.x {
-                            let text = panel.cell_text(item, col.prop);
-                            if !text.is_empty() {
-                                let r = Rect::from_min_size(pos2(x, cell.min.y), vec2(w, ROW_H));
-                                let right = format::is_right_aligned(col.prop, &panel.item_prop(item, col.prop));
-                                let text = elide(&painter, &text, w - 12.0);
-                                let (pos, align) = if right {
-                                    (pos2(r.max.x - 6.0, r.center().y), Align2::RIGHT_CENTER)
-                                } else {
-                                    (pos2(r.min.x + 6.0, r.center().y), Align2::LEFT_CENTER)
-                                };
-                                painter.with_clip_rect(r.shrink2(vec2(2.0, 0.0)).intersect(ui.clip_rect())).text(pos, align, text, font.clone(), TEXT);
-                            }
+            if mode == ViewMode::Details
+                && let Some(item) = panel.item_of_row(row)
+            {
+                let mut x = cell.min.x;
+                for (k, &c) in visible_cols.iter().enumerate() {
+                    let col = &panel.columns[c];
+                    let w = col.width;
+                    if k > 0 && x < vis.max.x && x + w > vis.min.x {
+                        let text = panel.cell_text(item, col.prop);
+                        if !text.is_empty() {
+                            let r = Rect::from_min_size(pos2(x, cell.min.y), vec2(w, ROW_H));
+                            let right = format::is_right_aligned(Panel::col_format_prop(col.prop), &panel.item_col(item, col.prop));
+                            let text = elide(&painter, &text, w - 12.0);
+                            let (pos, align) = if right {
+                                (pos2(r.max.x - 6.0, r.center().y), Align2::RIGHT_CENTER)
+                            } else {
+                                (pos2(r.min.x + 6.0, r.center().y), Align2::LEFT_CENTER)
+                            };
+                            painter.with_clip_rect(r.shrink2(vec2(2.0, 0.0)).intersect(ui.clip_rect())).text(
+                                pos,
+                                align,
+                                text,
+                                font.clone(),
+                                TEXT,
+                            );
                         }
-                        x += w;
                     }
+                    x += w;
                 }
             }
             // Inline rename editor (label edit)
@@ -353,7 +364,10 @@ pub fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, icons: &mut Icons, focus
                     ViewMode::LargeIcons => label_rect.with_max_y(label_rect.min.y + 18.0),
                     ViewMode::Details => {
                         let name_w = visible_cols.first().map(|&c| panel.columns[c].width).unwrap_or(160.0);
-                        Rect::from_min_max(pos2(label_rect.min.x, cell.min.y), pos2((cell.min.x + name_w).max(label_rect.min.x + 120.0), cell.max.y))
+                        Rect::from_min_max(
+                            pos2(label_rect.min.x, cell.min.y),
+                            pos2((cell.min.x + name_w).max(label_rect.min.x + 120.0), cell.max.y),
+                        )
                     }
                     _ => Rect::from_min_max(pos2(label_rect.min.x, cell.min.y), pos2(cell.max.x.max(label_rect.min.x + 150.0), cell.max.y)),
                 };
@@ -435,10 +449,11 @@ pub fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, icons: &mut Icons, focus
             selection_changed = true;
         }
         // Rubber band selection from empty space.
-        if bg_resp.drag_started() && hit_row.is_none() {
-            if let Some(p) = pointer.press_origin() {
-                panel.lv.band_start = Some(p - origin.to_vec2());
-            }
+        if bg_resp.drag_started()
+            && hit_row.is_none()
+            && let Some(p) = pointer.press_origin()
+        {
+            panel.lv.band_start = Some(p - origin.to_vec2());
         }
         if let Some(start) = panel.lv.band_start {
             if pointer.primary_down() {
@@ -463,7 +478,11 @@ pub fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, icons: &mut Icons, focus
                         };
                         if let Some(item) = panel.item_of_row(row) {
                             let inside = r.intersects(band);
-                            panel.selected[item] = if inside { !base.get(item).copied().unwrap_or(false) || !modifiers.command } else { base.get(item).copied().unwrap_or(false) };
+                            panel.selected[item] = if inside {
+                                !base.get(item).copied().unwrap_or(false) || !modifiers.command
+                            } else {
+                                base.get(item).copied().unwrap_or(false)
+                            };
                             if inside && !modifiers.command {
                                 panel.selected[item] = true;
                             }
@@ -482,7 +501,7 @@ pub fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, icons: &mut Icons, focus
         bg_resp
     });
 
-    let scroll_x = sa.state.offset().x;
+    let scroll_x = sa.state.clamped_offset().x;
     let body_resp = sa.inner;
     {
         let lv = panel_lv_mut(panel);
@@ -511,10 +530,6 @@ pub fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, icons: &mut Icons, focus
     out
 }
 
-fn panel_lv(panel: &Panel) -> &ListViewState {
-    &panel.lv
-}
-
 fn panel_lv_mut(panel: &mut Panel) -> &mut ListViewState {
     &mut panel.lv
 }
@@ -527,7 +542,7 @@ fn header(ui: &mut Ui, rect: Rect, panel: &mut Panel, scroll_x: f32, id: Id) -> 
     let hdr_resp = ui.interact(rect, id.with("hdr"), Sense::click());
     let visible = panel.visible_columns();
     let mut x = rect.min.x - scroll_x;
-    let mut sort_click: Option<PropId> = None;
+    let mut sort_click: Option<crate::folder::ColKey> = None;
     let mut resize: Option<(usize, f32)> = None;
     let mut col_rects = Vec::new();
     for &c in &visible {
@@ -558,13 +573,25 @@ fn header(ui: &mut Ui, rect: Rect, panel: &mut Panel, scroll_x: f32, id: Id) -> 
             painter.rect_stroke(r, 0.0, Stroke::new(1.0, HEADER_HOT_BORDER), StrokeKind::Inside);
         }
         painter.vline(r.max.x - 0.5, r.y_range(), Stroke::new(1.0, HEADER_SEP));
-        let label = col.prop.name();
-        let right = format::is_size_prop(col.prop) || matches!(col.prop, PropId::NumSubDirs | PropId::NumSubFiles);
+        let label = panel.col_name(col.prop);
+        let right = col.prop.std().is_some_and(|p| format::is_size_prop(p) || matches!(p, PropId::NumSubDirs | PropId::NumSubFiles));
         let tclip = r.shrink2(vec2(4.0, 0.0));
         if right {
-            painter.with_clip_rect(tclip.intersect(rect)).text(pos2(r.max.x - 6.0, r.center().y + 1.0), Align2::RIGHT_CENTER, label, font(), TEXT);
+            painter.with_clip_rect(tclip.intersect(rect)).text(
+                pos2(r.max.x - 6.0, r.center().y + 1.0),
+                Align2::RIGHT_CENTER,
+                label,
+                font(),
+                TEXT,
+            );
         } else {
-            painter.with_clip_rect(tclip.intersect(rect)).text(pos2(r.min.x + 6.0, r.center().y + 1.0), Align2::LEFT_CENTER, label, font(), TEXT);
+            painter.with_clip_rect(tclip.intersect(rect)).text(
+                pos2(r.min.x + 6.0, r.center().y + 1.0),
+                Align2::LEFT_CENTER,
+                label,
+                font(),
+                TEXT,
+            );
         }
         if panel.sort == Some(col.prop) {
             // Windows 10 header: small chevron at the top center.
@@ -578,10 +605,13 @@ fn header(ui: &mut Ui, rect: Rect, panel: &mut Panel, scroll_x: f32, id: Id) -> 
             };
             painter.line(pts.to_vec(), Stroke::new(1.0, col_arrow));
         }
-        if resp.drag_started() && !grip_resp.dragged() && !grip_resp.hovered() && c != 0 {
-            if let Some(p) = resp.interact_pointer_pos() {
-                panel.lv.col_drag = Some((c, p.x - r.min.x));
-            }
+        if resp.drag_started()
+            && !grip_resp.dragged()
+            && !grip_resp.hovered()
+            && c != 0
+            && let Some(p) = resp.interact_pointer_pos()
+        {
+            panel.lv.col_drag = Some((c, p.x - r.min.x));
         }
         if resp.clicked() && dragging_col.is_none() {
             sort_click = Some(col.prop);
@@ -594,7 +624,13 @@ fn header(ui: &mut Ui, rect: Rect, panel: &mut Panel, scroll_x: f32, id: Id) -> 
             let w = panel.columns[c].width;
             let ghost = Rect::from_min_size(pos2(p.x - grab, rect.min.y), vec2(w, HEADER_H));
             painter.rect_filled(ghost, 0.0, Color32::from_rgba_unmultiplied(0x99, 0xD1, 0xFF, 120));
-            painter.text(pos2(ghost.min.x + 6.0, ghost.center().y), Align2::LEFT_CENTER, panel.columns[c].prop.name(), font(), TEXT);
+            painter.text(
+                pos2(ghost.min.x + 6.0, ghost.center().y),
+                Align2::LEFT_CENTER,
+                panel.col_name(panel.columns[c].prop),
+                font(),
+                TEXT,
+            );
             ui.ctx().request_repaint();
             if !pointer.primary_down() {
                 // Drop: find target position by pointer x
@@ -692,16 +728,15 @@ pub fn nav_target(panel: &Panel, key: egui::Key) -> Option<usize> {
         egui::Key::ArrowRight if horz_step > 0 => (cur + horz_step).min(n - 1),
         egui::Key::Home => 0,
         egui::Key::End => n - 1,
-        egui::Key::PageUp => cur.saturating_sub(lv.page_rows.max(1).saturating_sub(1).max(1) * if mode == ViewMode::Details { 1 } else { vert_step }),
-        egui::Key::PageDown => (cur + lv.page_rows.max(1).saturating_sub(1).max(1) * if mode == ViewMode::Details { 1 } else { vert_step }).min(n - 1),
+        egui::Key::PageUp => {
+            cur.saturating_sub(lv.page_rows.max(1).saturating_sub(1).max(1) * if mode == ViewMode::Details { 1 } else { vert_step })
+        }
+        egui::Key::PageDown => {
+            (cur + lv.page_rows.max(1).saturating_sub(1).max(1) * if mode == ViewMode::Details { 1 } else { vert_step }).min(n - 1)
+        }
         _ => return None,
     };
     if panel.focused_row.is_none() { Some(0) } else { Some(t) }
-}
-
-#[allow(dead_code)]
-pub fn row_at(panel: &Panel, _p: Pos2) -> Option<usize> {
-    panel.focused_row
 }
 
 #[cfg(test)]

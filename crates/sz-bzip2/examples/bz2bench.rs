@@ -16,8 +16,7 @@ fn main() {
     let t = Instant::now();
     if mode == "c" {
         let mut e = BZip2Encoder::new();
-        e.set_props(&[(CoderPropId::Level, PropValue::U32(level)), (CoderPropId::NumThreads, PropValue::U32(threads))])
-            .unwrap();
+        e.set_props(&[(CoderPropId::Level, PropValue::U32(level)), (CoderPropId::NumThreads, PropValue::U32(threads))]).unwrap();
         e.encode(&mut inp as &mut dyn Read, &mut out, None, None).unwrap();
     } else {
         let mut d = BZip2Decoder::new();

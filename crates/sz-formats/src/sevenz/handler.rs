@@ -1,12 +1,13 @@
 //! Port of 7z2606-src/CPP/7zip/Archive/7z/7zHandler.{h,cpp} and 7zProperties.cpp: the
 //! IInArchive side of the 7z handler (open, properties, extract).
 
-use super::decode::DecodeParams;
-use super::extract::{extract, ExtractEnv};
+use super::decode::{DecodeParams, FolderDecoder};
+use super::extract::{ExtractEnv, extract};
 use super::handler_out::OutHandler;
 use super::header::*;
 use super::input::{CryptoVars, InArchive as Reader};
 use super::item::{DbEx, NUM_NO_INDEX};
+use std::io::{self, Write};
 use std::sync::Arc;
 use sz_core::error::error_flags;
 use sz_core::stream::{InStreamRef, MultiInStream};
@@ -80,7 +81,9 @@ impl SevenZHandler {
         let mut src: Vec<u64> = self.db.arc_info.file_info_pop_ids.clone();
         src.retain(|&x| x != nid::EMPTY_STREAM && x != nid::EMPTY_FILE);
         let mut dest: Vec<u64> = Vec::new();
-        for id in [nid::NAME, nid::ANTI, nid::SIZE, nid::PACK_INFO, nid::CTIME, nid::MTIME, nid::ATIME, nid::WIN_ATTRIB, nid::CRC, nid::COMMENT] {
+        for id in
+            [nid::NAME, nid::ANTI, nid::SIZE, nid::PACK_INFO, nid::CTIME, nid::MTIME, nid::ATIME, nid::WIN_ATTRIB, nid::CRC, nid::COMMENT]
+        {
             if let Some(p) = src.iter().position(|&x| x == id) {
                 dest.push(id);
                 src.remove(p);
@@ -136,17 +139,17 @@ impl SevenZHandler {
     fn open_impl(&mut self, stream: InStreamRef, max_check_start: Option<u64>, cb: &dyn OpenCallback) -> Result<()> {
         let mut stream = stream;
         // Multi-volume: name.7z.001 + name.7z.002 + ... (7-Zip does this in its Split handler).
-        if let Some(name) = cb.archive_name() {
-            if let Some(base) = name.strip_suffix(".001") {
-                let mut vols: Vec<InStreamRef> = vec![stream.clone()];
-                let mut n = 2u32;
-                while let Some(v) = cb.volume_stream(&format!("{base}.{n:03}")) {
-                    vols.push(v);
-                    n += 1;
-                }
-                if vols.len() > 1 {
-                    stream = Arc::new(MultiInStream::new(vols)?);
-                }
+        if let Some(name) = cb.archive_name()
+            && let Some(base) = name.strip_suffix(".001")
+        {
+            let mut vols: Vec<InStreamRef> = vec![stream.clone()];
+            let mut n = 2u32;
+            while let Some(v) = cb.volume_stream(&format!("{base}.{n:03}")) {
+                vols.push(v);
+                n += 1;
+            }
+            if vols.len() > 1 {
+                stream = Arc::new(MultiInStream::new(vols)?);
             }
         }
         let mut reader = Reader::new();
@@ -156,7 +159,12 @@ impl SevenZHandler {
         }
         self.db.is_arc = true;
         let get_password = || cb.password();
-        let params = DecodeParams { get_password: Some(&get_password), mt_mode: true, num_threads: self.num_threads, mem_usage: self.mem_usage_decompress };
+        let params = DecodeParams {
+            get_password: Some(&get_password),
+            mt_mode: true,
+            num_threads: self.num_threads,
+            mem_usage: self.mem_usage_decompress,
+        };
         let mut crypto = CryptoVars::default();
         let r = reader.read_database(&mut self.db, &params, &mut crypto);
         self.crypto = crypto;
@@ -175,9 +183,7 @@ impl SevenZHandler {
                 return Err(SzError::NotArchive);
             }
             Err(e) => {
-                if self.crypto.is_encrypted
-                    && matches!(e, SzError::Data(_) | SzError::Crc | SzError::UnexpectedEnd | SzError::Headers(_))
-                {
+                if self.crypto.is_encrypted && matches!(e, SzError::Data(_) | SzError::Crc | SzError::UnexpectedEnd | SzError::Headers(_)) {
                     return Err(SzError::WrongPassword);
                 }
                 return Err(e);
@@ -272,15 +278,13 @@ fn coder_method_string(id: u64, props: &[u8]) -> String {
             ("LZMA", s)
         }
         K_LZMA2 => ("LZMA2", if props.len() == 1 { lzma2_string(props[0] as u32) } else { String::new() }),
-        K_PPMD => (
-            "PPMD",
-            if props.len() == 5 { format!("o{}:mem{}", props[0], size_value_string(get_u32(props, 1))) } else { String::new() },
-        ),
+        K_PPMD => {
+            ("PPMD", if props.len() == 5 { format!("o{}:mem{}", props[0], size_value_string(get_u32(props, 1))) } else { String::new() })
+        }
         K_DELTA => ("Delta", if props.len() == 1 { (props[0] as u32 + 1).to_string() } else { String::new() }),
-        K_ARM64 | K_RISCV => (
-            if id == K_ARM64 { "ARM64" } else { "RISCV" },
-            if props.len() == 4 { get_u32(props, 0).to_string() } else { String::new() },
-        ),
+        K_ARM64 | K_RISCV => {
+            (if id == K_ARM64 { "ARM64" } else { "RISCV" }, if props.len() == 4 { get_u32(props, 0).to_string() } else { String::new() })
+        }
         K_BCJ2 => ("BCJ2", String::new()),
         K_BCJ => ("BCJ", String::new()),
         K_AES => ("7zAES", if !props.is_empty() { (props[0] & 0x3F).to_string() } else { String::new() }),
@@ -470,27 +474,130 @@ impl InArchive for SevenZHandler {
         extract(&env, indices, test, cb)
     }
 
-    fn set_open_properties(&mut self, props: &[(String, PropValue)]) -> Result<()> {
-        // Z7_EXTRACT_ONLY SetProperties: "mtf", "mt*", "memuse*".
-        let mut common = crate::common::handler_out::CommonMethodProps::default();
-        for (name, value) in props {
-            if name.is_empty() {
-                return Err(SzError::InvalidArg("empty property name".into()));
-            }
-            if name.eq_ignore_ascii_case("mtf") {
-                crate::common::method_props::prop_to_bool(value)?;
-                continue;
-            }
-            if !common.set_common_property(name, value)? {
-                return Err(SzError::InvalidArg(name.clone()));
-            }
+    /// IInArchiveGetStream::GetStream. 7-Zip's 7z CHandler doesn't implement it (its File
+    /// Manager extracts a nested archive to a temp file instead); this does the equivalent
+    /// in-process so the GUI can open an archive stored inside a 7z:
+    /// * a folder of a single Copy coder: a zero-copy window of the packed data;
+    /// * any other folder (solid or not): the folder is decoded up to the end of the item
+    ///   (exactly what extraction of that one item does) into memory / an unlinked temp file
+    ///   (`SpillBuffer`), and the CRC is checked like CFolderOutStream does.
+    ///
+    /// Returns `None` for directories and for encrypted folders when no password is known
+    /// (the caller then falls back to extraction, which can ask for one).
+    fn item_stream(&mut self, index: u32) -> Result<Option<InStreamRef>> {
+        self.item_stream_with(index, &sz_core::NoOpenCallback)
+    }
+
+    /// [`Self::item_stream`] reporting the decoded folder bytes (`offset + size` in total) to
+    /// `cb`; `Err(Aborted)` from the callback stops the decoder.
+    fn item_stream_with(&mut self, index: u32, cb: &dyn OpenCallback) -> Result<Option<InStreamRef>> {
+        let i = index as usize;
+        let Some(item) = self.db.files.get(i) else { return Err(SzError::InvalidArg("index".into())) };
+        if item.is_dir {
+            return Ok(None);
         }
-        self.num_threads = common.num_threads.max(1);
-        self.mem_usage_decompress = common.mem_usage_decompress;
-        Ok(())
+        let (size, crc, crc_defined) = (item.size, item.crc, item.crc_defined);
+        let Some(stream) = self.stream.clone() else { return Err(SzError::Other("archive is not open".into())) };
+        let folder = self.db.file_index_to_folder_index_map[i];
+        if folder == NUM_NO_INDEX || size == 0 {
+            return Ok(Some(Arc::new(sz_core::stream::MemInStream::new(Vec::new()))));
+        }
+        let fi = folder as usize;
+        // Offset of the item in the folder's unpacked data.
+        let start_file = self.db.folder_start_file_index[fi] as usize;
+        let offset: u64 = self.db.files[start_file..i].iter().map(|f| f.size).sum();
+        let f = self.db.folders.parse_folder_ex(fi)?;
+        if f.is_encrypted() && !self.crypto.password_is_defined {
+            return Ok(None);
+        }
+        if f.coders.len() == 1 && f.coders[0].method_id == K_COPY && f.pack_streams.len() == 1 {
+            let pack = self.db.folders.fo_start_pack_stream_index[fi] as usize;
+            let pos = self.db.arc_info.data_start_position + self.db.folders.pack_positions[pack];
+            if offset + size > self.db.folders.stream_pack_size(pack) {
+                return Err(SzError::UnexpectedEnd);
+            }
+            return Ok(Some(Arc::new(sz_core::stream::SubInStream::new(stream, pos + offset, size))));
+        }
+
+        let params =
+            DecodeParams { get_password: None, mt_mode: true, num_threads: self.num_threads, mem_usage: self.mem_usage_decompress };
+        let mut crypto = CryptoVars {
+            is_encrypted: self.crypto.is_encrypted,
+            password_is_defined: self.crypto.password_is_defined,
+            password: self.crypto.password.clone(),
+        };
+        let start_pos = self.db.arc_info.data_start_position;
+        let folders = &self.db.folders;
+        let (_, s) = crate::gz::stream_common::decode_for_open(cb, Some(offset + size), None, |sink, progress| {
+            let mut out = ItemCapture { skip: offset, rem: size, crc: sz_hash::Crc32::new(), sink };
+            let r = FolderDecoder::new().decode(
+                &stream,
+                start_pos,
+                folders,
+                fi,
+                &mut out,
+                Some(progress as &dyn sz_core::CoderProgress),
+                &params,
+                &mut crypto,
+            );
+            match r {
+                Err(e) if !super::mixer::is_cut(&e) => return Err(e),
+                _ => {}
+            }
+            if out.rem != 0 {
+                return Err(SzError::UnexpectedEnd);
+            }
+            if crc_defined && out.crc.digest() != crc {
+                return Err(SzError::Crc);
+            }
+            Ok(())
+        })?;
+        Ok(Some(s))
+    }
+
+    fn set_open_properties(&mut self, props: &[(String, PropValue)]) -> Result<()> {
+        // 7zz is built without Z7_EXTRACT_ONLY, so the handler's one ISetProperties is the
+        // 7zHandlerOut.cpp version: it accepts every update property (`-mx9`, `-m0=...`) when the
+        // archive is opened for update, and shares -mmt / -memuse with extraction.
+        OutArchive::set_properties(self, props)
     }
 
     fn as_out(&mut self) -> Option<&mut dyn OutArchive> {
         Some(self)
+    }
+}
+
+/// Output of [`SevenZHandler::item_stream_with`]: drops the folder data before the item, keeps
+/// the item (with its CRC) and cuts the decoder after it (WritingWasCut). All decoded bytes
+/// count as open progress.
+struct ItemCapture<'a, 'b> {
+    skip: u64,
+    rem: u64,
+    crc: sz_hash::Crc32,
+    sink: &'a mut crate::gz::stream_common::OpenDecodeSink<'b>,
+}
+
+impl Write for ItemCapture<'_, '_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.skip >= data.len() as u64 {
+            self.skip -= data.len() as u64;
+            self.sink.advance(data.len() as u64)?;
+            return Ok(data.len());
+        }
+        if self.rem == 0 {
+            return Err(super::mixer::broken_pipe());
+        }
+        let d = &data[self.skip as usize..];
+        let n = (d.len() as u64).min(self.rem) as usize;
+        self.crc.update(&d[..n]);
+        self.sink.advance(self.skip)?;
+        self.sink.write_all(&d[..n])?;
+        self.rem -= n as u64;
+        let used = self.skip as usize + n;
+        self.skip = 0;
+        Ok(used)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }

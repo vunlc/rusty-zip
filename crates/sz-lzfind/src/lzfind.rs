@@ -199,6 +199,47 @@ impl MatchFinder {
         self.direct_input_rem = len;
     }
 
+    /// Safe scoped form of [`set_stream`](Self::set_stream): `stream` is the input source while
+    /// `f` runs (call `create` / `init` / `get_matches` ... inside) and is forgotten afterwards,
+    /// also when `f` panics. The window contents stay valid (they are in the finder's own
+    /// buffer), so the finder can be used again with another `with_stream` call.
+    pub fn with_stream<T>(&mut self, stream: &mut dyn Read, f: impl FnOnce(&mut MatchFinder) -> T) -> T {
+        struct Guard<'a>(&'a mut MatchFinder);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                self.0.clear_stream();
+            }
+        }
+        // SAFETY: the stream outlives the guard, which clears it before returning / unwinding.
+        unsafe { self.set_stream(stream) };
+        let g = Guard(self);
+        f(&mut *g.0)
+    }
+
+    /// Safe scoped form of [`set_direct_input`](Self::set_direct_input): the whole input is
+    /// `data` (no copying into the window). Call `create` and then `init` inside `f`. Because
+    /// the window points into `data`, the finder is freed (`free`) when `f` returns or panics;
+    /// call `create` again before reusing it.
+    pub fn with_input_slice<T>(&mut self, data: &[u8], f: impl FnOnce(&mut MatchFinder) -> T) -> T {
+        struct Guard<'a>(&'a mut MatchFinder);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                let m = &mut *self.0;
+                m.free();
+                m.direct_input = false;
+                m.direct_input_rem = 0;
+                m.buffer = std::ptr::null();
+                m.pos = 0;
+                m.stream_pos = 0;
+                m.source = InSource::None;
+            }
+        }
+        // SAFETY: `data` outlives the guard, which detaches the finder from it on exit.
+        unsafe { self.set_direct_input(data.as_ptr(), data.len()) };
+        let g = Guard(self);
+        f(&mut *g.0)
+    }
+
     /// Whether the input is in direct (memory) mode.
     pub fn is_direct_input(&self) -> bool {
         self.direct_input
@@ -214,9 +255,7 @@ impl MatchFinder {
 
     /// `Inline_MatchFinder_IsFinishedOK`.
     pub fn is_finished_ok(&self) -> bool {
-        self.stream_end_was_reached
-            && self.stream_pos == self.pos
-            && (!self.direct_input || self.direct_input_rem == 0)
+        self.stream_end_was_reached && self.stream_pos == self.pos && (!self.direct_input || self.direct_input_rem == 0)
     }
 
     /// `Inline_MatchFinder_GetNumAvailableBytes`.
@@ -334,11 +373,7 @@ impl MatchFinder {
         // SAFETY: source and destination ranges are inside the window buffer.
         unsafe {
             self.buffer = base.add(keep_before);
-            std::ptr::copy(
-                base.add(offset & !(K_BLOCK_MOVE_ALIGN - 1)),
-                base,
-                keep_before + self.get_num_available_bytes() as usize,
-            );
+            std::ptr::copy(base.add(offset & !(K_BLOCK_MOVE_ALIGN - 1)), base, keep_before + self.get_num_available_bytes() as usize);
         }
     }
 
@@ -365,10 +400,8 @@ impl MatchFinder {
         }
         let k_block_size_max = 0u32.wrapping_sub(K_BLOCK_SIZE_ALIGN);
         let rem = k_block_size_max.wrapping_sub(block_size);
-        let reserve = (block_size >> (if block_size < (1u32 << 30) { 1 } else { 2 }))
-            + (1 << 12)
-            + K_BLOCK_MOVE_ALIGN as u32
-            + K_BLOCK_SIZE_ALIGN;
+        let reserve =
+            (block_size >> (if block_size < (1u32 << 30) { 1 } else { 2 })) + (1 << 12) + K_BLOCK_MOVE_ALIGN as u32 + K_BLOCK_SIZE_ALIGN;
         if block_size >= k_block_size_max || rem < K_BLOCK_SIZE_RESERVE_MIN {
             return 0;
         }
@@ -385,9 +418,7 @@ impl MatchFinder {
         if self.num_hash_bytes == 2 {
             return (1 << 16) - 1;
         }
-        if hs != 0 {
-            hs -= 1;
-        }
+        hs = hs.saturating_sub(1);
         hs |= hs >> 1;
         hs |= hs >> 2;
         hs |= hs >> 4;
@@ -406,9 +437,7 @@ impl MatchFinder {
         if self.num_hash_bytes == 2 {
             return (1 << 16) - 1;
         }
-        if hs != 0 {
-            hs -= 1;
-        }
+        hs = hs.saturating_sub(1);
         hs |= hs >> 1;
         hs |= hs >> 2;
         hs |= hs >> 4;
@@ -458,13 +487,7 @@ impl MatchFinder {
         }
     }
 
-    fn create_inner(
-        &mut self,
-        history_size: u32,
-        keep_add_buffer_before: u32,
-        match_max_len: u32,
-        mut keep_add_buffer_after: u32,
-    ) -> bool {
+    fn create_inner(&mut self, history_size: u32, keep_add_buffer_before: u32, match_max_len: u32, mut keep_add_buffer_after: u32) -> bool {
         self.keep_size_before = history_size.wrapping_add(keep_add_buffer_before).wrapping_add(1);
         keep_add_buffer_after = keep_add_buffer_after.wrapping_add(match_max_len);
         if keep_add_buffer_after < self.num_hash_bytes {
@@ -624,9 +647,7 @@ impl MatchFinder {
     /// `MatchFinder_Init_HighHash`.
     pub fn init_high_hash(&mut self) {
         // SAFETY: see init_low_hash.
-        unsafe {
-            std::ptr::write_bytes(self.hash.add(self.fixed_hash_size as usize), 0, self.hash_mask as usize + 1)
-        };
+        unsafe { std::ptr::write_bytes(self.hash.add(self.fixed_hash_size as usize), 0, self.hash_mask as usize + 1) };
     }
 
     /// `MatchFinder_Init_4`.
@@ -664,10 +685,7 @@ impl MatchFinder {
             self.stream_pos = self.stream_pos.wrapping_sub(sub_value);
             // SAFETY: table sizes as allocated in create().
             unsafe {
-                let hs = std::slice::from_raw_parts_mut(
-                    self.hash,
-                    self.hash_mask as usize + 1 + self.fixed_hash_size as usize,
-                );
+                let hs = std::slice::from_raw_parts_mut(self.hash, self.hash_mask as usize + 1 + self.fixed_hash_size as usize);
                 normalize3(sub_value, hs);
                 let mut n = self.cyclic_buffer_size as usize;
                 if self.bt_mode {
@@ -951,14 +969,7 @@ impl MatchFinder {
     /// Common part of Bt4/Hc4 (`d2`/`d3` probing). Returns (d, max_len, done) where `done`
     /// means a match of `len_limit` was found.
     #[inline(always)]
-    unsafe fn probe_23_for4(
-        cur: *const u8,
-        mut d: *mut u32,
-        mut d2: u32,
-        d3: u32,
-        mmm: u32,
-        len_limit: u32,
-    ) -> (*mut u32, u32, bool) {
+    unsafe fn probe_23_for4(cur: *const u8, mut d: *mut u32, mut d2: u32, d3: u32, mmm: u32, len_limit: u32) -> (*mut u32, u32, bool) {
         unsafe {
             let max_len = 3u32;
             #[allow(clippy::never_loop)]
@@ -991,14 +1002,7 @@ impl MatchFinder {
     }
 
     #[inline(always)]
-    unsafe fn probe_23_for5(
-        cur: *const u8,
-        mut d: *mut u32,
-        mut d2: u32,
-        d3: u32,
-        mmm: u32,
-        len_limit: u32,
-    ) -> (*mut u32, u32, bool) {
+    unsafe fn probe_23_for5(cur: *const u8, mut d: *mut u32, mut d2: u32, d3: u32, mmm: u32, len_limit: u32) -> (*mut u32, u32, bool) {
         unsafe {
             let max_len = 4u32;
             #[allow(clippy::never_loop)]
@@ -1402,9 +1406,7 @@ pub unsafe fn hc_get_matches_spec(
             if delta >= cyclic_buffer_size {
                 break;
             }
-            let idx = cyclic_buffer_pos.wrapping_sub(delta as usize).wrapping_add(if cyclic_buffer_pos
-                < delta as usize
-            {
+            let idx = cyclic_buffer_pos.wrapping_sub(delta as usize).wrapping_add(if cyclic_buffer_pos < delta as usize {
                 cyclic_buffer_size as usize
             } else {
                 0
@@ -1462,14 +1464,16 @@ pub unsafe fn get_matches_spec1(
         let mut len0: usize = 0;
         let mut len1: usize = 0;
         let len_limit = len_limit as usize;
-        let cm_check = if pos < cyclic_buffer_size { 0 } else { pos - cyclic_buffer_size };
+        let cm_check = pos.saturating_sub(cyclic_buffer_size);
         if cm_check < cur_match {
             loop {
                 let delta = pos.wrapping_sub(cur_match);
                 let pair = son.add(
-                    (cyclic_buffer_pos.wrapping_sub(delta as usize).wrapping_add(
-                        if cyclic_buffer_pos < delta as usize { cyclic_buffer_size as usize } else { 0 },
-                    )) << 1,
+                    (cyclic_buffer_pos.wrapping_sub(delta as usize).wrapping_add(if cyclic_buffer_pos < delta as usize {
+                        cyclic_buffer_size as usize
+                    } else {
+                        0
+                    })) << 1,
                 );
                 let pb = cur.sub(delta as usize);
                 let mut len = if len0 < len1 { len0 } else { len1 };
@@ -1541,14 +1545,16 @@ unsafe fn skip_matches_spec(
         let mut len0: usize = 0;
         let mut len1: usize = 0;
         let len_limit = len_limit as usize;
-        let cm_check = if pos < cyclic_buffer_size { 0 } else { pos - cyclic_buffer_size };
+        let cm_check = pos.saturating_sub(cyclic_buffer_size);
         if cm_check < cur_match {
             loop {
                 let delta = pos.wrapping_sub(cur_match);
                 let pair = son.add(
-                    (cyclic_buffer_pos.wrapping_sub(delta as usize).wrapping_add(
-                        if cyclic_buffer_pos < delta as usize { cyclic_buffer_size as usize } else { 0 },
-                    )) << 1,
+                    (cyclic_buffer_pos.wrapping_sub(delta as usize).wrapping_add(if cyclic_buffer_pos < delta as usize {
+                        cyclic_buffer_size as usize
+                    } else {
+                        0
+                    })) << 1,
                 );
                 let pb = cur.sub(delta as usize);
                 let mut len = if len0 < len1 { len0 } else { len1 };

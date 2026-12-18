@@ -71,6 +71,26 @@ fn roundtrip_bzip2() {
 }
 
 #[test]
+fn roundtrip_lzma() {
+    let mut files = files_small();
+    files.push(("big.bin".into(), sz_testutil::gen_data(sz_testutil::DataKind::Mixed, 10 << 20, 3)));
+    let z = check_roundtrip(&[("m", PropValue::Str("LZMA".into()))], &files);
+    let h = open_mem(z).unwrap();
+    let m = prop_str(&h, h.num_items() - 1, PropId::Method).unwrap();
+    assert!(m.starts_with("LZMA") && m.contains("eos"), "{m}");
+    check_roundtrip(&[("m", PropValue::Str("LZMA".into())), ("mt", PropValue::U32(8)), ("x", PropValue::U32(9))], &files);
+    check_roundtrip(&[("m", PropValue::Str("LZMA".into())), ("rws", PropValue::Empty)], &files_small());
+}
+
+#[test]
+fn roundtrip_xz() {
+    let mut files = files_small();
+    files.push(("big.bin".into(), sz_testutil::gen_data(sz_testutil::DataKind::Mixed, 10 << 20, 4)));
+    check_roundtrip(&[("m", PropValue::Str("XZ".into()))], &files);
+    check_roundtrip(&[("m", PropValue::Str("XZ".into())), ("mt", PropValue::U32(8))], &files);
+}
+
+#[test]
 fn roundtrip_ppmd() {
     check_roundtrip(&[("m", PropValue::Str("PPMd".into()))], &files_small());
 }
@@ -179,6 +199,21 @@ fn identical_to_7zz_mt1() {
 }
 
 #[test]
+fn identical_to_7zz_mt1_lzma_xz() {
+    let files = files_small();
+    for (args, props) in [
+        (vec!["-mm=LZMA", "-mx=1"], vec![("m", PropValue::Str("LZMA".into())), ("x", PropValue::U32(1))]),
+        (vec!["-mm=LZMA", "-mx=5"], vec![("m", PropValue::Str("LZMA".into())), ("x", PropValue::U32(5))]),
+        (vec!["-mm=LZMA", "-mx=9"], vec![("m", PropValue::Str("LZMA".into())), ("x", PropValue::U32(9))]),
+        (vec!["-mm=XZ", "-mx=5"], vec![("m", PropValue::Str("XZ".into())), ("x", PropValue::U32(5))]),
+    ] {
+        if let Some((r, o)) = make_both(&files, &args, &props) {
+            assert!(r == o, "{args:?}: {}", first_diff(&r, &o));
+        }
+    }
+}
+
+#[test]
 fn update_delete_rename_add() {
     let files = files_small();
     let z = create_zip(&files, &[], None).unwrap();
@@ -262,8 +297,14 @@ fn update_existing_7zz_archive() {
     let cd_start = {
         let h0 = open_mem(orig.clone()).unwrap();
         let last = h0.num_items() - 1;
-        let off = match h0.item_property(last, PropId::Offset).unwrap() { PropValue::U64(v) => v, _ => 0 };
-        let ps = match h0.item_property(last, PropId::PackSize).unwrap() { PropValue::U64(v) => v, _ => 0 };
+        let off = match h0.item_property(last, PropId::Offset).unwrap() {
+            PropValue::U64(v) => v,
+            _ => 0,
+        };
+        let ps = match h0.item_property(last, PropId::PackSize).unwrap() {
+            PropValue::U64(v) => v,
+            _ => 0,
+        };
         (off + ps) as usize
     };
     assert!(orig[..cd_start - 100] == new[..cd_start - 100]);
@@ -363,6 +404,25 @@ fn encrypted_roundtrip() {
         if is_zc && Path::new("/usr/bin/unzip").exists() {
             let o = std::process::Command::new("/usr/bin/unzip").args(["-t", "-P", "Secret-pw1"]).arg(&p).output().unwrap();
             assert!(o.status.success(), "unzip -t {props:?}: {}", String::from_utf8_lossy(&o.stdout));
+        }
+    }
+}
+
+#[test]
+fn identical_to_7zz_mt1_streamed_items() {
+    // items above the in-memory limit go through the streaming encoder path
+    let files = vec![
+        ("a.txt".to_string(), b"small".to_vec()),
+        ("big.bin".to_string(), sz_testutil::gen_data(sz_testutil::DataKind::Mixed, 12 << 20, 11)),
+        ("z.txt".to_string(), sz_testutil::gen_data(sz_testutil::DataKind::Text, 50_000, 12)),
+    ];
+    for (args, props) in [
+        (vec!["-mm=LZMA", "-mx=1"], vec![("m", PropValue::Str("LZMA".into())), ("x", PropValue::U32(1))]),
+        (vec!["-mx=5"], vec![("x", PropValue::U32(5))]),
+        (vec!["-mm=XZ", "-mx=1"], vec![("m", PropValue::Str("XZ".into())), ("x", PropValue::U32(1))]),
+    ] {
+        if let Some((r, o)) = make_both(&files, &args, &props) {
+            assert!(r == o, "{args:?}: {}", first_diff(&r, &o));
         }
     }
 }

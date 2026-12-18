@@ -11,10 +11,10 @@
 use std::io::Read;
 use sz_core::codec::{CryptoFilter, Filter};
 use sz_core::{Result, SzError};
-use sz_hash::sha1::SHA1_DIGEST_SIZE;
 use sz_hash::Sha1;
+use sz_hash::sha1::SHA1_DIGEST_SIZE;
 
-use crate::aes::{AesCbcDecoder, AES_BLOCK_SIZE};
+use crate::aes::{AES_BLOCK_SIZE, AesCbcDecoder};
 
 const K_AES128: u32 = 0x660E;
 /// `kAesPadAllign`.

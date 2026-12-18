@@ -1,14 +1,13 @@
 //! Port of 7z2606-src/CPP/7zip/Archive/Iso/IsoHandler.{h,cpp}.
 
-use super::extents::{available, copy_range, paths_unique, run_extract, ExtentsInStream, SeekExtent};
-use super::input::{InArchive as IsoIn, BLOCK_SIZE};
+use super::extents::{ExtentsInStream, SeekExtent, available, copy_range, paths_unique, run_extract};
+use super::input::{BLOCK_SIZE, InArchive as IsoIn};
 use super::item::PX_MODE;
+use crate::common::utf_convert::{ascii_to_unicode, utf8_to_unicode};
 use std::sync::Arc;
 use sz_core::error::error_flags;
 use sz_core::stream::SubInStream;
-use sz_core::{
-    AskMode, ExtractCallback, InArchive, InStreamRef, OpResult, OpenCallback, PropId, PropValue, Result, SzError,
-};
+use sz_core::{AskMode, ExtractCallback, InArchive, InStreamRef, OpResult, OpenCallback, PropId, PropValue, Result, SzError};
 
 const PROPS: &[PropId] =
     &[PropId::Path, PropId::IsDir, PropId::Size, PropId::PackSize, PropId::MTime, PropId::PosixAttrib, PropId::SymLink];
@@ -49,7 +48,7 @@ impl IsoHandler {
             a.get_path_u(it)
         } else {
             // MultiByteToUnicodeString(..., CP_OEMCP)
-            String::from_utf8_lossy(&a.get_path(it, a.is_susp, a.susp_skip_size)).into_owned()
+            utf8_to_unicode(&a.get_path(it, a.is_susp, a.susp_skip_size))
         };
         if s.len() >= 2 && s.ends_with(";1") {
             s.truncate(s.len() - 2);
@@ -142,7 +141,8 @@ fn add_string(s: &mut String, name: &str, p: &[u8]) {
     if i != 0 {
         s.push_str(name);
         s.push_str(": ");
-        s.push_str(&String::from_utf8_lossy(&p[..i]));
+        // AString comment assigned to the PROPVARIANT: bytes map 1:1 to code points
+        s.push_str(&ascii_to_unicode(&p[..i]));
         s.push('\n');
     }
 }
@@ -196,22 +196,20 @@ impl InArchive for IsoHandler {
         Ok(match prop {
             PropId::Path => PropValue::Str(self.item_path(index)),
             PropId::SymLink => {
-                if a.is_susp {
-                    if let Some(mode) = item.get_px(a.susp_skip_size, PX_MODE) {
-                        if mode & 0o170000 == 0o120000 {
-                            if let Some(l) = item.get_sym_link(a.susp_skip_size) {
-                                return Ok(PropValue::Str(String::from_utf8_lossy(&l).into_owned()));
-                            }
-                        }
-                    }
+                if a.is_susp
+                    && let Some(mode) = item.get_px(a.susp_skip_size, PX_MODE)
+                    && mode & 0o170000 == 0o120000
+                    && let Some(l) = item.get_sym_link(a.susp_skip_size)
+                {
+                    return Ok(PropValue::Str(utf8_to_unicode(&l)));
                 }
                 PropValue::Empty
             }
             PropId::PosixAttrib => {
-                if a.is_susp {
-                    if let Some(v) = item.get_px(a.susp_skip_size, PX_MODE) {
-                        return Ok(PropValue::U32(v));
-                    }
+                if a.is_susp
+                    && let Some(v) = item.get_px(a.susp_skip_size, PX_MODE)
+                {
+                    return Ok(PropValue::U32(v));
                 }
                 PropValue::Empty
             }
@@ -315,9 +313,7 @@ impl InArchive for IsoHandler {
         }
         let unique = paths_unique(indices.iter().map(|&i| self.item_path(i)));
         let this = &*self;
-        run_extract(indices, cb, unique, &|i| this.item_size(i), &|i, cb, base, buf| {
-            this.extract_one(i, test, cb, base, buf)
-        })
+        run_extract(indices, cb, unique, &|i| this.item_size(i), &|i, cb, base, buf| this.extract_one(i, test, cb, base, buf))
     }
 
     fn item_stream(&mut self, index: u32) -> Result<Option<InStreamRef>> {

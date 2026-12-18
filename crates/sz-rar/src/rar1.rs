@@ -154,7 +154,7 @@ impl Run<'_, '_> {
         }
         let bit_field = self.bits.get_value(8);
         let mut len: u32;
-        let mut dist: u32;
+        let dist: u32;
         {
             let xors: &[u8; 48] = if self.st.avr_ln1 < 37 { &K_SHORT_LEN1 } else { &K_SHORT_LEN2 };
             let lens = &xors[16 + self.st.buf60 as usize..];
@@ -200,8 +200,7 @@ impl Run<'_, '_> {
                 let st = &mut *self.st;
                 st.place_a[(dist & 0xff) as usize] = st.place_a[(dist & 0xff) as usize].wrapping_sub(1);
                 let last_distance = st.ch_set_a[distance_place - 1];
-                st.place_a[(last_distance & 0xff) as usize] =
-                    st.place_a[(last_distance & 0xff) as usize].wrapping_add(1);
+                st.place_a[(last_distance & 0xff) as usize] = st.place_a[(last_distance & 0xff) as usize].wrapping_add(1);
                 st.ch_set_a[distance_place] = last_distance;
                 st.ch_set_a[distance_place - 1] = dist;
             }
@@ -567,8 +566,7 @@ impl Decoder for Rar1Decoder {
         self.st.unpack_size = out_size;
         let mut input: &mut dyn std::io::Read = input;
         let buf = std::mem::take(&mut self.in_buf);
-        let mut run =
-            Run { st: &mut self.st, win: self.window.bind(output), bits: BitmDecoder::new(InBuffer::new(&mut input, buf)) };
+        let mut run = Run { st: &mut self.st, win: self.window.bind(output), bits: BitmDecoder::new(InBuffer::new(&mut input, buf)) };
         let res = run.main_loop(progress);
         // like CodeReal: the window is flushed only after successful decoding
         let flush = if res.is_ok() { run.win.flush() } else { Ok(()) };

@@ -1,7 +1,7 @@
 //! Port of 7z2606-src/C/Xz.h, C/Xz.c (xz format constants, varints, checks, block headers) and
 //! the method-name helpers of CPP/7zip/Archive/XzHandler.cpp (`AddMethodString`, `AddCheckString`).
 
-use sz_hash::{crc32_update, crc64_update, Sha256};
+use sz_hash::{Sha256, crc32_update, crc64_update};
 
 pub const XZ_ID_SUBBLOCK: u64 = 1;
 pub const XZ_ID_DELTA: u64 = 3;
@@ -244,8 +244,7 @@ impl XzBlock {
         if header.len() < header_size + 4 {
             return Err(XzError::Archive);
         }
-        if sz_hash::crc32::crc_calc(&header[..header_size])
-            != u32::from_le_bytes(header[header_size..header_size + 4].try_into().unwrap())
+        if sz_hash::crc32::crc_calc(&header[..header_size]) != u32::from_le_bytes(header[header_size..header_size + 4].try_into().unwrap())
         {
             return Err(XzError::Archive);
         }

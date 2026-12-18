@@ -35,6 +35,10 @@ pub struct ProgressDialog {
     result: Option<Result<JobOutput>>,
     show_password: bool,
     was_paused_before_ask: bool,
+    /// Elapsed time frozen when the operation finished.
+    final_elapsed: Option<Duration>,
+    /// The window was shown (WaitMode delay passed).
+    shown: bool,
 }
 
 fn layout() -> (f32, f32) {
@@ -52,25 +56,48 @@ impl ProgressDialog {
         let (xs, ys) = layout();
         let title = job.shared.snapshot().title;
         let win = DlgWin::new("progress", &title, xs, ys);
-        ProgressDialog { win, job, sub: None, result: None, show_password, was_paused_before_ask: false }
+        ProgressDialog { win, job, sub: None, result: None, show_password, was_paused_before_ask: false, final_elapsed: None, shown: false }
+    }
+
+    /// The window is on screen (not hidden by the WaitMode delay).
+    pub fn is_visible(&self) -> bool {
+        self.shown
     }
 
     /// Returns the job result once the dialog is closed.
     pub fn show(&mut self, ctx: &Context, enabled: bool) -> Option<Result<JobOutput>> {
         // Finished?
-        if self.result.is_none() && self.job.is_finished() {
-            if let Some(r) = self.job.take_result() {
-                let d = self.job.shared.snapshot();
-                let keep_open = !d.errors.is_empty() || d.final_message.is_some() || self.job.ok_message.is_some() || matches!(r, Err(ref e) if !matches!(e, SzError::Aborted));
-                if !keep_open {
-                    return Some(r);
-                }
-                self.result = Some(r);
+        if self.result.is_none()
+            && self.job.is_finished()
+            && let Some(r) = self.job.take_result()
+        {
+            self.final_elapsed = Some(self.job.shared.elapsed());
+            let d = self.job.shared.snapshot();
+            let keep_open = !self.job.auto_close
+                && (!d.errors.is_empty()
+                    || d.final_message.is_some()
+                    || self.job.ok_message.is_some()
+                    || matches!(r, Err(ref e) if !matches!(e, SzError::Aborted)));
+            if !keep_open {
+                return Some(r);
             }
+            self.result = Some(r);
         }
         if self.result.is_none() {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
+        // WaitMode: no window during the first moments of the operation.
+        if self.job.wait_mode
+            && self.result.is_none()
+            && self.sub.is_none()
+            && !self.shown
+            && self.job.shared.pending_request().is_none()
+            && self.job.shared.elapsed() < crate::progress::WAIT_MODE_DELAY
+        {
+            ctx.request_repaint_after(Duration::from_millis(30));
+            return None;
+        }
+        self.shown = true;
         // Questions from the worker.
         if self.sub.is_none() {
             match self.job.shared.pending_request() {
@@ -118,9 +145,11 @@ impl ProgressDialog {
         let d = self.job.shared.snapshot();
         let paused = self.job.shared.is_paused();
         let compressing = self.job.compressing;
-        let elapsed = self.job.shared.elapsed();
+        let elapsed = self.final_elapsed.unwrap_or_else(|| self.job.shared.elapsed());
         let finished = self.result.is_some();
-        let (progress_total, progress_completed) = (d.total, d.completed);
+        // UpdateStatInfo: in files progress mode the bar follows the file counters.
+        let (progress_total, progress_completed) =
+            if d.files_progress_mode { (d.files_total, d.files_done) } else { (d.total, d.completed) };
         let percent = if progress_total != u64::MAX && progress_total != 0 {
             Some((progress_completed.min(progress_total) * 100) / progress_total)
         } else if finished {
@@ -145,7 +174,10 @@ impl ProgressDialog {
 
         let sub_open = self.sub.is_some();
         let result_text: Option<String> = match &self.result {
-            Some(Err(e)) if !matches!(e, SzError::Aborted) => Some(e.to_string()),
+            Some(Err(e)) if !matches!(e, SzError::Aborted) && d.errors.is_empty() => {
+                let t = e.to_string();
+                if t.is_empty() { None } else { Some(t) }
+            }
             _ => None,
         };
         let ok_message = self.job.ok_message.clone();
@@ -178,7 +210,7 @@ impl ProgressDialog {
             let mut vals_l = [format::time_span_string(secs), String::new(), String::new(), String::new(), String::new()];
             if progress_completed != 0 && progress_total != u64::MAX {
                 let rem = if progress_completed < progress_total {
-                    (elapsed.as_millis() as u128 * (progress_total - progress_completed) as u128 / progress_completed as u128 / 1000) as u64
+                    (elapsed.as_millis() * (progress_total - progress_completed) as u128 / progress_completed as u128 / 1000) as u64
                 } else {
                     0
                 };
@@ -194,7 +226,9 @@ impl ProgressDialog {
             for (i, v) in vals_l.iter().enumerate() {
                 value_text(ui, dlu(o, x1, ys_row(i as f32), x1s, 8.0), v, Align2::RIGHT_CENTER);
             }
-            let size_or_empty = |v: u64| if v == u64::MAX { String::new() } else { format::progress_size_string(v) };
+            let size_or_empty = |v: u64| {
+                if v == u64::MAX { String::new() } else { format::progress_size_string(v) }
+            };
             let mut vals_r = [size_or_empty(d.total), String::new(), String::new(), String::new(), String::new()];
             if d.completed != 0 {
                 let ms = elapsed.as_millis().max(1) as u64;
@@ -225,9 +259,17 @@ impl ProgressDialog {
             };
             let fr = dlu(o, M, z2, XC, 24.0);
             ui.painter().with_clip_rect(fr).text(fr.min, Align2::LEFT_TOP, format::reduce_string(s1, 70), font(), TEXT);
-            ui.painter().with_clip_rect(fr).text(fr.min + egui::vec2(0.0, 14.0), Align2::LEFT_TOP, format::reduce_string(s2, 70), font(), TEXT);
+            ui.painter().with_clip_rect(fr).text(
+                fr.min + egui::vec2(0.0, 14.0),
+                Align2::LEFT_TOP,
+                format::reduce_string(s2, 70),
+                font(),
+                TEXT,
+            );
             let frac = match percent {
-                Some(_) if progress_total != u64::MAX && progress_total != 0 => progress_completed.min(progress_total) as f32 / progress_total as f32,
+                Some(_) if progress_total != u64::MAX && progress_total != 0 => {
+                    progress_completed.min(progress_total) as f32 / progress_total as f32
+                }
                 _ if finished => 1.0,
                 _ => 0.0,
             };
@@ -240,10 +282,11 @@ impl ProgressDialog {
             if let Some(m) = &d.final_message {
                 lines.push(m.clone());
             }
-            if finished && lines.is_empty() {
-                if let Some(m) = &ok_message {
-                    lines.push(m.clone());
-                }
+            if finished
+                && lines.is_empty()
+                && let Some(m) = &ok_message
+            {
+                lines.push(m.clone());
             }
             if !lines.is_empty() {
                 let lr = dlu(o, M, z0, XC, 48.0);
@@ -262,11 +305,16 @@ impl ProgressDialog {
             let bx3 = bx2 - M - BXS_P;
             let by = ys - M - BYS;
             if finished {
-                if button(ui, dlu(o, bx1, by, BXS_P, BYS), "&Close", true, true).clicked() || super::enter_pressed(ui) || super::escape_pressed(ui) {
+                if button(ui, dlu(o, bx1, by, BXS_P, BYS), "&Close", true, true).clicked()
+                    || super::enter_pressed(ui)
+                    || super::escape_pressed(ui)
+                {
                     out = Some(());
                 }
             } else {
-                if button(ui, dlu(o, bx3, by, BXS_P, BYS), if self_bg(&shared) { "&Foreground" } else { "&Background" }, true, true).clicked() {
+                if button(ui, dlu(o, bx3, by, BXS_P, BYS), if self_bg(&shared) { "&Foreground" } else { "&Background" }, true, true)
+                    .clicked()
+                {
                     toggle_bg = true;
                 }
                 if button(ui, dlu(o, bx2, by, BXS_P, BYS), if paused { "&Continue" } else { "&Pause" }, true, false).clicked() {
@@ -300,7 +348,7 @@ impl ProgressDialog {
                 "RustyZip",
                 "Are you sure you want to cancel?",
                 Some(MsgIcon::Question),
-                MsgButtons::YesNo,
+                MsgButtons::YesNoCancel,
             )));
         }
         if out.is_some() {

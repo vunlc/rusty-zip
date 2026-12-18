@@ -190,25 +190,6 @@ pub fn text_edit(ui: &mut Ui, rect: Rect, id: Id, text: &mut String, password: b
     resp
 }
 
-/// Multi-line read-only edit (ES_MULTILINE | ES_READONLY) with scrollbars.
-pub fn text_view(ui: &mut Ui, rect: Rect, id: Id, text: &str) {
-    ui.painter().rect_filled(rect, 0.0, WINDOW);
-    ui.painter().rect_stroke(rect, 0.0, Stroke::new(1.0, EDIT_BORDER), StrokeKind::Inside);
-    let inner = rect.shrink(1.0);
-    ui.scope_builder(egui::UiBuilder::new().max_rect(inner).id_salt(id), |ui| {
-        egui::ScrollArea::both().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
-            let mut s = text.to_string();
-            ui.add(
-                egui::TextEdit::multiline(&mut s)
-                    .frame(egui::Frame::NONE)
-                    .font(egui::FontId::monospace(FONT_SIZE - 0.5))
-                    .desired_width(f32::INFINITY)
-                    .interactive(true),
-            );
-        });
-    });
-}
-
 fn paint_drop_arrow(p: &egui::Painter, r: Rect, enabled: bool) {
     let c = r.center();
     let col = if enabled { Color32::from_rgb(0x60, 0x60, 0x60) } else { DISABLED_TEXT };
@@ -280,20 +261,14 @@ pub fn combo(ui: &mut Ui, rect: Rect, id: Id, items: &[String], sel: Option<usiz
     p.rect_stroke(rect, 0.0, Stroke::new(1.0, border), StrokeKind::Inside);
     let text = sel.and_then(|i| items.get(i)).map(|s| s.as_str()).unwrap_or("");
     let text_rect = Rect::from_min_max(rect.min, pos2(rect.max.x - 17.0, rect.max.y));
-    p.with_clip_rect(text_rect).text(
-        pos2(rect.min.x + 4.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        text,
-        font(),
-        text_color(enabled),
-    );
+    p.with_clip_rect(text_rect).text(pos2(rect.min.x + 4.0, rect.center().y), Align2::LEFT_CENTER, text, font(), text_color(enabled));
     paint_drop_arrow(p, Rect::from_min_max(pos2(rect.max.x - 17.0, rect.min.y), rect.max), enabled);
-    if enabled && !items.is_empty() {
-        if let Some(i) = combo_popup(ui, &resp, items, sel) {
-            if Some(i) != sel {
-                return Some(i);
-            }
-        }
+    if enabled
+        && !items.is_empty()
+        && let Some(i) = combo_popup(ui, &resp, items, sel)
+        && Some(i) != sel
+    {
+        return Some(i);
     }
     None
 }
@@ -338,11 +313,11 @@ pub fn combo_edit(ui: &mut Ui, rect: Rect, id: Id, text: &mut String, items: &[S
     let mut anchor = bresp.clone();
     anchor.rect = rect;
     let cur = items.iter().position(|s| s == text);
-    if !items.is_empty() {
-        if let Some(i) = combo_popup(ui, &anchor, items, cur) {
-            *text = items[i].clone();
-            return Some(i);
-        }
+    if !items.is_empty()
+        && let Some(i) = combo_popup(ui, &anchor, items, cur)
+    {
+        *text = items[i].clone();
+        return Some(i);
     }
     None
 }

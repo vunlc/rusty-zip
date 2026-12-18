@@ -16,11 +16,11 @@
 //! stream itself; it posts a request that the LZ thread services while it waits for (or fetches)
 //! BT blocks (see `sync::Semaphore::pump_read`). Data and output are unchanged.
 
+use crate::MatchFinderApi;
 use crate::lzfind::{K_FIX3_HASH_SIZE, K_HASH2_SIZE, K_HASH3_SIZE, K_LZ_HASH_CRC_SHIFT_1, K_LZ_HASH_CRC_SHIFT_2};
 use crate::lzfind::{LzRef, MatchFinder, normalize3};
 use crate::rawbuf::RawBuf;
 use crate::sync::{Event, RawLock, Semaphore};
-use crate::MatchFinderApi;
 use std::io::{self, Read};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -165,10 +165,7 @@ unsafe impl Send for MatchFinderMt {}
 // ---------------- MtSync ----------------
 
 #[inline(never)]
-unsafe fn mtsync_get_next_block(
-    s: *mut MtSync,
-    service: Option<(*mut (dyn Read + 'static), *mut Option<io::Error>)>,
-) -> u32 {
+unsafe fn mtsync_get_next_block(s: *mut MtSync, service: Option<(*mut (dyn Read + 'static), *mut Option<io::Error>)>) -> u32 {
     unsafe {
         let mut num_blocks = 0;
         if (*s).need_start {
@@ -235,14 +232,7 @@ unsafe fn get_ui24hi_from32(p: *const u8) -> u32 {
 }
 
 #[inline(always)]
-unsafe fn heads_loop<F: Fn(*const u8) -> u32>(
-    mut p: *const u8,
-    mut pos: u32,
-    hash: *mut u32,
-    mut heads: *mut u32,
-    num_heads: u32,
-    f: F,
-) {
+unsafe fn heads_loop<F: Fn(*const u8) -> u32>(mut p: *const u8, mut pos: u32, hash: *mut u32, mut heads: *mut u32, num_heads: u32, f: F) {
     unsafe {
         for _ in 0..num_heads {
             let value = f(p) as usize;
@@ -269,9 +259,7 @@ unsafe fn get_heads(
     unsafe {
         match kind {
             Heads::H2 => heads_loop(p, pos, hash, heads, num_heads, |p| get_ui16(p)),
-            Heads::H3 => heads_loop(p, pos, hash, heads, num_heads, |p| {
-                (crc[*p as usize] ^ get_ui16(p.add(1))) & hash_mask
-            }),
+            Heads::H3 => heads_loop(p, pos, hash, heads, num_heads, |p| (crc[*p as usize] ^ get_ui16(p.add(1))) & hash_mask),
             Heads::H3b => heads_loop(p, pos, hash, heads, num_heads, |p| get_ui16(p) ^ ((*p.add(2) as u32) << 16)),
             Heads::H4 => {
                 let mut crc0 = [0u32; 256];
@@ -281,9 +269,7 @@ unsafe fn get_heads(
                     crc0[i] = v & hash_mask;
                     crc1[i] = (v << K_LZ_HASH_CRC_SHIFT_1) & hash_mask;
                 }
-                heads_loop(p, pos, hash, heads, num_heads, |p| {
-                    crc0[*p as usize] ^ crc1[*p.add(3) as usize] ^ get_ui16(p.add(1))
-                })
+                heads_loop(p, pos, hash, heads, num_heads, |p| crc0[*p as usize] ^ crc1[*p.add(3) as usize] ^ get_ui16(p.add(1)))
             }
             Heads::H4b => {
                 let mut crc0 = [0u32; 256];
@@ -314,9 +300,7 @@ unsafe fn get_heads(
                     crc0[i] = v & hash_mask;
                     crc1[i] = (v << K_LZ_HASH_CRC_SHIFT_1) & hash_mask;
                 }
-                heads_loop(p, pos, hash, heads, num_heads, |p| {
-                    crc0[*p as usize] ^ crc1[*p.add(4) as usize] ^ get_ui24hi_from32(p)
-                })
+                heads_loop(p, pos, hash, heads, num_heads, |p| crc0[*p as usize] ^ crc1[*p.add(4) as usize] ^ get_ui24hi_from32(p))
             }
         }
     }
@@ -371,8 +355,7 @@ unsafe fn hash_thread_func(mt: *mut MtShared) {
                                 num = K_MT_HASH_BLOCK_SIZE - 2;
                             }
                             if (*mf).pos > K_MT_MAX_VAL_FOR_NORMALIZE - num {
-                                let sub_value =
-                                    (*mf).pos.wrapping_sub((*mf).history_size).wrapping_sub(1);
+                                let sub_value = (*mf).pos.wrapping_sub((*mf).history_size).wrapping_sub(1);
                                 (*mf).pos = (*mf).pos.wrapping_sub(sub_value);
                                 (*mf).stream_pos = (*mf).stream_pos.wrapping_sub(sub_value);
                                 normalize3(
@@ -466,11 +449,8 @@ unsafe fn get_matches_spec_n2(
                 let mut len1 = cur;
                 let mut max_len = cur.add(max_len0);
                 loop {
-                    let pair = son.add(
-                        ((cbp as isize - delta as isize
-                            + (if cbp < delta as usize { cbs } else { 0 }) as isize) as usize)
-                            << 1,
-                    );
+                    let pair =
+                        son.add(((cbp as isize - delta as isize + (if cbp < delta as usize { cbs } else { 0 }) as isize) as usize) << 1);
                     let diff = -(delta as isize);
                     let mut len = if len0 < len1 { len0 } else { len1 };
                     let pair0 = *pair;
@@ -495,11 +475,7 @@ unsafe fn get_matches_spec_n2(
                                 *ptr0 = pair1;
                                 *distances.sub(1) = ((d as usize - distances as usize) / 4) as u32;
                                 // USE_LONG_MATCH_OPT
-                                if hash == size
-                                    || *hash != delta
-                                    || *len_limit.offset(diff) != *len_limit
-                                    || d as *const u32 >= limit
-                                {
+                                if hash == size || *hash != delta || *len_limit.offset(diff) != *len_limit || d as *const u32 >= limit {
                                     break;
                                 }
                                 loop {
@@ -512,9 +488,7 @@ unsafe fn get_matches_spec_n2(
                                     cbp += 1;
                                     {
                                         let dest = son.add(cbp << 1);
-                                        let src = dest.offset(
-                                            (diff + (if cbp < delta as usize { cbs } else { 0 }) as isize) << 1,
-                                        );
+                                        let src = dest.offset((diff + (if cbp < delta as usize { cbs } else { 0 }) as isize) << 1);
                                         let p0 = *src;
                                         let p1 = *src.add(1);
                                         *dest = p0;
@@ -522,11 +496,7 @@ unsafe fn get_matches_spec_n2(
                                     }
                                     pos += 1;
                                     hash = hash.add(1);
-                                    if hash == size
-                                        || *hash != delta
-                                        || *len_limit.offset(diff) != *len_limit
-                                        || d as *const u32 >= limit
-                                    {
+                                    if hash == size || *hash != delta || *len_limit.offset(diff) != *len_limit || d as *const u32 >= limit {
                                         break;
                                     }
                                 }
@@ -640,10 +610,7 @@ unsafe fn bt_get_matches(mt: *mut MtShared, mut d: *mut u32) {
                     let sub_value = pos - (*bt).cyclic_buffer_size;
                     pos -= sub_value;
                     (*bt).pos = pos;
-                    normalize3(
-                        sub_value,
-                        std::slice::from_raw_parts_mut((*bt).son, (*bt).cyclic_buffer_size as usize * 2),
-                    );
+                    normalize3(sub_value, std::slice::from_raw_parts_mut((*bt).son, (*bt).cyclic_buffer_size as usize * 2));
                 }
                 {
                     let mut pos_res = pos;
@@ -807,8 +774,7 @@ impl MatchFinderMt {
                 return Err(SzError::InvalidArg("matchMaxLen".into()));
             }
             if (*p).bufs.is_empty() {
-                (*p).bufs =
-                    RawBuf::new_zeroed(K_HASH_BUFFER_SIZE + K_BT_BUFFER_SIZE).ok_or(SzError::OutOfMemory)?;
+                (*p).bufs = RawBuf::new_zeroed(K_HASH_BUFFER_SIZE + K_BT_BUFFER_SIZE).ok_or(SzError::OutOfMemory)?;
                 (*p).bt.hash_buf = (*p).bufs.as_mut_ptr();
                 (*p).lz.bt_buf = (*p).bt.hash_buf.add(K_HASH_BUFFER_SIZE);
             }
@@ -867,6 +833,22 @@ impl MatchFinderMt {
                 (*self.p).mf.set_pump((*self.p).bt_sync.filled_sem.clone());
             }
         }
+    }
+
+    /// Safe scoped form of [`set_stream`](Self::set_stream): `stream` is the input while `f`
+    /// runs (call `init` / `get_matches` ... inside; `create` may be called before); the worker
+    /// threads are stopped and the stream released when `f` returns or panics.
+    pub fn with_stream<T>(&mut self, stream: &mut dyn Read, f: impl FnOnce(&mut MatchFinderMt) -> T) -> T {
+        struct Guard<'a>(&'a mut MatchFinderMt);
+        impl Drop for Guard<'_> {
+            fn drop(&mut self) {
+                self.0.release_stream();
+            }
+        }
+        // SAFETY: the stream outlives the guard, which releases it before returning / unwinding.
+        unsafe { self.set_stream(stream) };
+        let g = Guard(self);
+        f(&mut *g.0)
     }
 
     /// `MatchFinderMt_ReleaseStream`: stops the worker threads (required at the end of each
@@ -970,10 +952,7 @@ impl MatchFinderMt {
             if (*p).lz.failure_lz_bt {
                 (*p).lz.bt_buf_pos = (*p).lz.failure_buf.as_ptr();
             } else {
-                let service = (*p)
-                    .lz
-                    .stream
-                    .map(|s| (s, &raw mut (*p).lz.read_error));
+                let service = (*p).lz.stream.map(|s| (s, &raw mut (*p).lz.read_error));
                 if let Some((s, e)) = service {
                     (*p).bt_sync.filled_sem.service(s, &mut *e);
                 }
@@ -1219,10 +1198,7 @@ impl Drop for MatchFinderMt {
         let p = self.p;
         // SAFETY: protocol of MtSync_Destruct; threads are joined before freeing.
         unsafe {
-            for (s, h) in [
-                (&raw mut (*p).bt_sync, self.bt_thread.take()),
-                (&raw mut (*p).hash_sync, self.hash_thread.take()),
-            ] {
+            for (s, h) in [(&raw mut (*p).bt_sync, self.bt_thread.take()), (&raw mut (*p).hash_sync, self.hash_thread.take())] {
                 if (*s).was_created {
                     mtsync_stop_writing(s);
                     (*s).exit.store(true, Ordering::SeqCst);

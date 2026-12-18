@@ -5,8 +5,7 @@
 //! [`extract_items`] (selected items of an opened archive) and [`test`].
 
 use crate::extract_callback::{
-    censor_node_check_path, read_pre_items, ArchiveExtractCallback, ExtractCallbackParams, ExtractNtOptions, OverwriteMode,
-    PathMode,
+    ArchiveExtractCallback, ExtractCallbackParams, ExtractNtOptions, OverwriteMode, PathMode, censor_node_check_path, read_pre_items,
 };
 use crate::extracting_file_path::get_correct_fs_file_name;
 use crate::hash_calc::HashBundle;
@@ -14,9 +13,10 @@ use crate::load_codecs::Codecs;
 use crate::open_archive::{ArchiveLink, OpenOptions, OpenType};
 use crate::set_properties::Property;
 use crate::ui::ExtractUi;
-use crate::wildcard::{compare_file_names, is_path1_prefixed_by_path2, split_path_to_parts_smart, CensorNode};
+use crate::wildcard::{CensorNode, compare_file_names, is_path1_prefixed_by_path2, split_path_to_parts_smart};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use sz_core::registry::arc_flags;
 use sz_core::{FileTime, PropId, Result, SzError};
 
 /// NExtractOutDirMode.
@@ -59,6 +59,8 @@ pub struct ExtractOptions {
     pub hash_methods: Vec<String>,
     /// Path prefix removed from items (GUI: extracting from a sub folder, "current paths").
     pub remove_path_parts: Vec<String>,
+    /// `-shd`: folder of the files listed in a hash archive (default: the archive's folder).
+    pub hash_dir: String,
 }
 
 impl Default for ExtractOptions {
@@ -82,6 +84,7 @@ impl Default for ExtractOptions {
             password: None,
             hash_methods: Vec::new(),
             remove_path_parts: Vec::new(),
+            hash_dir: String::new(),
         }
     }
 }
@@ -229,23 +232,30 @@ fn decompress_archive(
 
     if out_dir.is_empty() {
         out_dir = "./".into();
-    } else if !options.std_out_mode && !options.test_mode {
-        if let Err(e) = std::fs::create_dir_all(&out_dir) {
-            *error_message = format!("Cannot create output directory : {} : {}", crate::error_msg::io_error_text(&e), out_dir);
-            return Err(SzError::Io(e));
-        }
+    } else if let Err(e) = std::fs::create_dir_all(&out_dir) {
+        // CreateComplexDir(outDir): also in test and stdout modes, like 7-Zip
+        *error_message = format!("Cannot create output directory : {} : {}", crate::error_msg::io_error_text(&e), out_dir);
+        return Err(SzError::Io(e));
     }
 
     let calc_crc = ctx.hash.is_some();
     let pre_items = {
         let arc = link.top();
-        if options.std_in_mode {
-            read_pre_items(arc, None)?
-        } else {
-            read_pre_items(arc, Some(&real_indices))?
-        }
+        if options.std_in_mode { read_pre_items(arc, None)? } else { read_pre_items(arc, Some(&real_indices))? }
     };
     let password = options.password.clone().or_else(|| link.password.clone());
+    // DirPathPrefix_for_HashFiles: -shd, or the folder of the hash archive
+    let hash_dir_prefix = if ctx.codecs.formats[link.top().format_index].has_flag(arc_flags::HASH_HANDLER) {
+        let mut d = options.hash_dir.clone();
+        if d.is_empty() {
+            let p = &link.top().file_path;
+            let full = std::path::absolute(p).unwrap_or_else(|_| std::path::PathBuf::from(p));
+            d = full.parent().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+        }
+        Some(normalize_dir_prefix(d))
+    } else {
+        None
+    };
     let params = ExtractCallbackParams {
         nt: options.nt.clone(),
         wildcard_censor: if options.std_in_mode { Some(ctx.wildcard_censor) } else { None },
@@ -262,23 +272,25 @@ fn decompress_archive(
         password,
         pack_processed_before: ctx.pack_before,
         multi_total: ctx.multi_total,
+        hash_dir_prefix,
     };
     let test = options.test_mode && !calc_crc;
     let ecs = ArchiveExtractCallback::new(ctx.ui, link.top(), pre_items, params, ctx.overwrite);
+    if !options.std_in_mode && !options.test_mode && options.nt.hard_links {
+        ecs.prepare_hard_links(Some(&real_indices));
+    }
     let result = {
         let archive = link.archive_mut();
         let _ = sz_core::Progress::set_completed(&ecs, 0);
-        if options.std_in_mode {
-            archive.extract(None, test, &ecs)
-        } else {
-            archive.extract(Some(&real_indices), test, &ecs)
-        }
+        if options.std_in_mode { archive.extract(None, test, &ecs) } else { archive.extract(Some(&real_indices), test, &ecs) }
     };
     let res2 = ecs.finish();
     let c = ecs.counters();
     totals.num_folders += c.num_folders;
     totals.num_files += c.num_files;
     totals.unpack_size += c.unpack_size;
+    totals.num_alt_streams += c.num_alt_streams;
+    totals.alt_streams_unpack_size += c.alt_streams_unpack_size;
     if link.password.is_none() {
         link.password = ecs.password_used();
     }
@@ -340,12 +352,10 @@ pub fn extract_archives(
     } else {
         options.overwrite_mode
     });
-    let hash = if options.hash_methods.is_empty() {
-        None
-    } else {
-        Some(Mutex::new(HashBundle::new(codecs, &options.hash_methods)?))
-    };
+    let hash = if options.hash_methods.is_empty() { None } else { Some(Mutex::new(HashBundle::new(codecs, &options.hash_methods)?)) };
     let mut total_pack_processed = 0u64;
+    // LocalProgressSpec->InSize: pack size of the archives that were decompressed
+    let mut pack_stat = 0u64;
     let mut there_are_not_open_arcs = false;
     let mut password = options.password.clone();
     for i in 0..num_arcs {
@@ -391,14 +401,25 @@ pub fn extract_archives(
         if link.password.is_some() {
             password = link.password.clone();
         }
+        if codecs.formats[link.top().format_index].has_flag(arc_flags::HASH_HANDLER) && !options.test_mode {
+            // Real extracting is possible, but the user could think that a hash archive
+            // contains real files, so 7-Zip blocks it (v23: without breaking the process).
+            ui.open_result(&arc_path, &link, Err(&SzError::Unsupported("E_NOTIMPL".into())))?;
+            there_are_not_open_arcs = true;
+            if !options.std_in_mode {
+                total_pack_processed += arc_sizes[i];
+            }
+            continue;
+        }
         if !options.std_in_mode && !link.volume_paths.is_empty() {
             let mut correction = link.volumes_size as i64;
             for v in &link.volume_paths {
-                if let Some(index) = find_file_name_in_sorted_vector(arc_paths_full, v) {
-                    if index > i && index < num_arcs {
-                        skip_arcs[index] = true;
-                        correction -= arc_sizes[index] as i64;
-                    }
+                if let Some(index) = find_file_name_in_sorted_vector(arc_paths_full, v)
+                    && index > i
+                    && index < num_arcs
+                {
+                    skip_arcs[index] = true;
+                    correction -= arc_sizes[index] as i64;
                 }
             }
             if correction != 0 {
@@ -426,6 +447,7 @@ pub fn extract_archives(
         }
         link.close();
         total_pack_processed += pack_processed;
+        pack_stat += pack_processed;
         if let Err(e) = r {
             if matches!(e, SzError::Aborted) || !error_message.is_empty() {
                 return Err(e);
@@ -445,7 +467,7 @@ pub fn extract_archives(
         ui.set_completed(total_pack_processed)?;
     }
     st.num_archives = arc_paths.len() as u64;
-    st.pack_size = total_pack_processed;
+    st.pack_size = pack_stat;
     if let Some(h) = hash {
         *HASH_RESULT.lock().unwrap() = Some(h.into_inner().unwrap());
     }
@@ -462,15 +484,14 @@ pub fn take_last_hash_bundle() -> Option<HashBundle> {
 /// GUI API: extracts (or tests, with `options.test_mode`) whole archives.
 pub fn extract(codecs: &Codecs, options: &ExtractOptions, archives: &[PathBuf], ui: &dyn ExtractUi) -> Result<ExtractStats> {
     let paths: Vec<String> = archives.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-    let mut full: Vec<String> = archives
-        .iter()
-        .map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone()).to_string_lossy().into_owned())
-        .collect();
+    let mut full: Vec<String> =
+        archives.iter().map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone()).to_string_lossy().into_owned()).collect();
     full.sort_by(|a, b| compare_file_names(a, b));
     let mut censor = CensorNode::default();
     censor.add_wildcard();
     let mut msg = String::new();
-    extract_archives(codecs, &paths, &full, &censor, options, ui, &mut msg).map_err(|e| if msg.is_empty() { e } else { SzError::Other(msg) })
+    extract_archives(codecs, &paths, &full, &censor, options, ui, &mut msg)
+        .map_err(|e| if msg.is_empty() { e } else { SzError::Other(msg) })
 }
 
 /// GUI API: tests whole archives.
@@ -509,6 +530,7 @@ pub fn extract_items(link: &mut ArchiveLink, indices: &[u32], options: &ExtractO
     };
     let mut st = ExtractStats { num_archives: 1, pack_size, ..Default::default() };
     let mut msg = String::new();
-    decompress_archive(&ctx, link, pack_size, Some(indices), &mut msg, &mut st).map_err(|e| if msg.is_empty() { e } else { SzError::Other(msg) })?;
+    decompress_archive(&ctx, link, pack_size, Some(indices), &mut msg, &mut st)
+        .map_err(|e| if msg.is_empty() { e } else { SzError::Other(msg) })?;
     Ok(st)
 }

@@ -24,11 +24,10 @@ impl Default for BlockPackData {
 /// CheckSum(): XOR of little-endian 32-bit words; the tail bytes are packed big-endian-wise.
 pub fn check_sum(p: &[u8]) -> u32 {
     let mut sum = 0u32;
-    let mut chunks = p.chunks_exact(4);
-    for c in &mut chunks {
-        sum ^= u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+    let (chunks, r) = p.as_chunks::<4>();
+    for c in chunks {
+        sum ^= u32::from_le_bytes(*c);
     }
-    let r = chunks.remainder();
     match r.len() {
         3 => sum ^= ((r[0] as u32) << 16) ^ ((r[1] as u32) << 8) ^ r[2] as u32,
         2 => sum ^= ((r[0] as u32) << 8) ^ r[1] as u32,
@@ -40,11 +39,7 @@ pub fn check_sum(p: &[u8]) -> u32 {
 
 impl BlockPackData {
     pub fn new() -> Self {
-        BlockPackData {
-            buf: vec![0u8; BLOCK_SIZE as usize + OVER_READ_PAD_ZONE_SIZE],
-            size: 0,
-            header: [0; HEADER_SIZE + RESERVED_MAX],
-        }
+        BlockPackData { buf: vec![0u8; BLOCK_SIZE as usize + OVER_READ_PAD_ZONE_SIZE], size: 0, header: [0; HEADER_SIZE + RESERVED_MAX] }
     }
 
     pub fn init_for_new_block(&mut self) {
@@ -79,9 +74,7 @@ impl BlockPackData {
             return Ok(None);
         }
         self.buf[end..end + OVER_READ_PAD_ZONE_SIZE].fill(0xFF);
-        if u32::from_le_bytes([header[0], header[1], header[2], header[3]]) != 0
-            && check_sum(header) != check_sum(&self.buf[start..end])
-        {
+        if u32::from_le_bytes([header[0], header[1], header[2], header[3]]) != 0 && check_sum(header) != check_sum(&self.buf[start..end]) {
             return Ok(None);
         }
         self.size += pack_size;

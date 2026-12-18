@@ -316,10 +316,10 @@ pub fn xzs_read_backward(
         if start_offset == 0 {
             return Ok(info);
         }
-        if let Some(p) = progress {
-            if p.progress(end_offset - start_offset, u64::MAX).is_err() {
-                return Err((XzError::Fail, info, start_offset));
-            }
+        if let Some(p) = progress
+            && p.progress(end_offset - start_offset, u64::MAX).is_err()
+        {
+            return Err((XzError::Fail, info, start_offset));
         }
     }
 }

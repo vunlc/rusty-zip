@@ -8,7 +8,6 @@ use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId,
 pub const CHROME: Color32 = Color32::from_rgb(0xF0, 0xF0, 0xF0);
 pub const WINDOW: Color32 = Color32::WHITE;
 pub const TEXT: Color32 = Color32::BLACK;
-pub const GRAY_TEXT: Color32 = Color32::from_rgb(0x6D, 0x6D, 0x6D);
 pub const DISABLED_TEXT: Color32 = Color32::from_rgb(0xA0, 0xA0, 0xA0);
 pub const BORDER: Color32 = Color32::from_rgb(0xAD, 0xAD, 0xAD);
 pub const LIST_BORDER: Color32 = Color32::from_rgb(0x82, 0x87, 0x90);
@@ -130,13 +129,9 @@ pub fn apply(ctx: &egui::Context) {
         v.text_cursor.stroke = Stroke::new(1.0, TEXT);
         v.indent_has_left_vline = false;
         v.button_frame = true;
-        for w in [
-            &mut v.widgets.noninteractive,
-            &mut v.widgets.inactive,
-            &mut v.widgets.hovered,
-            &mut v.widgets.active,
-            &mut v.widgets.open,
-        ] {
+        for w in
+            [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open]
+        {
             w.corner_radius = CornerRadius::ZERO;
             w.expansion = 0.0;
             w.fg_stroke = Stroke::new(1.0, TEXT);
@@ -157,13 +152,4 @@ pub fn apply(ctx: &egui::Context) {
         v.widgets.open.weak_bg_fill = BUTTON_PRESSED_BG;
         v.widgets.open.bg_stroke = Stroke::new(1.0, BUTTON_PRESSED_BORDER);
     });
-}
-
-/// Frame for popup menus (Windows 10 menu: light gray, 1 px border).
-pub fn menu_frame() -> egui::Frame {
-    egui::Frame::new()
-        .fill(MENU_BG)
-        .stroke(Stroke::new(1.0, MENU_BORDER))
-        .inner_margin(Margin::same(2))
-        .shadow(Shadow { offset: [2, 2], blur: 4, spread: 0, color: Color32::from_black_alpha(50) })
 }

@@ -25,12 +25,14 @@ pub fn scan(paths: &[PathBuf], ui: Option<&dyn OpUi>) -> ScanTotals {
     let mut t = ScanTotals::default();
     let mut stack: Vec<PathBuf> = paths.to_vec();
     while let Some(p) = stack.pop() {
-        if let Some(ui) = ui {
-            if ui.is_cancelled() {
-                break;
-            }
+        if let Some(ui) = ui
+            && ui.is_cancelled()
+        {
+            break;
         }
-        let Ok(md) = fs::symlink_metadata(&p) else { continue };
+        let Ok(md) = fs::symlink_metadata(&p) else {
+            continue;
+        };
         if md.is_dir() {
             t.dirs += 1;
             if let Ok(rd) = fs::read_dir(&p) {
@@ -183,10 +185,7 @@ impl CopyCtx<'_> {
         let md = fs::symlink_metadata(src)?;
         if md.is_dir() {
             if dest.starts_with(src) {
-                return Err(SzError::Other(format!(
-                    "Cannot copy '{}' into itself",
-                    src.to_string_lossy()
-                )));
+                return Err(SzError::Other(format!("Cannot copy '{}' into itself", src.to_string_lossy())));
             }
             if self.is_move && fs::symlink_metadata(dest).is_err() && fs::rename(src, dest).is_ok() {
                 let t = scan(&[dest.to_path_buf()], None);
@@ -220,13 +219,7 @@ impl CopyCtx<'_> {
 
 /// Copies or moves `sources` into the directory `dest_dir` (or to the exact path `dest_dir`
 /// when `rename_single` is set and there is one source - "Copy To" a new name).
-pub fn copy_items(
-    sources: &[PathBuf],
-    dest_dir: &Path,
-    is_move: bool,
-    rename_single: Option<&Path>,
-    ui: Arc<dyn OpUi>,
-) -> Result<()> {
+pub fn copy_items(sources: &[PathBuf], dest_dir: &Path, is_move: bool, rename_single: Option<&Path>, ui: Arc<dyn OpUi>) -> Result<()> {
     ui.set_title(if is_move { "Moving..." } else { "Copying..." });
     ui.set_status("Scanning...");
     let totals = scan(sources, Some(ui.as_ref()));
@@ -281,8 +274,7 @@ pub fn move_to_trash(path: &Path) -> Result<()> {
         let s = NSString::from_str(&path.to_string_lossy());
         let url = NSURL::fileURLWithPath(&s);
         let fm = NSFileManager::defaultManager();
-        fm.trashItemAtURL_resultingItemURL_error(&url, None)
-            .map_err(|e| SzError::Other(e.localizedDescription().to_string()))
+        fm.trashItemAtURL_resultingItemURL_error(&url, None).map_err(|e| SzError::Other(e.localizedDescription().to_string()))
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -479,7 +471,7 @@ mod tests {
         fs::write(src.join("sub/b.bin"), vec![7u8; 3000]).unwrap();
         let dst = d.join("dst");
         let ui = Arc::new(TestUi::default());
-        copy_items(&[src.clone()], &dst, false, None, ui.clone()).unwrap();
+        copy_items(std::slice::from_ref(&src), &dst, false, None, ui.clone()).unwrap();
         assert_eq!(fs::read(dst.join("src/a.txt")).unwrap(), b"hello");
         assert_eq!(fs::read(dst.join("src/sub/b.bin")).unwrap().len(), 3000);
         assert_eq!(ui.completed.load(Ordering::Relaxed), 3005);
@@ -488,7 +480,7 @@ mod tests {
         assert!(dst.join("src/a_1.txt").exists());
         // move
         let mv = d.join("moved");
-        copy_items(&[src.clone()], &mv, true, None, ui.clone()).unwrap();
+        copy_items(std::slice::from_ref(&src), &mv, true, None, ui.clone()).unwrap();
         assert!(!src.exists());
         assert!(mv.join("src/sub/b.bin").exists());
         assert!(ui.errors.lock().unwrap().is_empty());

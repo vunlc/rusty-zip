@@ -58,9 +58,7 @@ impl Decoder for Ppmd7Decoder {
         }
         let order = props[0] as u32;
         let mem_size = u32::from_le_bytes([props[1], props[2], props[3], props[4]]);
-        if !(PPMD7_MIN_ORDER..=PPMD7_MAX_ORDER).contains(&order)
-            || !(PPMD7_MIN_MEM_SIZE..=PPMD7_MAX_MEM_SIZE).contains(&mem_size)
-        {
+        if !(PPMD7_MIN_ORDER..=PPMD7_MAX_ORDER).contains(&order) || !(PPMD7_MIN_MEM_SIZE..=PPMD7_MAX_MEM_SIZE).contains(&mem_size) {
             return Err(SzError::Unsupported(format!("PPMd: order {order}, memory {mem_size}")));
         }
         self.order = order;

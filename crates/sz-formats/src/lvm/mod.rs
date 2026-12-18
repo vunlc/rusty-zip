@@ -9,10 +9,7 @@
 use crate::mbr::handler_cont::{cont_extract, cont_get_stream};
 use sz_core::error::error_flags;
 use sz_core::util::{get_u32, get_u64};
-use sz_core::{
-    ArcInfo, ExtractCallback, FileTime, InArchive, InStreamRef, OpResult, OpenCallback, PropId, PropValue, Result,
-    SzError,
-};
+use sz_core::{ArcInfo, ExtractCallback, FileTime, InArchive, InStreamRef, OpResult, OpenCallback, PropId, PropValue, Result, SzError};
 
 /// k_Signature ("LABELONE", at sector 1).
 pub const SIGNATURE: [u8; 8] = *b"LABELONE";
@@ -208,10 +205,7 @@ impl ConfigItem {
                         break;
                     }
                     let mut val = PropVal::default();
-                    i = match fill_prop(s, i, &mut val) {
-                        Some(x) => x,
-                        None => return None,
-                    };
+                    i = fill_prop(s, i, &mut val)?;
                     prop.vector.push(val);
                     i = skip_spaces(s, i);
                     if at(s, i) == b',' {
@@ -385,16 +379,16 @@ pub struct LvmHandler {
     cfg_size: u64,
 }
 
-const PROPS: &[PropId] =
-    &[PropId::Path, PropId::Size, PropId::FileSystem, PropId::Characts, PropId::Offset, PropId::Id];
+const PROPS: &[PropId] = &[PropId::Path, PropId::Size, PropId::FileSystem, PropId::Characts, PropId::Offset, PropId::Id];
 const ARC_PROPS: &[PropId] = &[PropId::Id, PropId::CTime, PropId::ClusterSize];
 
 fn get_log(num: u64) -> Option<u32> {
     (0..64).find(|&i| (1u64 << i) == num)
 }
 
+/// `prop = AString` (AllocBstrFromAscii): bytes map 1:1 to code points.
 fn bytes_to_string(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
+    crate::common::utf_convert::ascii_to_unicode(b)
 }
 
 impl LvmHandler {
@@ -530,9 +524,7 @@ impl LvmHandler {
                 let pe_start = ci.get_number("pe_start");
                 let pe_count = ci.get_number("pe_count");
                 match (pe_start, pe_count) {
-                    (Some(pe_start), Some(pe_count)) => {
-                        phy_vols.push(PhyVol { name: ci.name.clone(), pe_start, pe_count })
-                    }
+                    (Some(pe_start), Some(pe_count)) => phy_vols.push(PhyVol { name: ci.name.clone(), pe_start, pe_count }),
                     _ => return Err(bad()),
                 }
             }
@@ -571,12 +563,7 @@ impl LvmHandler {
             if pv.pe_count > 1u64 << (62 - 9 - bits) {
                 return Err(bad());
             }
-            self.items.push(Item {
-                pos: pv.pe_start << 9,
-                size: pv.pe_count << (bits + 9),
-                name: pv.name.clone(),
-                is_supported: true,
-            });
+            self.items.push(Item { pos: pv.pe_start << 9, size: pv.pe_count << (bits + 9), name: pv.name.clone(), is_supported: true });
         }
         Ok(())
     }
@@ -638,11 +625,8 @@ impl InArchive for LvmHandler {
                 // UnixTime64_To_FileTime (no precision marker: plain FILETIME).
                 let t = self.c_time as i64;
                 const UNIX_OFFSET: i64 = 11_644_473_600;
-                let ticks = if t > i64::MAX / 10_000_000 - UNIX_OFFSET {
-                    u64::MAX
-                } else {
-                    ((t + UNIX_OFFSET) as u64).wrapping_mul(10_000_000)
-                };
+                let ticks =
+                    if t > i64::MAX / 10_000_000 - UNIX_OFFSET { u64::MAX } else { ((t + UNIX_OFFSET) as u64).wrapping_mul(10_000_000) };
                 PropValue::Time(FileTime::new(ticks))
             }
             PropId::ErrorFlags => {

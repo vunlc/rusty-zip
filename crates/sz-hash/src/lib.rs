@@ -23,15 +23,15 @@ pub mod xxh64;
 
 pub use blake2sp::Blake2sp;
 pub use bzip2_crc::{BZip2CombinedCrc, BZip2Crc, Cksum};
-pub use crc32::{crc32_combine, crc32_update, Crc32};
+pub use crc32::{Crc32, crc32_combine, crc32_update};
 pub use crc64::crc64_update;
 pub use md5::Md5;
 pub use reg::{
-    all_hashes, digest_to_string, find_hash, find_hash_by_id, Blake2spHasher, CksumHasher, Crc32Hasher, Crc64Hasher, Md5Hasher,
-    Sha1Hasher, Sha256Hasher, Sha384Hasher, Sha3_256Hasher, Sha512Hasher, Xxh64Hasher,
+    Blake2spHasher, CksumHasher, Crc32Hasher, Crc64Hasher, Md5Hasher, Sha1Hasher, Sha3_256Hasher, Sha256Hasher, Sha384Hasher, Sha512Hasher,
+    Xxh64Hasher, all_hashes, digest_to_string, find_hash, find_hash_by_id,
 };
 pub use sha1::Sha1;
-pub use sha256::Sha256;
 pub use sha3::Sha3;
+pub use sha256::Sha256;
 pub use sha512::Sha512;
 pub use xxh64::{Xxh64, Xxh64State};

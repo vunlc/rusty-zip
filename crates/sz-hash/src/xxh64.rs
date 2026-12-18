@@ -41,16 +41,14 @@ impl Xxh64State {
     /// `Xxh64State_Init` (seed 0).
     pub fn new() -> Self {
         let seed = 0u64;
-        Xxh64State {
-            v: [seed.wrapping_add(P1).wrapping_add(P2), seed.wrapping_add(P2), seed, seed.wrapping_sub(P1)],
-        }
+        Xxh64State { v: [seed.wrapping_add(P1).wrapping_add(P2), seed.wrapping_add(P2), seed, seed.wrapping_sub(P1)] }
     }
 
     /// `Xxh64State_UpdateBlocks`: `data.len()` must be a non-zero multiple of 32.
     pub fn update_blocks(&mut self, data: &[u8]) {
-        debug_assert!(data.len() % XXH64_BLOCK_SIZE == 0);
+        debug_assert!(data.len().is_multiple_of(XXH64_BLOCK_SIZE));
         let [mut v0, mut v1, mut v2, mut v3] = self.v;
-        for b in data.chunks_exact(XXH64_BLOCK_SIZE) {
+        for b in data.as_chunks::<XXH64_BLOCK_SIZE>().0 {
             v0 = round(v0, rd64(b, 0));
             v1 = round(v1, rd64(b, 8));
             v2 = round(v2, rd64(b, 16));

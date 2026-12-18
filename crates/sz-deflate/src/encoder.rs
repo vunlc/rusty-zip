@@ -6,7 +6,7 @@
 
 use crate::bitwriter::BitWriter;
 use crate::consts::*;
-use crate::lz_private::MatchFinder;
+use crate::lz_private::{MatchFinder, MfBufs};
 use crate::props::DeflateProps;
 use std::io::{Read, Write};
 use sz_core::codec::CoderProps;
@@ -161,6 +161,31 @@ impl EncSettings {
     }
 }
 
+/// Heap buffers of a [`Coder`] kept between encoding runs (7-Zip's `CCoder::Create` allocates
+/// `m_Values`, `m_Tables`, the match arrays and the match finder once per coder object).
+#[derive(Default)]
+pub(crate) struct CoderCache {
+    mf: MfBufs,
+    values: Vec<CodeValue>,
+    match_buf: Vec<u16>,
+    distance_tmp: Vec<u32>,
+    tables: Vec<Tables>,
+    optimum: Vec<Optimal>,
+    out: Vec<u8>,
+}
+
+const DISTANCE_TMP_LEN: usize = K_MATCH_MAX_LEN as usize * 2 + 3;
+
+/// Returns `v` resized to `n` items (reallocated as `fill` items only if its length differs;
+/// the contents of a reused buffer are always written before being read).
+fn reuse_vec<T: Clone>(mut v: Vec<T>, n: usize, fill: T) -> Vec<T> {
+    if v.len() != n {
+        v.clear();
+        v.resize(n, fill);
+    }
+    v
+}
+
 /// One encoding run (CCoder state between Create() and the end of CodeReal()).
 pub(crate) struct Coder<'a> {
     mf: MatchFinder<'a>,
@@ -209,7 +234,7 @@ pub(crate) struct Coder<'a> {
     level_codes: [u32; K_LEVEL_TABLE_SIZE],
     level_lens: [u8; K_LEVEL_TABLE_SIZE],
 
-    distance_tmp: Box<[u32; K_MATCH_MAX_LEN as usize * 2 + 3]>,
+    distance_tmp: Vec<u32>,
     block_size_res: u32,
     tables: Vec<Tables>,
     optimum: Vec<Optimal>,
@@ -217,13 +242,16 @@ pub(crate) struct Coder<'a> {
 
 impl<'a> Coder<'a> {
     /// CCoder::Create + the start of CodeReal. `input` is a stream, or `direct` holds the whole
-    /// input in memory (`dict_len` leading bytes are history only).
+    /// input in memory (`dict_len` leading bytes are history only). The buffers of `cache` are
+    /// reused (see [`Coder::into_cache`]).
     pub fn new(
         settings: &EncSettings,
         deflate64: bool,
         input: Option<&'a mut dyn Read>,
         direct: Option<Vec<u8>>,
+        cache: CoderCache,
     ) -> Result<Self> {
+        let CoderCache { mf: mf_bufs, values, match_buf, distance_tmp, tables, optimum, mut out } = cache;
         let s = settings;
         let check_static = s.num_passes != 1 || s.num_div_passes != 1;
         let is_multi_pass = check_static || (s.num_passes != 1 || s.num_div_passes != 1);
@@ -231,6 +259,7 @@ impl<'a> Coder<'a> {
         let mut mf = MatchFinder::create(
             input,
             direct,
+            mf_bufs,
             s.bt_mode,
             if deflate64 { K_HISTORY_SIZE64 } else { K_HISTORY_SIZE32 },
             K_NUM_OPTS + K_MAX_UNCOMPRESSED_BLOCK_SIZE,
@@ -241,13 +270,16 @@ impl<'a> Coder<'a> {
         if s.match_finder_cycles != 0 {
             mf.cut_value = s.match_finder_cycles;
         }
-        let match_buf_len =
-            if is_multi_pass { K_MATCH_ARRAY_SIZE as usize } else { (K_MATCH_MAX_LEN as usize + 2) * 2 };
+        let match_buf_len = if is_multi_pass { K_MATCH_ARRAY_SIZE as usize } else { (K_MATCH_MAX_LEN as usize + 2) * 2 };
+        out.clear();
+        if out.capacity() < 1 << 16 {
+            out.reserve(1 << 16);
+        }
         Ok(Coder {
             mf,
-            out: BitWriter::with_capacity(1 << 16),
-            values: vec![CodeValue::default(); K_MAX_UNCOMPRESSED_BLOCK_SIZE as usize],
-            match_buf: vec![0u16; match_buf_len],
+            out: BitWriter::from_vec(out),
+            values: reuse_vec(values, K_MAX_UNCOMPRESSED_BLOCK_SIZE as usize, CodeValue::default()),
+            match_buf: reuse_vec(match_buf, match_buf_len, 0u16),
             md: 0,
             num_fast_bytes: s.num_fast_bytes,
             fast_mode: s.fast_mode,
@@ -281,11 +313,24 @@ impl<'a> Coder<'a> {
             dist_codes: [0; K_DIST_TABLE_SIZE64],
             level_codes: [0; K_LEVEL_TABLE_SIZE],
             level_lens: [0; K_LEVEL_TABLE_SIZE],
-            distance_tmp: Box::new([0u32; K_MATCH_MAX_LEN as usize * 2 + 3]),
+            distance_tmp: reuse_vec(distance_tmp, DISTANCE_TMP_LEN, 0u32),
             block_size_res: 0,
-            tables: vec![Tables::default(); K_NUM_TABLES],
-            optimum: vec![Optimal::default(); K_NUM_OPTS as usize],
+            tables: reuse_vec(tables, K_NUM_TABLES, Tables::default()),
+            optimum: reuse_vec(optimum, K_NUM_OPTS as usize, Optimal::default()),
         })
+    }
+
+    /// Ends the run and returns its buffers for the next [`Coder::new`] (`out` is cleared then).
+    pub fn into_cache(self) -> CoderCache {
+        CoderCache {
+            mf: self.mf.into_bufs(),
+            values: self.values,
+            match_buf: self.match_buf,
+            distance_tmp: self.distance_tmp,
+            tables: self.tables,
+            optimum: self.optimum,
+            out: self.out.out,
+        }
     }
 
     #[inline(always)]
@@ -304,11 +349,7 @@ impl<'a> Coder<'a> {
             }
         }
         let distance_tmp = &mut *self.distance_tmp;
-        let num_pairs = if self.bt_mode {
-            self.mf.bt3zip_get_matches(distance_tmp)
-        } else {
-            self.mf.hc3zip_get_matches(distance_tmp)
-        };
+        let num_pairs = if self.bt_mode { self.mf.bt3zip_get_matches(distance_tmp) } else { self.mf.hc3zip_get_matches(distance_tmp) };
         let md = self.md;
         self.match_buf[md] = num_pairs as u16;
         if num_pairs != 0 {
@@ -326,9 +367,8 @@ impl<'a> Coder<'a> {
                 if num_avail > self.match_max_len {
                     num_avail = self.match_max_len;
                 }
-                let data = self.mf.data();
-                while len < num_avail && data[pby + len as usize] == data[pby2 + len as usize] {
-                    len += 1;
+                if len < num_avail {
+                    len = crate::lz_private::common_len(self.mf.data(), pby2, pby, len as usize, num_avail as usize) as u32;
                 }
                 self.match_buf[md + 1 + num_pairs - 2] = len as u16;
             }
@@ -376,11 +416,49 @@ impl<'a> Coder<'a> {
 
     #[inline(never)]
     fn get_optimal(&mut self, back_res: &mut u32) -> u32 {
+        // Index invariants (as in the C code): `cur < K_NUM_OPTS_BASE` inside the loop and match
+        // lengths are <= K_MATCH_MAX_LEN, so every optimum index is < K_NUM_OPTS; the match
+        // record at `md` (count + pairs) lies inside `match_buf` (see get_matches); position
+        // slots are < K_DIST_TABLE_SIZE64 and length indexes < K_NUM_LEN_SYMBOLS_MAX.
+        macro_rules! opt {
+            ($i:expr) => {{
+                let i = $i as usize;
+                debug_assert!(i < self.optimum.len());
+                // SAFETY: see the index invariants above.
+                unsafe { self.optimum.get_unchecked_mut(i) }
+            }};
+        }
+        macro_rules! mb {
+            ($i:expr) => {{
+                let i = $i;
+                debug_assert!(i < self.match_buf.len());
+                // SAFETY: see the index invariants above.
+                unsafe { *self.match_buf.get_unchecked(i) }
+            }};
+        }
+        macro_rules! len_price {
+            ($i:expr) => {{
+                let i = $i as usize;
+                debug_assert!(i < self.len_prices.len());
+                // SAFETY: see the index invariants above.
+                unsafe { *self.len_prices.get_unchecked(i) as u32 }
+            }};
+        }
+        macro_rules! pos_price {
+            ($d:expr) => {{
+                let i = get_pos_slot($d);
+                debug_assert!(i < self.pos_prices.len());
+                // SAFETY: see the index invariants above.
+                unsafe { *self.pos_prices.get_unchecked(i) as u32 }
+            }};
+        }
+
         if self.optimum_end_index != self.optimum_current_index {
-            let oci = self.optimum_current_index as usize;
-            let len = self.optimum[oci].pos_prev as u32 - self.optimum_current_index;
-            *back_res = self.optimum[oci].back_prev as u32;
-            self.optimum_current_index = self.optimum[oci].pos_prev as u32;
+            let oci = self.optimum_current_index;
+            let o = *opt!(oci);
+            let len = o.pos_prev as u32 - oci;
+            *back_res = o.back_prev as u32;
+            self.optimum_current_index = o.pos_prev as u32;
             return len;
         }
         self.optimum_current_index = 0;
@@ -391,33 +469,39 @@ impl<'a> Coder<'a> {
         let mut len_end;
         {
             let md = self.md;
-            let num_distance_pairs = self.match_buf[md] as usize;
+            let num_distance_pairs = mb!(md) as usize;
             if num_distance_pairs == 0 {
                 return 1;
             }
             let mds = md + 1;
-            len_end = self.match_buf[mds + num_distance_pairs - 2] as u32;
+            len_end = mb!(mds + num_distance_pairs - 2) as u32;
             if len_end > self.num_fast_bytes {
-                *back_res = self.match_buf[mds + num_distance_pairs - 1] as u32;
+                *back_res = mb!(mds + num_distance_pairs - 1) as u32;
                 self.move_pos(len_end - 1);
                 return len_end;
             }
             let lit = self.cur_byte(self.additional_offset);
-            self.optimum[1].price = self.literal_prices[lit as usize] as u32;
-            self.optimum[1].pos_prev = 0;
-
-            self.optimum[2].price = K_IFINITY_PRICE;
-            self.optimum[2].pos_prev = 1;
+            let lit_price = self.literal_prices[lit as usize] as u32;
+            {
+                let o = opt!(1);
+                o.price = lit_price;
+                o.pos_prev = 0;
+            }
+            {
+                let o = opt!(2);
+                o.price = K_IFINITY_PRICE;
+                o.pos_prev = 1;
+            }
 
             let mut offs = 0usize;
             for i in K_MATCH_MIN_LEN..=len_end {
-                let distance = self.match_buf[mds + offs + 1] as u32;
-                let o = &mut self.optimum[i as usize];
+                let distance = mb!(mds + offs + 1) as u32;
+                let price = len_price!(i - K_MATCH_MIN_LEN) + pos_price!(distance);
+                let o = opt!(i);
                 o.pos_prev = 0;
                 o.back_prev = distance as u16;
-                o.price = self.len_prices[(i - K_MATCH_MIN_LEN) as usize] as u32
-                    + self.pos_prices[get_pos_slot(distance)] as u32;
-                if i == self.match_buf[mds + offs] as u32 {
+                o.price = price;
+                if i == mb!(mds + offs) as u32 {
                     offs += 2;
                 }
             }
@@ -432,24 +516,27 @@ impl<'a> Coder<'a> {
             self.get_matches();
             let md = self.md;
             let mds = md + 1;
-            let num_distance_pairs = self.match_buf[md] as usize;
+            let num_distance_pairs = mb!(md) as usize;
             let mut new_len = 0u32;
             if num_distance_pairs != 0 {
-                new_len = self.match_buf[mds + num_distance_pairs - 2] as u32;
+                new_len = mb!(mds + num_distance_pairs - 2) as u32;
                 if new_len > self.num_fast_bytes {
                     let len = self.backward(back_res, cur);
-                    self.optimum[cur as usize].back_prev = self.match_buf[mds + num_distance_pairs - 1];
+                    let back = mb!(mds + num_distance_pairs - 1);
                     self.optimum_end_index = cur + new_len;
-                    self.optimum[cur as usize].pos_prev = self.optimum_end_index as u16;
+                    let end = self.optimum_end_index as u16;
+                    let o = opt!(cur);
+                    o.back_prev = back;
+                    o.pos_prev = end;
                     self.move_pos(new_len - 1);
                     return len;
                 }
             }
-            let mut cur_price = self.optimum[cur as usize].price;
+            let mut cur_price = opt!(cur).price;
             {
                 let lit = self.cur_byte(self.additional_offset.wrapping_sub(cur));
                 let cur_and1_price = cur_price + self.literal_prices[lit as usize] as u32;
-                let o = &mut self.optimum[cur as usize + 1];
+                let o = opt!(cur + 1);
                 if cur_and1_price < o.price {
                     o.price = cur_and1_price;
                     o.pos_prev = cur as u16;
@@ -460,28 +547,28 @@ impl<'a> Coder<'a> {
             }
             while len_end < cur + new_len {
                 len_end += 1;
-                self.optimum[len_end as usize].price = K_IFINITY_PRICE;
+                opt!(len_end).price = K_IFINITY_PRICE;
             }
             let mut offs = 0usize;
-            let mut distance = self.match_buf[mds + offs + 1] as u32;
-            cur_price += self.pos_prices[get_pos_slot(distance)] as u32;
+            let mut distance = mb!(mds + offs + 1) as u32;
+            cur_price += pos_price!(distance);
             let mut len_test = K_MATCH_MIN_LEN;
             loop {
-                let cur_and_len_price = cur_price + self.len_prices[(len_test - K_MATCH_MIN_LEN) as usize] as u32;
-                let o = &mut self.optimum[(cur + len_test) as usize];
+                let cur_and_len_price = cur_price + len_price!(len_test - K_MATCH_MIN_LEN);
+                let o = opt!(cur + len_test);
                 if cur_and_len_price < o.price {
                     o.price = cur_and_len_price;
                     o.pos_prev = cur as u16;
                     o.back_prev = distance as u16;
                 }
-                if len_test == self.match_buf[mds + offs] as u32 {
+                if len_test == mb!(mds + offs) as u32 {
                     offs += 2;
                     if offs == num_distance_pairs {
                         break;
                     }
-                    cur_price -= self.pos_prices[get_pos_slot(distance)] as u32;
-                    distance = self.match_buf[mds + offs + 1] as u32;
-                    cur_price += self.pos_prices[get_pos_slot(distance)] as u32;
+                    cur_price -= pos_price!(distance);
+                    distance = mb!(mds + offs + 1) as u32;
+                    cur_price += pos_price!(distance);
                 }
                 len_test += 1;
             }
@@ -548,8 +635,7 @@ impl<'a> Coder<'a> {
     }
 
     fn level_table_code(&mut self, use_dist: bool, num_levels: usize) {
-        let levels: &[u8] =
-            if use_dist { &self.new_levels.dist_levels[..] } else { &self.new_levels.lit_len_levels[..] };
+        let levels: &[u8] = if use_dist { &self.new_levels.dist_levels[..] } else { &self.new_levels.lit_len_levels[..] };
         let lens = &self.level_lens;
         let codes = &self.level_codes;
         let out = &mut self.out;
@@ -613,12 +699,8 @@ impl<'a> Coder<'a> {
     }
 
     fn get_lz_block_price(&self) -> u32 {
-        huffman_get_price_spec(
-            &self.main_freqs,
-            &self.new_levels.lit_len_levels,
-            &self.len_direct_bits[..],
-            K_SYMBOL_MATCH,
-        ) + huffman_get_price_spec(&self.dist_freqs, &self.new_levels.dist_levels, &K_DIST_DIRECT_BITS, 0)
+        huffman_get_price_spec(&self.main_freqs, &self.new_levels.lit_len_levels, &self.len_direct_bits[..], K_SYMBOL_MATCH)
+            + huffman_get_price_spec(&self.dist_freqs, &self.new_levels.dist_levels, &K_DIST_DIRECT_BITS, 0)
     }
 
     #[inline(never)]
@@ -633,8 +715,7 @@ impl<'a> Coder<'a> {
             if self.optimum_current_index == self.optimum_end_index
                 && (self.m_pos >= K_MATCH_ARRAY_LIMIT
                     || self.block_size_res >= block_size
-                    || (!self.second_pass
-                        && (self.mf.num_available_bytes() == 0 || self.value_index >= self.value_block_size)))
+                    || (!self.second_pass && (self.mf.num_available_bytes() == 0 || self.value_index >= self.value_block_size)))
             {
                 break;
             }
@@ -671,8 +752,7 @@ impl<'a> Coder<'a> {
         for i in 0..self.num_len_combinations as usize {
             let slot = G_LEN_SLOTS[i] as usize;
             let price = levels.lit_len_levels[K_SYMBOL_MATCH + slot];
-            self.len_prices[i] =
-                (if price != 0 { price } else { K_NO_LEN_STAT_PRICE }) + self.len_direct_bits[slot];
+            self.len_prices[i] = (if price != 0 { price } else { K_NO_LEN_STAT_PRICE }) + self.len_direct_bits[slot];
         }
         for i in 0..K_DIST_TABLE_SIZE64 {
             let price = levels.dist_levels[i];
@@ -713,10 +793,7 @@ impl<'a> Coder<'a> {
         loop {
             let cur_block_size = if block_size < (1 << 16) { block_size } else { (1 << 16) - 1 };
             block_size -= cur_block_size;
-            self.out.write_bits(
-                if final_block && block_size == 0 { K_FINAL_BLOCK } else { K_NOT_FINAL_BLOCK },
-                K_FINAL_BLOCK_FIELD_SIZE,
-            );
+            self.out.write_bits(if final_block && block_size == 0 { K_FINAL_BLOCK } else { K_NOT_FINAL_BLOCK }, K_FINAL_BLOCK_FIELD_SIZE);
             self.out.write_bits(K_BLOCK_STORED, K_BLOCK_TYPE_FIELD_SIZE);
             self.out.flush_byte();
             self.out.write_bits(cur_block_size & 0xFFFF, K_STORED_BLOCK_LENGTH_FIELD_SIZE);
@@ -758,15 +835,12 @@ impl<'a> Coder<'a> {
         self.tables[table_index].levels = self.new_levels;
 
         self.num_lit_len_levels = K_MAIN_TABLE_SIZE;
-        while self.num_lit_len_levels > K_NUM_LIT_LEN_CODES_MIN
-            && self.new_levels.lit_len_levels[self.num_lit_len_levels - 1] == 0
-        {
+        while self.num_lit_len_levels > K_NUM_LIT_LEN_CODES_MIN && self.new_levels.lit_len_levels[self.num_lit_len_levels - 1] == 0 {
             self.num_lit_len_levels -= 1;
         }
 
         self.num_dist_levels = K_DIST_TABLE_SIZE64;
-        while self.num_dist_levels > K_NUM_DIST_CODES_MIN && self.new_levels.dist_levels[self.num_dist_levels - 1] == 0
-        {
+        while self.num_dist_levels > K_NUM_DIST_CODES_MIN && self.new_levels.dist_levels[self.num_dist_levels - 1] == 0 {
             self.num_dist_levels -= 1;
         }
 
@@ -873,8 +947,7 @@ impl<'a> Coder<'a> {
             if t.store_mode {
                 self.write_store_block(t.block_size_res, self.additional_offset, final_block);
             } else {
-                self.out
-                    .write_bits(if final_block { K_FINAL_BLOCK } else { K_NOT_FINAL_BLOCK }, K_FINAL_BLOCK_FIELD_SIZE);
+                self.out.write_bits(if final_block { K_FINAL_BLOCK } else { K_NOT_FINAL_BLOCK }, K_FINAL_BLOCK_FIELD_SIZE);
                 if t.static_mode {
                     self.out.write_bits(K_BLOCK_FIXED_HUFFMAN, K_BLOCK_TYPE_FIELD_SIZE);
                     self.try_fixed_block(table_index);
@@ -891,12 +964,9 @@ impl<'a> Coder<'a> {
                         self.try_dyn_block(table_index, 1);
                     }
                     self.out.write_bits(K_BLOCK_DYNAMIC_HUFFMAN, K_BLOCK_TYPE_FIELD_SIZE);
-                    self.out
-                        .write_bits((self.num_lit_len_levels - K_NUM_LIT_LEN_CODES_MIN) as u32, K_NUM_LEN_CODES_FIELD_SIZE);
-                    self.out
-                        .write_bits((self.num_dist_levels - K_NUM_DIST_CODES_MIN) as u32, K_NUM_DIST_CODES_FIELD_SIZE);
-                    self.out
-                        .write_bits(self.num_level_codes - K_NUM_LEVEL_CODES_MIN as u32, K_NUM_LEVEL_CODES_FIELD_SIZE);
+                    self.out.write_bits((self.num_lit_len_levels - K_NUM_LIT_LEN_CODES_MIN) as u32, K_NUM_LEN_CODES_FIELD_SIZE);
+                    self.out.write_bits((self.num_dist_levels - K_NUM_DIST_CODES_MIN) as u32, K_NUM_DIST_CODES_FIELD_SIZE);
+                    self.out.write_bits(self.num_level_codes - K_NUM_LEVEL_CODES_MIN as u32, K_NUM_LEVEL_CODES_FIELD_SIZE);
                     for i in 0..self.num_level_codes as usize {
                         self.out.write_bits(self.level_levels[i] as u32, K_LEVEL_FIELD_SIZE);
                     }
@@ -913,11 +983,7 @@ impl<'a> Coder<'a> {
 
     /// The main loop of CodeReal. `final_ok` = whether the last block may carry BFINAL
     /// (false for non-final parallel chunks). Calls `on_block(in_pos, out)` after each block.
-    pub fn code(
-        &mut self,
-        final_ok: bool,
-        mut on_block: impl FnMut(u64, &mut BitWriter) -> Result<()>,
-    ) -> Result<u64> {
+    pub fn code(&mut self, final_ok: bool, mut on_block: impl FnMut(u64, &mut BitWriter) -> Result<()>) -> Result<u64> {
         let mut now_pos: u64 = 0;
         self.optimum_end_index = 0;
         self.optimum_current_index = 0;
@@ -972,8 +1038,7 @@ fn huffman_get_price(freqs: &[u32], lens: &[u8], num: usize) -> u32 {
 
 fn huffman_get_price_spec(freqs: &[u32], lens: &[u8], extra_bits: &[u8], extra_base: usize) -> u32 {
     let num = lens.len().min(freqs.len());
-    huffman_get_price(freqs, lens, num)
-        .wrapping_add(huffman_get_price(&freqs[extra_base..], extra_bits, num - extra_base))
+    huffman_get_price(freqs, lens, num).wrapping_add(huffman_get_price(&freqs[extra_base..], extra_bits, num - extra_base))
 }
 
 /// Huffman_ReverseBits (supports code lengths <= 12).
@@ -993,11 +1058,7 @@ fn get_store_price(mut block_size: u32, mut bit_position: u32) -> u32 {
         let next_bit_position = (bit_position + K_FINAL_BLOCK_FIELD_SIZE + K_BLOCK_TYPE_FIELD_SIZE) & 7;
         let num_bits_for_align = if next_bit_position > 0 { 8 - next_bit_position } else { 0 };
         let cur_block_size = if block_size < (1 << 16) { block_size } else { (1 << 16) - 1 };
-        price += K_FINAL_BLOCK_FIELD_SIZE
-            + K_BLOCK_TYPE_FIELD_SIZE
-            + num_bits_for_align
-            + (2 + 2) * 8
-            + cur_block_size * 8;
+        price += K_FINAL_BLOCK_FIELD_SIZE + K_BLOCK_TYPE_FIELD_SIZE + num_bits_for_align + (2 + 2) * 8 + cur_block_size * 8;
         bit_position = 0;
         block_size -= cur_block_size;
         if block_size == 0 {
@@ -1011,11 +1072,14 @@ fn get_store_price(mut block_size: u32, mut bit_position: u32) -> u32 {
 pub struct DeflateEncoder {
     deflate64: bool,
     props: DeflateProps,
+    /// Buffers kept between `encode` calls (the zip handler encodes every entry with one
+    /// encoder object, as 7-Zip's CAddCommon does).
+    cache: Option<CoderCache>,
 }
 
 impl DeflateEncoder {
     pub fn new(deflate64: bool) -> Self {
-        DeflateEncoder { deflate64, props: DeflateProps::default() }
+        DeflateEncoder { deflate64, props: DeflateProps::default(), cache: None }
     }
 
     /// Sets the properties directly (alternative to `set_props`).
@@ -1077,7 +1141,8 @@ impl Encoder for DeflateEncoder {
         progress: Option<&dyn CoderProgress>,
     ) -> Result<()> {
         let settings = EncSettings::from_props(&self.props, self.deflate64);
-        let mut coder = Coder::new(&settings, self.deflate64, Some(input), None)?;
+        let cache = self.cache.take().unwrap_or_default();
+        let mut coder = Coder::new(&settings, self.deflate64, Some(input), None, cache)?;
         coder.init_match_finder();
         let mut written: u64 = 0;
         let res = coder.code(true, |now_pos, w| {
@@ -1092,7 +1157,9 @@ impl Encoder for DeflateEncoder {
         }
         res?;
         coder.out.flush_byte();
-        output.write_all(&coder.out.out)?;
+        let r = output.write_all(&coder.out.out);
+        self.cache = Some(coder.into_cache());
+        r?;
         Ok(())
     }
 }

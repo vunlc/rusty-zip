@@ -3,10 +3,26 @@
 pub const MD5_BLOCK_SIZE: usize = 64;
 pub const MD5_DIGEST_SIZE: usize = 16;
 
-macro_rules! f1 { ($x:expr, $y:expr, $z:expr) => { $z ^ ($x & ($y ^ $z)) }; }
-macro_rules! f2 { ($x:expr, $y:expr, $z:expr) => { f1!($z, $x, $y) }; }
-macro_rules! f3 { ($x:expr, $y:expr, $z:expr) => { $x ^ $y ^ $z }; }
-macro_rules! f4 { ($x:expr, $y:expr, $z:expr) => { $y ^ ($x | !$z) }; }
+macro_rules! f1 {
+    ($x:expr, $y:expr, $z:expr) => {
+        $z ^ ($x & ($y ^ $z))
+    };
+}
+macro_rules! f2 {
+    ($x:expr, $y:expr, $z:expr) => {
+        f1!($z, $x, $y)
+    };
+}
+macro_rules! f3 {
+    ($x:expr, $y:expr, $z:expr) => {
+        $x ^ $y ^ $z
+    };
+}
+macro_rules! f4 {
+    ($x:expr, $y:expr, $z:expr) => {
+        $y ^ ($x | !$z)
+    };
+}
 
 macro_rules! r1 {
     ($d:ident, $i:expr, $f:ident, $start:expr, $step:expr, $w:ident, $x:ident, $y:ident, $z:ident, $s:expr, $k:expr) => {
@@ -30,41 +46,141 @@ macro_rules! r16 {
     ($d:ident, $a:ident,$b:ident,$c:ident,$dd:ident, $f:ident, $start:expr, $step:expr, $s0:expr,$s1:expr,$s2:expr,$s3:expr,
      $k00:expr,$k01:expr,$k02:expr,$k03:expr, $k10:expr,$k11:expr,$k12:expr,$k13:expr,
      $k20:expr,$k21:expr,$k22:expr,$k23:expr, $k30:expr,$k31:expr,$k32:expr,$k33:expr) => {
-        r4!($d, $a,$b,$c,$dd, 0, $f, $start, $step, $s0,$s1,$s2,$s3, $k00,$k01,$k02,$k03);
-        r4!($d, $a,$b,$c,$dd, 1, $f, $start, $step, $s0,$s1,$s2,$s3, $k10,$k11,$k12,$k13);
-        r4!($d, $a,$b,$c,$dd, 2, $f, $start, $step, $s0,$s1,$s2,$s3, $k20,$k21,$k22,$k23);
-        r4!($d, $a,$b,$c,$dd, 3, $f, $start, $step, $s0,$s1,$s2,$s3, $k30,$k31,$k32,$k33);
+        r4!($d, $a, $b, $c, $dd, 0, $f, $start, $step, $s0, $s1, $s2, $s3, $k00, $k01, $k02, $k03);
+        r4!($d, $a, $b, $c, $dd, 1, $f, $start, $step, $s0, $s1, $s2, $s3, $k10, $k11, $k12, $k13);
+        r4!($d, $a, $b, $c, $dd, 2, $f, $start, $step, $s0, $s1, $s2, $s3, $k20, $k21, $k22, $k23);
+        r4!($d, $a, $b, $c, $dd, 3, $f, $start, $step, $s0, $s1, $s2, $s3, $k30, $k31, $k32, $k33);
     };
 }
 
 /// `Md5_UpdateBlocks`.
 fn md5_update_blocks(state: &mut [u32; 4], data: &[u8]) {
     let [mut a, mut b, mut c, mut d] = *state;
-    for block in data.chunks_exact(MD5_BLOCK_SIZE) {
+    for block in data.as_chunks::<MD5_BLOCK_SIZE>().0 {
         let mut x = [0u32; 16];
         for (i, w) in x.iter_mut().enumerate() {
             *w = u32::from_le_bytes(block[i * 4..i * 4 + 4].try_into().unwrap());
         }
-        r16!(x, a,b,c,d, f1, 0, 1, 7,12,17,22,
-            0xd76aa478u32, 0xe8c7b756u32, 0x242070dbu32, 0xc1bdceeeu32,
-            0xf57c0fafu32, 0x4787c62au32, 0xa8304613u32, 0xfd469501u32,
-            0x698098d8u32, 0x8b44f7afu32, 0xffff5bb1u32, 0x895cd7beu32,
-            0x6b901122u32, 0xfd987193u32, 0xa679438eu32, 0x49b40821u32);
-        r16!(x, a,b,c,d, f2, 1, 5, 5, 9,14,20,
-            0xf61e2562u32, 0xc040b340u32, 0x265e5a51u32, 0xe9b6c7aau32,
-            0xd62f105du32, 0x02441453u32, 0xd8a1e681u32, 0xe7d3fbc8u32,
-            0x21e1cde6u32, 0xc33707d6u32, 0xf4d50d87u32, 0x455a14edu32,
-            0xa9e3e905u32, 0xfcefa3f8u32, 0x676f02d9u32, 0x8d2a4c8au32);
-        r16!(x, a,b,c,d, f3, 5, 3, 4,11,16,23,
-            0xfffa3942u32, 0x8771f681u32, 0x6d9d6122u32, 0xfde5380cu32,
-            0xa4beea44u32, 0x4bdecfa9u32, 0xf6bb4b60u32, 0xbebfbc70u32,
-            0x289b7ec6u32, 0xeaa127fau32, 0xd4ef3085u32, 0x04881d05u32,
-            0xd9d4d039u32, 0xe6db99e5u32, 0x1fa27cf8u32, 0xc4ac5665u32);
-        r16!(x, a,b,c,d, f4, 0, 7, 6,10,15,21,
-            0xf4292244u32, 0x432aff97u32, 0xab9423a7u32, 0xfc93a039u32,
-            0x655b59c3u32, 0x8f0ccc92u32, 0xffeff47du32, 0x85845dd1u32,
-            0x6fa87e4fu32, 0xfe2ce6e0u32, 0xa3014314u32, 0x4e0811a1u32,
-            0xf7537e82u32, 0xbd3af235u32, 0x2ad7d2bbu32, 0xeb86d391u32);
+        r16!(
+            x,
+            a,
+            b,
+            c,
+            d,
+            f1,
+            0,
+            1,
+            7,
+            12,
+            17,
+            22,
+            0xd76aa478u32,
+            0xe8c7b756u32,
+            0x242070dbu32,
+            0xc1bdceeeu32,
+            0xf57c0fafu32,
+            0x4787c62au32,
+            0xa8304613u32,
+            0xfd469501u32,
+            0x698098d8u32,
+            0x8b44f7afu32,
+            0xffff5bb1u32,
+            0x895cd7beu32,
+            0x6b901122u32,
+            0xfd987193u32,
+            0xa679438eu32,
+            0x49b40821u32
+        );
+        r16!(
+            x,
+            a,
+            b,
+            c,
+            d,
+            f2,
+            1,
+            5,
+            5,
+            9,
+            14,
+            20,
+            0xf61e2562u32,
+            0xc040b340u32,
+            0x265e5a51u32,
+            0xe9b6c7aau32,
+            0xd62f105du32,
+            0x02441453u32,
+            0xd8a1e681u32,
+            0xe7d3fbc8u32,
+            0x21e1cde6u32,
+            0xc33707d6u32,
+            0xf4d50d87u32,
+            0x455a14edu32,
+            0xa9e3e905u32,
+            0xfcefa3f8u32,
+            0x676f02d9u32,
+            0x8d2a4c8au32
+        );
+        r16!(
+            x,
+            a,
+            b,
+            c,
+            d,
+            f3,
+            5,
+            3,
+            4,
+            11,
+            16,
+            23,
+            0xfffa3942u32,
+            0x8771f681u32,
+            0x6d9d6122u32,
+            0xfde5380cu32,
+            0xa4beea44u32,
+            0x4bdecfa9u32,
+            0xf6bb4b60u32,
+            0xbebfbc70u32,
+            0x289b7ec6u32,
+            0xeaa127fau32,
+            0xd4ef3085u32,
+            0x04881d05u32,
+            0xd9d4d039u32,
+            0xe6db99e5u32,
+            0x1fa27cf8u32,
+            0xc4ac5665u32
+        );
+        r16!(
+            x,
+            a,
+            b,
+            c,
+            d,
+            f4,
+            0,
+            7,
+            6,
+            10,
+            15,
+            21,
+            0xf4292244u32,
+            0x432aff97u32,
+            0xab9423a7u32,
+            0xfc93a039u32,
+            0x655b59c3u32,
+            0x8f0ccc92u32,
+            0xffeff47du32,
+            0x85845dd1u32,
+            0x6fa87e4fu32,
+            0xfe2ce6e0u32,
+            0xa3014314u32,
+            0x4e0811a1u32,
+            0xf7537e82u32,
+            0xbd3af235u32,
+            0x2ad7d2bbu32,
+            0xeb86d391u32
+        );
         a = a.wrapping_add(state[0]);
         b = b.wrapping_add(state[1]);
         c = c.wrapping_add(state[2]);

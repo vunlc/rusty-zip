@@ -5,19 +5,19 @@
 //! id 1 are passed through the x86 BCJ decoder (`sz_filters`). `item_stream()` decodes into
 //! memory / a temp file (see `gz::stream_common::SpillBuffer`).
 
-use crate::common::filter_coder::FilterCoderWriter;
-use crate::gz::stream_common::{CountWriter, ExtractProgress, PosReader, SpillBuffer, SPILL_MEM_LIMIT};
+use crate::gz::stream_common::{CountWriter, ExtractProgress, PosReader, decode_for_open};
 use std::io::{Read, Write};
+use sz_core::codec::FilterWriter;
 use sz_core::error::error_flags;
 use sz_core::registry::arc_flags;
 use sz_core::{
-    ArcInfo, AskMode, CoderProgress, Decoder, ExtractCallback, InArchive, InStreamRef, IsArcResult, OpResult,
-    OpenCallback, OutArchive, Progress, PropId, PropValue, Result, SzError,
+    ArcInfo, AskMode, CoderProgress, Decoder, ExtractCallback, InArchive, InStreamRef, IsArcResult, OpResult, OpenCallback, OutArchive,
+    Progress, PropId, PropValue, Result, SzError,
 };
 use sz_filters::{BranchFilter, BranchKind};
+use sz_lzma::LzmaDecoder;
 use sz_lzma::lzma_alone::check_dic_size;
 use sz_lzma::lzma_dec::{FinishMode, LzmaDec, SRes};
-use sz_lzma::LzmaDecoder;
 
 /// kProps.
 pub const PROPS: [PropId; 3] = [PropId::Size, PropId::PackSize, PropId::Method];
@@ -218,7 +218,7 @@ impl LzmaHandler {
         let size = header.has_size().then_some(header.size);
         let start_out = out.size;
         let res = if header.filter_id == 1 {
-            let mut w = FilterCoderWriter::new(&mut *out, BranchFilter::new(BranchKind::X86, false));
+            let mut w = FilterWriter::new(&mut *out, BranchFilter::new(BranchKind::X86, false));
             let r = dec.decode_resume(rd, &mut w, size, Some(progress));
             let r2 = w.finish().map(|_| ()).map_err(SzError::from);
             r.and(r2)
@@ -230,10 +230,7 @@ impl LzmaHandler {
             Err(SzError::Data(_) | SzError::UnexpectedEnd) => return Ok(false),
             Err(e) => return Err(e),
         }
-        if header.has_size() && out.size - start_out != header.size {
-            return Ok(false);
-        }
-        Ok(true)
+        Ok(!(header.has_size() && out.size - start_out != header.size))
     }
 
     /// The Extract body after PrepareOperation.
@@ -276,10 +273,8 @@ impl LzmaHandler {
             num_streams += 1;
             first_item = false;
 
-            let progress = OffsetProgress {
-                inner: ExtractProgress { cb, in_base: 0, out_base: 0, in_size_is_main: true },
-                in_base: rd.processed(),
-            };
+            let progress =
+                OffsetProgress { inner: ExtractProgress { cb, in_base: 0, out_base: 0, in_size_is_main: true }, in_base: rd.processed() };
             let r = Self::code_one(&mut dec, &st, &mut rd, &mut out, &progress);
             pack_size = rd.processed();
             unpack_size = out.size;
@@ -462,17 +457,23 @@ impl InArchive for LzmaHandler {
         cb.set_operation_result(0, res, false)
     }
 
-    /// Decodes the whole stream into memory / a temp file.
     fn item_stream(&mut self, index: u32) -> Result<Option<InStreamRef>> {
-        if index != 0 || self.stream.is_none() {
+        self.item_stream_with(index, &sz_core::NoOpenCallback)
+    }
+
+    /// Decodes the whole stream into memory / a temp file, reporting the bytes to `cb`.
+    fn item_stream_with(&mut self, index: u32, cb: &dyn OpenCallback) -> Result<Option<InStreamRef>> {
+        let Some(stream) = self.stream.clone() else { return Ok(None) };
+        if index != 0 {
             return Ok(None);
         }
-        let mut sp = SpillBuffer::new(SPILL_MEM_LIMIT);
-        let r = self.decode_all(Some(&mut sp), &sz_core::NoOpenCallback)?;
+        let unpack = if self.unpack_size_defined { Some(self.unpack_size) } else { sz_core::archive::prop_u64(self, 0, PropId::Size) };
+        let pack = if self.pack_size_defined { Some(self.pack_size) } else { stream.size().ok() };
+        let (r, s) = decode_for_open(cb, unpack, pack, |out, p| self.decode_all(Some(out), p))?;
         if r == OpResult::IsNotArc {
             return Ok(None);
         }
-        Ok(Some(sp.into_stream()?))
+        Ok(Some(s))
     }
 
     fn as_out(&mut self) -> Option<&mut dyn OutArchive> {

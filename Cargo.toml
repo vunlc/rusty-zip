@@ -44,3 +44,22 @@ opt-level = 3
 
 [profile.test]
 opt-level = 2
+
+# The console SFX module (crates/sz-sfx, 7zCon) is a stub copied in front of every SFX archive:
+# optimize it for size.
+[profile.release.package.sz-sfx]
+opt-level = "z"
+codegen-units = 1
+debug = 0
+strip = "symbols"
+
+# Smallest SFX module, used by scripts/bundle.sh for RustyZip.app: every crate at opt-level "z",
+# fat LTO, panic=abort (`cargo build -p sz-sfx --profile sfx` -> target/.../sfx/7zCon).
+[profile.sfx]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = 0
+strip = "symbols"
