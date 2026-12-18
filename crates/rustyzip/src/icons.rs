@@ -1,6 +1,6 @@
-//! Icons: the original 7-Zip toolbar bitmaps (FileManager/*.bmp, loaded like App.cpp AddButton
+//! Icons: the original 7-Zip toolbar bitmaps (res/FileManager/*.bmp, loaded like App.cpp AddButton
 //! with ImageList_AddMasked(RGB(255,0,255))), the application icon FM.ico, the archive type
-//! icons of Archive/Icons/*.ico (mapping from Bundles/Format7zF/resource.rc string 100) and
+//! icons of res/Icons/*.ico (mapping from Bundles/Format7zF/resource.rc string 100) and
 //! vector-drawn Windows-style shell icons (folder, file, drive, "up one level").
 
 use std::collections::HashMap;
@@ -9,12 +9,12 @@ use egui::{Color32, ColorImage, Painter, Pos2, Rect, Shape, Stroke, TextureHandl
 
 macro_rules! fm_res {
     ($f:literal) => {
-        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../7z2606-src/CPP/7zip/UI/FileManager/", $f))
+        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/res/FileManager/", $f))
     };
 }
 macro_rules! arc_icon {
     ($f:literal) => {
-        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../7z2606-src/CPP/7zip/Archive/Icons/", $f))
+        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/res/Icons/", $f))
     };
 }
 

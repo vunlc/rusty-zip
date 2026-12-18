@@ -13,7 +13,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target/rustyzip}"
 DIST="$ROOT/dist"
 APP="$DIST/RustyZip.app"
-ICO="$ROOT/7z2606-src/CPP/7zip/UI/FileManager/FM.ico"
+ICO="$ROOT/crates/rustyzip/res/FileManager/FM.ico"
 VERSION="$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$ROOT/Cargo.toml" | head -1)"
 VERSION="${VERSION:-0.1.0}"
 
