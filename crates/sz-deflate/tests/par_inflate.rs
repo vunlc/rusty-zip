@@ -12,7 +12,7 @@ use sz_deflate::{DeflateDecoder, DeflateEncoder, DeflateProps, compress_parallel
 use sz_testutil::{DataKind, gen_data};
 
 fn params(piece: u64) -> ParInflateParams {
-    ParInflateParams { piece, margin: piece, piece_out_cap: 1 << 20, seq_read: 1 << 16, lookahead_per_worker: 2 }
+    ParInflateParams { piece, margin: piece, piece_out_cap: 1 << 20, seq_read: 1 << 16, ..ParInflateParams::default() }
 }
 
 /// Runs the parallel inflater over `comp`; returns the end and the emitted bytes.
@@ -202,4 +202,76 @@ fn source_shorter_than_pack_size_fails() {
         assert!(matches!(end, ParInflateEnd::Failed { .. }), "avail {avail}: {end:?}");
         assert!(data.starts_with(&out));
     }
+}
+
+/// LSB-first bit writer; Huffman codes are written MSB-first.
+struct BitOut {
+    v: Vec<u8>,
+    acc: u64,
+    n: u32,
+}
+
+impl BitOut {
+    fn bits(&mut self, val: u32, len: u32) {
+        self.acc |= (val as u64) << self.n;
+        self.n += len;
+        while self.n >= 8 {
+            self.v.push(self.acc as u8);
+            self.acc >>= 8;
+            self.n -= 8;
+        }
+    }
+    fn code(&mut self, code: u32, len: u32) {
+        self.bits(code.reverse_bits() >> (32 - len), len);
+    }
+    fn finish(mut self) -> Vec<u8> {
+        if self.n > 0 {
+            self.v.push(self.acc as u8);
+        }
+        self.v
+    }
+}
+
+/// Fixed-Huffman blocks of one literal 'A' then `matches` copies of (258, distance 1): 258
+/// bytes per 13 bits. Returns the stream and its decoded size.
+fn bomb(blocks: usize, matches: usize) -> (Vec<u8>, u64) {
+    let mut w = BitOut { v: Vec::new(), acc: 0, n: 0 };
+    for b in 0..blocks {
+        w.bits((b + 1 == blocks) as u32, 1);
+        w.bits(1, 2); // fixed Huffman
+        w.code(0x30 + b'A' as u32, 8); // literal 'A'
+        for _ in 0..matches {
+            w.code(0b1100_0101, 8); // length symbol 285 = 258
+            w.code(0, 5); // distance symbol 0 = 1
+        }
+        w.code(0, 7); // end of block
+    }
+    (w.finish(), (blocks * (1 + 258 * matches)) as u64)
+}
+
+/// A block that expands past `max_block_out` must not be buffered whole: the workers give up
+/// such pieces and the driver hands over (`Failed`) with a correct prefix, quickly.
+#[test]
+fn oversized_blocks_are_not_buffered() {
+    let p = ParInflateParams { max_block_out: 1 << 20, ..params(1 << 14) };
+    for (blocks, matches) in [(1usize, 400_000usize), (6, 100_000)] {
+        let (comp, size) = bomb(blocks, matches);
+        let t = std::time::Instant::now();
+        let (end, out) = par(&comp, size, 4, &p);
+        let ParInflateEnd::Failed { written } = end else { panic!("{blocks}x{matches}: {end:?}") };
+        assert_eq!(written, out.len() as u64);
+        assert!(written <= 3 << 20, "{blocks}x{matches}: emitted {written}");
+        assert!(out.iter().all(|&b| b == b'A'));
+        assert!(t.elapsed().as_secs() < 10);
+    }
+    // within the limits the same kind of stream decodes in parallel
+    let (comp, size) = bomb(40, 1000);
+    let (end, out) = par(&comp, size, 4, &p);
+    assert!(matches!(end, ParInflateEnd::Done { .. }), "{end:?}");
+    assert_eq!(out.len() as u64, size);
+    // and the sequential decoder agrees
+    let mut dec = DeflateDecoder::new(false);
+    let mut seq = Vec::new();
+    dec.decode(&mut &comp[..], &mut seq, None, None).unwrap();
+    assert!(seq == out);
 }

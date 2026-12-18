@@ -46,11 +46,28 @@ pub struct ParInflateParams {
     pub seq_read: usize,
     /// Pieces kept in flight per worker.
     pub lookahead_per_worker: usize,
+    /// Most symbols one block may add to a buffer: a longer block (a decompression bomb, or an
+    /// unusual encoder) makes a worker give up its piece and the driver hand over to the
+    /// streaming decoder (`Failed`), so memory stays bounded. zlib blocks stay below 4 MiB.
+    pub max_block_out: usize,
+    /// Total bytes of finished pieces waiting for the driver before workers pause.
+    pub mem_budget: usize,
+    /// Largest compressed read of the driver (one block that does not fit fails).
+    pub max_seq_read: usize,
 }
 
 impl Default for ParInflateParams {
     fn default() -> Self {
-        ParInflateParams { piece: 1 << 20, margin: 1 << 20, piece_out_cap: 8 << 20, seq_read: 4 << 20, lookahead_per_worker: 2 }
+        ParInflateParams {
+            piece: 1 << 20,
+            margin: 1 << 20,
+            piece_out_cap: 8 << 20,
+            seq_read: 4 << 20,
+            lookahead_per_worker: 2,
+            max_block_out: 8 << 20,
+            mem_budget: 256 << 20,
+            max_seq_read: 64 << 20,
+        }
     }
 }
 
@@ -204,9 +221,12 @@ impl Start {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum DecErr {
     Data,
     NoInput,
+    /// The output passed the hard limit inside a block.
+    Limit,
 }
 
 enum RunEnd {
@@ -215,7 +235,7 @@ enum RunEnd {
     /// The final block ended at this absolute bit.
     Final(u64),
     /// The block at `at` failed; output holds only the blocks before it.
-    Error { at: Start, no_input: bool },
+    Error { at: Start, err: DecErr },
 }
 
 struct Tables {
@@ -359,13 +379,17 @@ fn copy_match<T: Sym>(out: &mut Vec<T>, dist: usize, len: usize) {
 }
 
 /// Decodes Huffman symbols up to the end-of-block code.
-fn decode_huffman<T: Sym>(br: &mut Bits, out: &mut Vec<T>, t: &Tables) -> std::result::Result<(), DecErr> {
+fn decode_huffman<T: Sym>(br: &mut Bits, out: &mut Vec<T>, t: &Tables, limit: usize) -> std::result::Result<(), DecErr> {
     let lit = &t.lit[..];
     let dist_t = &t.dist[..];
     loop {
         br.refill();
         if br.pos > br.data.len() + 8 {
             return Err(DecErr::NoInput);
+        }
+        // one iteration adds at most one match (258) or two literals
+        if out.len() > limit {
+            return Err(DecErr::Limit);
         }
         let e = br.sym(lit, LIT_TABLE_BITS);
         if e & E_LIT != 0 {
@@ -421,9 +445,20 @@ fn length_dist<T: Sym>(
 
 /// Decodes blocks of `data` (stream bytes from `base`) from `start`, appending to `out`.
 /// Stops before the first block whose key is at or after `stop` (but never before the first
-/// block), after the final block, or once `out.len() >= cap` at a block boundary.
+/// block), after the final block, or once `out.len() >= cap` at a block boundary. A block that
+/// takes `out` past `limit` fails with [`DecErr::Limit`].
 /// Returns the end and the number of blocks decoded.
-fn run<T: Sym>(t: &mut Tables, data: &[u8], base: u64, start: Start, stop: u64, cap: usize, out: &mut Vec<T>) -> (RunEnd, usize) {
+#[allow(clippy::too_many_arguments)]
+fn run<T: Sym>(
+    t: &mut Tables,
+    data: &[u8],
+    base: u64,
+    start: Start,
+    stop: u64,
+    cap: usize,
+    limit: usize,
+    out: &mut Vec<T>,
+) -> (RunEnd, usize) {
     let base_bits = base * 8;
     let mut br = Bits::new(data, start.key.pos - base_bits);
     let mut first_stored = start.key.stored;
@@ -449,7 +484,8 @@ fn run<T: Sym>(t: &mut Tables, data: &[u8], base: u64, start: Start, stop: u64, 
             }
             if btype > K_BLOCK_DYNAMIC_HUFFMAN || br.overrun() {
                 let at = Start { key: Key { pos: h, stored: false }, final_block };
-                return (RunEnd::Error { at, no_input: br.overrun() }, blocks);
+                let err = if br.overrun() { DecErr::NoInput } else { DecErr::Data };
+                return (RunEnd::Error { at, err }, blocks);
             }
             kind = btype;
         }
@@ -467,6 +503,8 @@ fn run<T: Sym>(t: &mut Tables, data: &[u8], base: u64, start: Start, stop: u64, 
                         let nlen = u16::from_le_bytes([h[2], h[3]]) as usize;
                         if len != (!nlen & 0xFFFF) {
                             Err(DecErr::Data)
+                        } else if out.len() + len > limit {
+                            Err(DecErr::Limit)
                         } else if let Some(src) = data.get(p + 4..p + 4 + len) {
                             out.extend(src.iter().map(|&b| T::lit(b)));
                             br = Bits::new(data, ((p + 4 + len) * 8) as u64);
@@ -479,13 +517,13 @@ fn run<T: Sym>(t: &mut Tables, data: &[u8], base: u64, start: Start, stop: u64, 
             }
             K_BLOCK_FIXED_HUFFMAN => {
                 if t.set_fixed() {
-                    decode_huffman(&mut br, out, t)
+                    decode_huffman(&mut br, out, t, limit)
                 } else {
                     Err(DecErr::Data)
                 }
             }
             _ => match t.read_dynamic(&mut br, false) {
-                Ok(()) => decode_huffman(&mut br, out, t),
+                Ok(()) => decode_huffman(&mut br, out, t, limit),
                 Err(e) => Err(e),
             },
         };
@@ -495,7 +533,7 @@ fn run<T: Sym>(t: &mut Tables, data: &[u8], base: u64, start: Start, stop: u64, 
         };
         if let Err(e) = r {
             out.truncate(block_out);
-            return (RunEnd::Error { at: st, no_input: matches!(e, DecErr::NoInput) }, blocks);
+            return (RunEnd::Error { at: st, err: e }, blocks);
         }
         blocks += 1;
         if st.final_block {
@@ -588,10 +626,13 @@ fn decode_piece(t: &mut Tables, read_at: ReadAt, pack_size: u64, i: u64, p: &Par
         let start = find_start(t, &data, rs, from, re * 8)?;
         out.clear();
         out.extend((0..WINDOW as u16).map(|k| MARKER + k));
-        let (end, blocks) = run::<u16>(t, &data, rs, start, stop, WINDOW + p.piece_out_cap, &mut out);
+        let cap = WINDOW + p.piece_out_cap;
+        let (end, blocks) = run::<u16>(t, &data, rs, start, stop, cap, cap + p.max_block_out, &mut out);
         let end = match end {
             RunEnd::Stopped(s) => PieceEnd::Next(s),
             RunEnd::Final(e) => PieceEnd::Final(e),
+            // an oversized block: leave this stretch to the driver
+            RunEnd::Error { err: DecErr::Limit, .. } => return None,
             // a start is trusted once two blocks decode; an error later ends the piece there
             RunEnd::Error { at, .. } if blocks >= 2 => PieceEnd::Next(at),
             RunEnd::Error { .. } => {
@@ -616,7 +657,27 @@ struct State {
     next_claim: u64,
     driver_at: u64,
     results: BTreeMap<u64, Option<Piece>>,
+    /// Bytes held by `results`.
+    mem: usize,
     stop: bool,
+}
+
+impl State {
+    fn put(&mut self, i: u64, r: Option<Piece>) {
+        self.mem += r.as_ref().map_or(0, Piece::mem);
+        self.results.insert(i, r);
+    }
+    fn take(&mut self, i: u64) -> Option<Option<Piece>> {
+        let r = self.results.remove(&i)?;
+        self.mem -= r.as_ref().map_or(0, Piece::mem);
+        Some(r)
+    }
+}
+
+impl Piece {
+    fn mem(&self) -> usize {
+        self.head.len() * 2 + self.tail.len()
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -768,7 +829,11 @@ fn decode_seq(
         out.clear();
         out.extend_from_slice(&d.window);
         let prefix = out.len();
-        let (end, blocks) = run::<u8>(t, &data, base, cur, stop, prefix + p.seq_read, &mut out);
+        // never buffer much more than the item can still produce
+        let room = (d.out_limit - d.written).min(usize::MAX as u64 / 2) as usize;
+        let cap = prefix + p.seq_read.min(room + 1);
+        let limit = prefix + (p.seq_read + p.max_block_out).min(room + 1);
+        let (end, blocks) = run::<u8>(t, &data, base, cur, stop, cap, limit, &mut out);
         if !d.emit(&out[prefix..])? {
             return Ok(Seq::Failed);
         }
@@ -785,12 +850,16 @@ fn decode_seq(
                 d.in_pos = e.div_ceil(8);
                 return Ok(Seq::Final(e));
             }
-            RunEnd::Error { at, no_input } => {
-                if !no_input || at_end {
+            RunEnd::Error { at, err } => {
+                // Data / Limit: the streaming decoder takes over (same output, bounded memory)
+                if err != DecErr::NoInput || at_end {
                     return Ok(Seq::Failed);
                 }
                 if blocks == 0 {
                     // one block larger than the buffer
+                    if read_len >= p.max_seq_read as u64 {
+                        return Ok(Seq::Failed);
+                    }
                     read_len *= 2;
                 }
                 cur = at;
@@ -827,7 +896,7 @@ pub fn inflate_parallel_with(
     let num_pieces = pack_size.div_ceil(p.piece).max(1);
     let workers = threads.saturating_sub(1).max(1);
     let lookahead = (workers * p.lookahead_per_worker).max(2) as u64;
-    let state = Mutex::new(State { next_claim: 1, driver_at: 1, results: BTreeMap::new(), stop: false });
+    let state = Mutex::new(State { next_claim: 1, driver_at: 1, results: BTreeMap::new(), mem: 0, stop: false });
     let cv = Condvar::new();
 
     std::thread::scope(|s| {
@@ -841,7 +910,8 @@ pub fn inflate_parallel_with(
                             if g.stop || g.next_claim >= num_pieces {
                                 return;
                             }
-                            if g.next_claim < g.driver_at + lookahead {
+                            // the piece the driver waits for is always claimable
+                            if g.next_claim == g.driver_at || (g.next_claim < g.driver_at + lookahead && g.mem < p.mem_budget) {
                                 break;
                             }
                             g = cv.wait(g).unwrap();
@@ -851,7 +921,7 @@ pub fn inflate_parallel_with(
                     };
                     let r = decode_piece(&mut t, read_at, pack_size, i, &p);
                     let mut g = state.lock().unwrap();
-                    g.results.insert(i, r);
+                    g.put(i, r);
                     cv.notify_all();
                 }
             });
@@ -873,7 +943,8 @@ pub fn inflate_parallel_with(
                     let r = {
                         let mut g = state.lock().unwrap();
                         loop {
-                            if let Some(r) = g.results.remove(&next) {
+                            if let Some(r) = g.take(next) {
+                                cv.notify_all();
                                 break r;
                             }
                             g = cv.wait(g).unwrap();
@@ -913,7 +984,7 @@ pub fn inflate_parallel_with(
                         let stop = pc.start.key.pos;
                         {
                             let mut g = state.lock().unwrap();
-                            g.results.insert(next, Some(pc));
+                            g.put(next, Some(pc));
                         }
                         match decode_seq(&mut t, &mut d, read_at, pack_size, cur, stop, &p)? {
                             Seq::At(s) => cur = s,
