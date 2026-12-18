@@ -167,7 +167,6 @@ impl BenchmarkDialog {
         let r = show(ctx, &mut win, enabled, (), |ui, full| {
             let o = full.min;
             let bx1 = xs - M - BXS;
-            let bx2 = bx1 - M - BXS;
             let by = ys - M - BYS;
             if button(ui, dlu(o, bx1, M, BXS, BYS), "&Restart", true, false).clicked() {
                 action = Some(0);
@@ -175,7 +174,6 @@ impl BenchmarkDialog {
             if button(ui, dlu(o, bx1, M + BYS + 6.0, BXS, BYS), "&Stop", running, false).clicked() {
                 action = Some(1);
             }
-            button(ui, dlu(o, bx2, by, BXS, BYS), "&Help", false, false);
             if button(ui, dlu(o, bx1, by, BXS, BYS), "Cancel", true, false).clicked() || super::escape_pressed(ui) {
                 return Some(());
             }
@@ -381,7 +379,6 @@ impl Bench2Dialog {
             let xc = full.width() / DLU_X - 2.0 * M;
             let ys = full.height() / DLU_Y;
             let bx1 = M + xc - BXS;
-            let bx2 = bx1 - M - BXS;
             let by = ys - M - BYS;
             label(ui, dlu(o, M, M, 58.0, 8.0), "Elapsed time:", egui::Align::Min, true);
             value_text(ui, dlu(o, M + 58.0, M, 38.0, 8.0), &elapsed, Align2::RIGHT_CENTER);
@@ -393,7 +390,6 @@ impl Bench2Dialog {
                     ui.add(egui::Label::new(egui::RichText::new(&text).monospace().color(TEXT)).extend());
                 });
             });
-            button(ui, dlu(o, bx2, by, BXS, BYS), "&Help", false, false);
             if button(ui, dlu(o, bx1, by, BXS, BYS), "Cancel", true, false).clicked() || super::escape_pressed(ui) {
                 return Some(());
             }

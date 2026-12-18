@@ -82,8 +82,6 @@ pub struct FmOptions {
     pub show_grid: bool,
     pub single_click: bool,
     pub alternative_selection: bool,
-    pub show_system_menu: bool,
-    pub large_pages: bool,
     /// "Maximum amount of RAM memory usage allowed to unpack archives" (GB), None = not set.
     pub mem_limit_gb: Option<u32>,
     /// Folders page: 0 = system temp, 1 = current, 2 = specified.
@@ -109,8 +107,6 @@ impl Default for FmOptions {
             show_grid: false,
             single_click: false,
             alternative_selection: false,
-            show_system_menu: false,
-            large_pages: false,
             mem_limit_gb: None,
             work_dir_mode: 0,
             work_dir_path: String::new(),
@@ -167,7 +163,6 @@ pub struct ExtractInfo {
     pub overwrite: OverwriteMode,
     pub split_dest: bool,
     pub elim_dup: bool,
-    pub nt_security: bool,
     pub show_password: bool,
 }
 
@@ -179,7 +174,6 @@ impl Default for ExtractInfo {
             overwrite: OverwriteMode::Ask,
             split_dest: true,
             elim_dup: false,
-            nt_security: false,
             show_password: false,
         }
     }

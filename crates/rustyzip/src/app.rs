@@ -1179,7 +1179,9 @@ impl App {
                 self.settings.save();
             }
             Cmd::OpenFavorite(i) => self.open_favorite(i),
-            Cmd::Options => self.modals.push(Modal::Options(OptionsDialog::new(self.settings.options.clone(), 4))),
+            Cmd::Options => {
+                self.modals.push(Modal::Options(OptionsDialog::new(self.settings.options.clone(), crate::dialogs::options::PAGE_SETTINGS)))
+            }
             Cmd::Benchmark => {
                 if ops::archive_ops().is_none() {
                     self.msg_error(ops::NO_ENGINE_MESSAGE);

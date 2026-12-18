@@ -91,10 +91,6 @@ pub enum EncryptionMethod {
 pub struct CompressNtOptions {
     pub store_symlinks: bool,
     pub store_hardlinks: bool,
-    /// Disabled on macOS (no alternate data streams).
-    pub alt_streams: bool,
-    /// Disabled on macOS (no NT security descriptors).
-    pub nt_security: bool,
     /// Timestamp precision (`-mtp`): None = default. Values as in 7-Zip: 0 = Windows (100 ns),
     /// 1 = Unix (1 s), 2 = DOS (2 s), 3 = Linux (1 ns), 16+N = 10^-N s.
     pub time_prec: Option<u32>,
@@ -198,8 +194,6 @@ pub struct ExtractRequest {
     pub password: Option<String>,
     /// "Eliminate duplication of root folder".
     pub elim_dup: bool,
-    /// "Restore file security" (no-op on macOS).
-    pub nt_security: bool,
     /// Keep files whose extraction failed (CRC / data error) instead of deleting them.
     pub keep_broken: bool,
     /// Test only (no files written).
@@ -216,7 +210,6 @@ impl Default for ExtractRequest {
             overwrite: OverwriteMode::Ask,
             password: None,
             elim_dup: false,
-            nt_security: false,
             keep_broken: false,
             test_mode: false,
         }

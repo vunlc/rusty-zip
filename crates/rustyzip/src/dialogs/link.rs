@@ -1,6 +1,6 @@
 //! Port of 7z2606-src/CPP/7zip/UI/FileManager/LinkDialog.cpp (and LinkDialog.rc):
 //! the "Link" dialog of File > Link. macOS has hard links and symbolic links only, so the
-//! "Directory Junction" and "WSL" radio buttons are shown disabled.
+//! Windows-only "Directory Junction" and "WSL" link types are left out.
 //!
 //! As in 7-Zip, "Link from" is the path of the link to create and "Link to" is its target.
 
@@ -17,23 +17,11 @@ pub enum LinkType {
     Hard,
     SymFile,
     SymDir,
-    Junction,
-    Wsl,
 }
 
 impl LinkType {
-    const ALL: [(LinkType, &'static str); 5] = [
-        (LinkType::Hard, "Hard Link"),
-        (LinkType::SymFile, "File Symbolic Link"),
-        (LinkType::SymDir, "Directory Symbolic Link"),
-        (LinkType::Junction, "Directory Junction"),
-        (LinkType::Wsl, "WSL"),
-    ];
-
-    /// Link types that macOS can create.
-    pub fn supported(self) -> bool {
-        matches!(self, LinkType::Hard | LinkType::SymFile | LinkType::SymDir)
-    }
+    const ALL: [(LinkType, &'static str); 3] =
+        [(LinkType::Hard, "Hard Link"), (LinkType::SymFile, "File Symbolic Link"), (LinkType::SymDir, "Directory Symbolic Link")];
 }
 
 /// Initial dialog state (CLinkDialog::OnInit).
@@ -106,9 +94,6 @@ pub fn create_link(from: &str, to: &str, kind: LinkType, cur_dir_prefix: &str) -
         return Ok(false);
     }
     let from: PathBuf = if Path::new(from).is_absolute() { PathBuf::from(from) } else { Path::new(cur_dir_prefix).join(from) };
-    if !kind.supported() {
-        return Err("Operation is not supported.".to_string());
-    }
     // A relative target of a symbolic link is relative to the link's folder.
     let to_abs = if Path::new(to).is_absolute() || to.is_empty() {
         PathBuf::from(to)
@@ -161,7 +146,7 @@ impl LinkDialog {
     /// `file_path`: the selected item; `another_path`: the other panel's folder (or the
     /// current folder); `cur_dir_prefix`: the current folder (for relative paths).
     pub fn new(file_path: &str, another_path: &str, cur_dir_prefix: &str) -> LinkDialog {
-        let (xs, ys) = client(288.0, 214.0);
+        let (xs, ys) = client(288.0, 186.0);
         let init = init_state(file_path, another_path);
         LinkDialog {
             win: DlgWin::new("link", "Link", xs, ys).resizable(egui::vec2(380.0, 340.0)),
@@ -203,10 +188,10 @@ impl LinkDialog {
                 browse = Some(true);
             }
             label(ui, dlu(o, M, 78.0, xc, 8.0), &me.cur, egui::Align::Min, true);
-            group_box(ui, dlu(o, M, 104.0, xc, 90.0), "Link Type", true);
+            group_box(ui, dlu(o, M, 104.0, xc, 62.0), "Link Type", true);
             for (i, (t, name)) in LinkType::ALL.iter().enumerate() {
                 let y = 120.0 + 14.0 * i as f32;
-                if radio(ui, dlu(o, M + M, y, xc - M - 2.0, 10.0), me.kind == Some(*t), name, t.supported()) {
+                if radio(ui, dlu(o, M + M, y, xc - M - 2.0, 10.0), me.kind == Some(*t), name, true) {
                     me.kind = Some(*t);
                 }
             }
@@ -291,8 +276,6 @@ mod tests {
         // Empty "to" deletes the link.
         assert!(create_link("sym.txt", "", LinkType::SymFile, &ds).unwrap());
         assert!(std::fs::symlink_metadata(d.join("sym.txt")).is_err());
-        // Unsupported types.
-        assert!(create_link("j", "sub", LinkType::Junction, &ds).is_err());
         assert!(!create_link("", "x", LinkType::Hard, &ds).unwrap());
         let _ = std::fs::remove_dir_all(&d);
     }

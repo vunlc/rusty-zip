@@ -76,11 +76,6 @@ static ARC_ICONS: [&[u8]; 27] = [
 const EXT_ICON_MAP: &str = "7z:0 zip:1 rar:3 001:9 cab:7 iso:8 xz:23 txz:23 lzma:16 tar:13 cpio:12 bz2:2 bzip2:2 tbz2:2 tbz:2 gz:14 gzip:14 tgz:14 tpz:14 zst:26 tzst:26 z:5 taz:5 lzh:6 lha:6 rpm:10 deb:11 arj:4 vhd:20 vhdx:20 wim:15 swm:15 esd:15 fat:21 ntfs:22 dmg:17 hfs:18 xar:19 squashfs:24 apfs:25";
 
 /// Returns the archive icon index for a file name, if its extension is an archive type.
-/// Extensions known to have archive icons (System options page list).
-pub fn known_extensions() -> Vec<&'static str> {
-    EXT_ICON_MAP.split(' ').filter_map(|kv| kv.split(':').next()).collect()
-}
-
 pub fn archive_icon_index(name: &str) -> Option<usize> {
     let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
     EXT_ICON_MAP.split(' ').find_map(|pair| {

@@ -458,18 +458,16 @@ impl CompressDialog {
                 enc && fi.encrypt_file_names(),
             );
 
-            // buttons
+            // buttons (no Help: there is no help file on macOS)
             let bx1 = xs - M - BXS;
             let bx2 = bx1 - M - BXS;
-            let bx3 = bx2 - M - BXS;
             let by = ys - M - BYS;
-            if button(ui, dlu(o, bx3, by, BXS, BYS), "OK", true, true).clicked() || enter_pressed(ui) {
+            if button(ui, dlu(o, bx2, by, BXS, BYS), "OK", true, true).clicked() || enter_pressed(ui) {
                 action = Some(Action::Ok);
             }
-            if button(ui, dlu(o, bx2, by, BXS, BYS), "Cancel", true, false).clicked() || escape_pressed(ui) {
+            if button(ui, dlu(o, bx1, by, BXS, BYS), "Cancel", true, false).clicked() || escape_pressed(ui) {
                 return Some(None);
             }
-            button(ui, dlu(o, bx1, by, BXS, BYS), "Help", false, false);
             None
         });
         self.win = win;
@@ -579,7 +577,7 @@ fn prec_name(p: u32) -> String {
 
 impl OptionsDialog {
     fn new(nt: CompressNtOptions, arc: &ArcFormat) -> OptionsDialog {
-        let (xs, ys) = client(240.0, 232.0);
+        let (xs, ys) = client(240.0, 204.0);
         let (precs, def) = time_precs(arc);
         let sel_prec = nt.time_prec.unwrap_or(def);
         OptionsDialog {
@@ -599,7 +597,7 @@ impl OptionsDialog {
     }
 
     fn show(&mut self, ctx: &Context, enabled: bool, arc: &ArcFormat) -> Option<Option<CompressNtOptions>> {
-        let (xs, ys) = client(240.0, 232.0);
+        let (xs, ys) = client(240.0, 204.0);
         let (precs, _def) = time_precs(arc);
         let arc_name = arc.name.clone();
         let sym_ok = arc.sym_links;
@@ -610,12 +608,10 @@ impl OptionsDialog {
             let o = full.min;
             let nt_x = M + M;
             let nt_w = 240.0 - M - M;
-            group_box(ui, dlu(o, M, M, 240.0, 72.0), "NTFS", true);
+            group_box(ui, dlu(o, M, M, 240.0, 44.0), "NTFS", true);
             checkbox(ui, dlu(o, nt_x, M + 12.0, nt_w, 10.0), &mut me.nt.store_symlinks, "Store symbolic links", sym_ok);
             checkbox(ui, dlu(o, nt_x, M + 26.0, nt_w, 10.0), &mut me.nt.store_hardlinks, "Store hard links", hard_ok);
-            checkbox(ui, dlu(o, nt_x, M + 40.0, nt_w, 10.0), &mut me.nt.alt_streams, "Store alternate data streams", false);
-            checkbox(ui, dlu(o, nt_x, M + 54.0, nt_w, 10.0), &mut me.nt.nt_security, "Store file security", false);
-            let ty = M + 72.0 + 20.0;
+            let ty = M + 44.0 + 20.0;
             label(ui, dlu(o, M, ty - 14.0, 240.0, 8.0), &format!("Type: {arc_name}"), egui::Align::Min, true);
             group_box(ui, dlu(o, M, ty, 240.0, 112.0), "Time", true);
             let colon = 18.0;
@@ -655,9 +651,8 @@ impl OptionsDialog {
             );
             let bx1 = xs - M - BXS;
             let bx2 = bx1 - M - BXS;
-            let bx3 = bx2 - M - BXS;
             let by = ys - M - BYS;
-            if button(ui, dlu(o, bx3, by, BXS, BYS), "OK", true, true).clicked() || enter_pressed(ui) {
+            if button(ui, dlu(o, bx2, by, BXS, BYS), "OK", true, true).clicked() || enter_pressed(ui) {
                 let mut nt = me.nt.clone();
                 nt.time_prec = if me.prec_set { precs.get(me.prec_sel).copied() } else { None };
                 nt.store_mtime = me.m_set.then_some(me.m_val);
@@ -666,10 +661,9 @@ impl OptionsDialog {
                 nt.set_arc_mtime = me.z_set.then_some(me.z_val);
                 return Some(Some(nt));
             }
-            if button(ui, dlu(o, bx2, by, BXS, BYS), "Cancel", true, false).clicked() || escape_pressed(ui) {
+            if button(ui, dlu(o, bx1, by, BXS, BYS), "Cancel", true, false).clicked() || escape_pressed(ui) {
                 return Some(None);
             }
-            button(ui, dlu(o, bx1, by, BXS, BYS), "Help", false, false);
             None
         });
         self.win = win;

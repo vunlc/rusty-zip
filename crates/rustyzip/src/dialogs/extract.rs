@@ -1,6 +1,7 @@
 //! "Extract" dialog. Port of 7z2606-src/CPP/7zip/UI/GUI/ExtractDialog.rc / ExtractDialog.cpp
 //! (destination path + history + "...", split destination name edit, path mode, eliminate
-//! duplication of root folder, overwrite mode, password, restore file security).
+//! duplication of root folder, overwrite mode, password). "Restore file security" and Help
+//! are Windows-only and left out.
 
 use std::path::PathBuf;
 
@@ -36,7 +37,6 @@ pub struct ExtractDialog {
     overwrite: usize,
     password: String,
     show_password: bool,
-    nt_security: bool,
 }
 
 fn path_mode_index(m: ExtractPathMode) -> usize {
@@ -82,7 +82,6 @@ impl ExtractDialog {
             overwrite: overwrite_index(info.overwrite),
             password: String::new(),
             show_password: info.show_password,
-            nt_security: info.nt_security,
         }
     }
 
@@ -92,7 +91,6 @@ impl ExtractDialog {
         info.overwrite = req.overwrite;
         info.split_dest = self.split_dest;
         info.elim_dup = self.elim_dup;
-        info.nt_security = self.nt_security;
         info.show_password = self.show_password;
     }
 
@@ -128,7 +126,6 @@ impl ExtractDialog {
             },
             password: if self.password.is_empty() { None } else { Some(self.password.clone()) },
             elim_dup: self.elim_dup,
-            nt_security: self.nt_security,
             keep_broken: false,
             test_mode: false,
         }
@@ -165,18 +162,15 @@ impl ExtractDialog {
             group_box(ui, dlu(o, G2X, M + 36.0, G2XS, 56.0), "Password", true);
             text_edit(ui, dlu(o, G2X2, M + 50.0, G2XS2, 14.0), Id::unique("ex_pw"), &mut me.password, !me.show_password, true);
             checkbox(ui, dlu(o, G2X2, M + 72.0, G2XS2, 10.0), &mut me.show_password, "Show Password", true);
-            checkbox(ui, dlu(o, G2X, M + 104.0, G2XS, 10.0), &mut me.nt_security, "Restore file security", false);
             let bx1 = xs - M - BXS;
             let bx2 = bx1 - M - BXS;
-            let bx3 = bx2 - M - BXS;
             let by = ys - M - BYS;
-            if button(ui, dlu(o, bx3, by, BXS, BYS), "OK", true, true).clicked() || enter_pressed(ui) {
+            if button(ui, dlu(o, bx2, by, BXS, BYS), "OK", true, true).clicked() || enter_pressed(ui) {
                 return Some(Some(me.on_ok()));
             }
-            if button(ui, dlu(o, bx2, by, BXS, BYS), "Cancel", true, false).clicked() || escape_pressed(ui) {
+            if button(ui, dlu(o, bx1, by, BXS, BYS), "Cancel", true, false).clicked() || escape_pressed(ui) {
                 return Some(None);
             }
-            button(ui, dlu(o, bx1, by, BXS, BYS), "Help", false, false);
             None
         });
         self.win = win;
