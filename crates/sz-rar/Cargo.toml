@@ -1,0 +1,14 @@
+[package]
+name = "sz-rar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sz-core.workspace = true
+sz-hash.workspace = true
+sz-ppmd.workspace = true
+sz-filters.workspace = true
+
+[dev-dependencies]
+sz-testutil = { path = "../sz-testutil" }

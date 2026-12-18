@@ -1,0 +1,19 @@
+[package]
+name = "sz-codecs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sz-core.workspace = true
+sz-hash.workspace = true
+sz-crypto.workspace = true
+sz-deflate.workspace = true
+sz-bzip2.workspace = true
+sz-implode.workspace = true
+sz-lzma.workspace = true
+sz-ppmd.workspace = true
+sz-filters.workspace = true
+
+[dev-dependencies]
+sz-testutil = { path = "../sz-testutil" }

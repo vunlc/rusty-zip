@@ -1,0 +1,26 @@
+[package]
+name = "sz-formats"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sz-core.workspace = true
+sz-hash.workspace = true
+sz-crypto.workspace = true
+sz-deflate.workspace = true
+sz-bzip2.workspace = true
+sz-implode.workspace = true
+sz-lzma.workspace = true
+sz-ppmd.workspace = true
+sz-zstd.workspace = true
+sz-codecs.workspace = true
+sz-filters.workspace = true
+sz-lzx.workspace = true
+rayon.workspace = true
+crossbeam-channel.workspace = true
+sz-lzfse.workspace = true
+
+[dev-dependencies]
+sz-testutil = { path = "../sz-testutil" }
+tempfile.workspace = true

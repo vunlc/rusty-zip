@@ -1,0 +1,46 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "LGPL-2.1-or-later"
+
+[workspace.dependencies]
+sz-core = { path = "crates/sz-core" }
+sz-hash = { path = "crates/sz-hash" }
+sz-crypto = { path = "crates/sz-crypto" }
+sz-codecs = { path = "crates/sz-codecs" }
+sz-lzfind = { path = "crates/sz-lzfind" }
+sz-deflate = { path = "crates/sz-deflate" }
+sz-bzip2 = { path = "crates/sz-bzip2" }
+sz-implode = { path = "crates/sz-implode" }
+sz-lzma = { path = "crates/sz-lzma" }
+sz-ppmd = { path = "crates/sz-ppmd" }
+sz-filters = { path = "crates/sz-filters" }
+sz-xz = { path = "crates/sz-xz" }
+sz-zstd = { path = "crates/sz-zstd" }
+sz-rar = { path = "crates/sz-rar" }
+sz-lzx = { path = "crates/sz-lzx" }
+sz-lzfse = { path = "crates/sz-lzfse" }
+sz-formats = { path = "crates/sz-formats" }
+sz-ui-common = { path = "crates/sz-ui-common" }
+rayon = "1.12"
+crossbeam-channel = "0.5"
+tempfile = "3.27"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+debug = 1
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.test]
+opt-level = 2

@@ -1,0 +1,11 @@
+[package]
+name = "sz-implode"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sz-core.workspace = true
+
+[dev-dependencies]
+sz-testutil = { path = "../sz-testutil" }
