@@ -68,5 +68,6 @@
 - [x] rzz -sfx default module lookup (Update.cpp:1172)
 - [x] 7z: update props accepted at open (7zHandlerOut SetProperties) — `a -mx9 existing.7z` works
 - [x] zip: parallel inflate of large Deflate items (sz-deflate/par_inflate.rs), 1 GiB extract 0.71 s -> 0.22 s; fixed DeflateDecoder slice-index panic on truncated slice input
+- [x] zip: small-file extraction: files created outside the callback's lock (O_EXCL, locked fallback), one mkdir per folder, no lstat for plain files, at most 6 workers for small items (APFS create contention), parallel in ask mode when the output folder starts empty; parallel extraction (all handlers) only when no two items map to one output path, which fixes a race on duplicate names (e.g. `e -y` of NTFS)
 - [ ] DeflateDecoder on truncated input: 7-Zip's bit reader pads with 0xFF and keeps decoding, so 7zz writes a few more garbage bytes of the broken file before the same error; rzz stops at the end of input (same OpResult, partial file a few bytes shorter)
 - [ ] (platform limit) SFX notarization needs an Apple Developer ID and payload inside a Mach-O segment (appended data fails strict codesign validation; runs fine locally)

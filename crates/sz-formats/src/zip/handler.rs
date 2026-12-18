@@ -19,6 +19,12 @@ use sz_core::{
     Result, SzError,
 };
 
+/// Extraction workers for archives of small items: file creation, not decoding, bounds those,
+/// and on APFS it is fastest with about 6 threads (20k-file test: 0.44 s at 6, 0.73 s at 18).
+const SMALL_ITEM_WORKERS: usize = 6;
+/// Average unpacked item size at or below which `SMALL_ITEM_WORKERS` applies.
+const SMALL_ITEM_AVG_SIZE: u64 = 256 << 10;
+
 const HOST_OS: [&str; 20] = [
     "FAT",
     "AMIGA",
@@ -671,9 +677,18 @@ impl ZipHandler {
                     cb.add_completed(size.saturating_sub(progress.reported.load(Ordering::Relaxed)))?;
                 }
             }
-            return match rest.len() {
+            let mut workers = workers.min(rest.len());
+            if !test && !rest.is_empty() {
+                // File creation contends in the kernel (APFS): creating many small files scales to
+                // about 6 threads and slows down beyond that, so small-item archives use fewer workers.
+                let unpacked: u64 = rest.iter().map(|&i| self.items[i as usize].size).sum();
+                if unpacked / rest.len() as u64 <= SMALL_ITEM_AVG_SIZE {
+                    workers = workers.min(SMALL_ITEM_WORKERS);
+                }
+            }
+            return match workers {
                 0 => Ok(()),
-                n => self.extract_parallel(&rest, test, cb, workers.min(n)),
+                n => self.extract_parallel(&rest, test, cb, n),
             };
         }
 

@@ -691,6 +691,10 @@ pub struct ArchiveExtractCallback<'a> {
     dir_path_prefix_full: String,
     overwrite_mode: &'a Mutex<OverwriteMode>,
     fs_lock: Mutex<()>,
+    /// Folders created or found by `create_complex_directory` in this extraction, so that each
+    /// is `mkdir`ed once rather than once per item below it. Cleared whenever extraction
+    /// removes or renames something.
+    known_dirs: Mutex<std::collections::HashSet<String>>,
     states: Mutex<HashMap<u32, ItemState>>,
     extracted_folders: Mutex<Vec<DirPathTime>>,
     post_links: Mutex<Vec<PostLink>>,
@@ -707,6 +711,10 @@ pub struct ArchiveExtractCallback<'a> {
     alt_streams_unpack_size: AtomicU64,
     unpack_size: AtomicU64,
     aborted: AtomicBool,
+    /// `output_paths_disjoint()`, computed on first use.
+    paths_disjoint: OnceLock<bool>,
+    /// `ask_mode_parallel_ok()`, computed on first use (before anything is written).
+    ask_parallel: OnceLock<bool>,
 }
 
 fn normalize_dir_prefix(s: &str) -> String {
@@ -826,6 +834,7 @@ impl<'a> ArchiveExtractCallback<'a> {
             dir_path_prefix_full,
             overwrite_mode,
             fs_lock: Mutex::new(()),
+            known_dirs: Mutex::new(std::collections::HashSet::new()),
             states: Mutex::new(HashMap::new()),
             extracted_folders: Mutex::new(Vec::new()),
             post_links: Mutex::new(Vec::new()),
@@ -841,6 +850,8 @@ impl<'a> ArchiveExtractCallback<'a> {
             alt_streams_unpack_size: AtomicU64::new(0),
             unpack_size: AtomicU64::new(0),
             aborted: AtomicBool::new(false),
+            paths_disjoint: OnceLock::new(),
+            ask_parallel: OnceLock::new(),
             p: params,
         }
     }
@@ -951,6 +962,10 @@ impl<'a> ArchiveExtractCallback<'a> {
                 continue;
             }
             let exists_dir = || fs::metadata(&full).map(|m| m.is_dir()).unwrap_or(false);
+            // a parent folder: mkdir on an existing one only fails, so once is enough
+            if !is_final_dir && !self.known_dirs.lock().unwrap().insert(full.clone()) {
+                continue;
+            }
             if !is_final_dir || !exists_dir() {
                 let mut mode = umask_mask();
                 if is_final_dir
@@ -1034,6 +1049,10 @@ impl<'a> ArchiveExtractCallback<'a> {
             }
             mode = if answer == OverwriteAnswer::Yes { OverwriteMode::Overwrite } else { *om };
         }
+        if mode != OverwriteMode::Rename {
+            // renaming or deleting the existing item may remove a known folder
+            self.known_dirs.lock().unwrap().clear();
+        }
         match mode {
             OverwriteMode::Rename => match auto_rename_path(full) {
                 Some(p) => *full = p,
@@ -1092,6 +1111,7 @@ impl<'a> ArchiveExtractCallback<'a> {
     }
 
     fn delete_link_file_always_or_remove_empty_dir(&self, path: &str, check_empty: bool) -> Result<()> {
+        self.known_dirs.lock().unwrap().clear();
         let Some(md) = file_or_dir_exists_raw(path) else { return Ok(()) };
         let res = if md.is_dir() {
             fs::remove_dir(path)
@@ -1112,10 +1132,61 @@ impl<'a> ArchiveExtractCallback<'a> {
         }
     }
 
+    /// Whether no two items to extract go to the same output path, no file goes where another
+    /// item needs a folder, and no item is a hard link to another. Errs towards `false` (case-insensitive, conservative about
+    /// path-part removal).
+    fn output_paths_disjoint(&self) -> bool {
+        // a hard link needs its target extracted first
+        let mut nodes = std::collections::HashSet::new();
+        for pre in self.items.values() {
+            if pre.link.is_hard_link && !pre.link.link_path.is_empty() || pre.hard_link_node.is_some_and(|n| !nodes.insert(n)) {
+                return false;
+            }
+        }
+        paths_disjoint(self.items.values().map(|pre| {
+            let it = &pre.item;
+            let parts = &it.path_parts;
+            let keep = match self.p.path_mode {
+                PathMode::FullPaths | PathMode::CurPaths => {
+                    let rp = self.p.remove_path_parts.len();
+                    if parts.len() > rp { &parts[rp..] } else { &parts[..] }
+                }
+                PathMode::NoPaths => &parts[parts.len().saturating_sub(1)..],
+                PathMode::NoPathsAlt if it.is_alt_stream => &parts[..0],
+                PathMode::NoPathsAlt => &parts[parts.len().saturating_sub(1)..],
+                PathMode::AbsPaths => &parts[..],
+            };
+            let mut key: Vec<String> = keep.to_vec();
+            if it.is_alt_stream {
+                let base = key.pop().unwrap_or_default();
+                key.push(format!("{base}:{}", it.alt_stream_name));
+            }
+            (key, it.is_dir && !it.is_alt_stream)
+        }))
+    }
+
+    /// Ask mode: extracting into a missing or empty folder, with full paths, nothing exists yet
+    /// where an item goes, so with disjoint paths no overwrite prompt can occur. Should one occur
+    /// anyway (a name the file system maps onto another), it is asked under `fs_lock` as usual.
+    fn ask_mode_parallel_ok(&self) -> bool {
+        let p = &self.p;
+        if p.path_mode != PathMode::FullPaths || !p.remove_path_parts.is_empty() || p.elim_prefix_mode || p.hash_dir_prefix.is_some() {
+            return false;
+        }
+        let dir = self.dir_path_prefix_full.trim_end_matches('/');
+        if dir.is_empty() {
+            return false;
+        }
+        match fs::read_dir(dir) {
+            Ok(mut entries) => entries.next().is_none(),
+            Err(e) => e.kind() == io::ErrorKind::NotFound,
+        }
+    }
+
     /// GetExtractStream. Returns `None` when the item must be skipped (needExit), `Some(None)`
     /// when no file is written but the (hash) stream is still used (links, directories).
     fn get_extract_stream(&self, index: u32, st: &mut ItemState, pre: &PreItem) -> Result<Option<Option<OutTarget>>> {
-        let _guard = self.fs_lock.lock().unwrap();
+        let guard = self.fs_lock.lock().unwrap();
         let mut link = pre.link.clone();
         if !link.link_path.is_empty() {
             link.normalize_to_relative_safe(&self.p.remove_path_parts);
@@ -1127,6 +1198,10 @@ impl<'a> ArchiveExtractCallback<'a> {
             self.p.nt.replace_colon_for_alt_stream,
         );
         let processed_path = make_path_from_parts(&st.item.path_parts);
+        // A plain file (no link, not an anti-item) skips the existence check: it is created with
+        // O_EXCL below, and only if that finds an existing item is the check (and any overwrite
+        // prompt) done, as before. When nothing exists the check does nothing.
+        let plain_file = !st.item.is_dir && !pre.is_anti && link.link_path.is_empty() && pre.hard_link_node.is_none();
         if !pre.is_anti {
             self.create_folders(st, !link.link_path.is_empty());
         }
@@ -1148,7 +1223,7 @@ impl<'a> ArchiveExtractCallback<'a> {
                 st.file_created = false;
                 return Ok(Some(None));
             }
-        } else if self.check_exist_file(st, &mut full, pre.size)? {
+        } else if !plain_file && self.check_exist_file(st, &mut full, pre.size)? {
             return Ok(None);
         }
         st.disk_file_path = full.clone();
@@ -1182,8 +1257,12 @@ impl<'a> ArchiveExtractCallback<'a> {
         }
 
         // ---------- CREATE WRITE FILE ----------
+        // The file is created after `fs_lock` is released, with O_EXCL, so that workers create
+        // files in parallel. If something exists at `full` (from before, or created meanwhile by
+        // another worker: duplicate names, also ones differing only in case), CheckExistFile and
+        // the open are done under the lock, as serialized extraction does them.
         let mut oo = fs::OpenOptions::new();
-        oo.write(true).create(true).truncate(true);
+        oo.write(true);
         if let Some(a) = st.fi.attrib {
             let mut mode: u32 = 0o666;
             let mut need = true;
@@ -1200,7 +1279,19 @@ impl<'a> ArchiveExtractCallback<'a> {
             }
         }
         st.need_set_attrib = false;
-        let file = match oo.open(&full) {
+        drop(guard);
+        let opened = match oo.clone().create_new(true).open(&full) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                let _guard = self.fs_lock.lock().unwrap();
+                if self.check_exist_file(st, &mut full, pre.size)? {
+                    return Ok(None);
+                }
+                st.disk_file_path = full.clone();
+                oo.create(true).truncate(true).open(&full)
+            }
+            r => r,
+        };
+        let file = match opened {
             Ok(f) => f,
             Err(e) => {
                 self.send_message_error_with_error(&e, CANT_OPEN_OUT_FILE, &full)?;
@@ -1717,8 +1808,23 @@ impl ExtractCallback for ArchiveExtractCallback<'_> {
         self.get_password()
     }
 
+    /// Parallel extraction never reorders writes to one file: it needs output paths that no
+    /// two items share (else 7-Zip's in-order result, last item wins or one prompt per item, is
+    /// kept by extracting in order). In ask-before-overwrite mode it also needs an empty output
+    /// folder, so that no prompt can occur.
     fn allow_parallel(&self) -> bool {
-        !self.p.std_out_mode && !matches!(*self.overwrite_mode.lock().unwrap(), OverwriteMode::Ask) || self.p.test_mode
+        if self.p.test_mode {
+            return true;
+        }
+        if self.p.std_out_mode {
+            return false;
+        }
+        if matches!(*self.overwrite_mode.lock().unwrap(), OverwriteMode::Ask)
+            && !*self.ask_parallel.get_or_init(|| self.ask_mode_parallel_ok())
+        {
+            return false;
+        }
+        *self.paths_disjoint.get_or_init(|| self.output_paths_disjoint())
     }
 }
 
@@ -1895,5 +2001,57 @@ mod tests {
     fn umask_is_sane() {
         let m = umask_mask();
         assert!(m & 0o700 == 0o700, "{m:o}");
+    }
+}
+
+/// `true` when no two items share a path and no file is a parent folder of another item.
+/// Comparison ignores case, so it errs towards `false`. `items` yields `(path parts, is_dir)`.
+fn paths_disjoint<I: IntoIterator<Item = (Vec<String>, bool)>>(items: I) -> bool {
+    let mut files = std::collections::HashSet::new();
+    let mut dirs = std::collections::HashSet::new();
+    for (parts, is_dir) in items {
+        if parts.is_empty() {
+            if is_dir {
+                continue;
+            }
+            return false;
+        }
+        let mut prefix = String::new();
+        for (k, part) in parts.iter().enumerate() {
+            if k > 0 {
+                prefix.push('/');
+            }
+            prefix.push_str(&part.to_lowercase());
+            if k + 1 == parts.len() && !is_dir {
+                if dirs.contains(&prefix) || !files.insert(prefix.clone()) {
+                    return false;
+                }
+            } else {
+                if files.contains(&prefix) {
+                    return false;
+                }
+                dirs.insert(prefix.clone());
+            }
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod paths_disjoint_tests {
+    use super::paths_disjoint;
+
+    fn check(items: &[(&str, bool)]) -> bool {
+        paths_disjoint(items.iter().map(|&(p, d)| (p.split('/').filter(|s| !s.is_empty()).map(String::from).collect(), d)))
+    }
+
+    #[test]
+    fn disjoint_and_conflicting_paths() {
+        assert!(check(&[("a", true), ("a/b", false), ("a/c", false), ("a", true), ("d/e/f", false), ("", true)]));
+        assert!(!check(&[("a/b", false), ("A/B", false)]));
+        assert!(!check(&[("a", false), ("a/b", false)]));
+        assert!(!check(&[("a/b", false), ("a", false)]));
+        assert!(!check(&[("a", false), ("a", true)]));
+        assert!(!check(&[("", false)]));
     }
 }

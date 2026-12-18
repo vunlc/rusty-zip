@@ -60,25 +60,32 @@ Archive Utility and only writes zip.
 
 | Data | Format | Tool | Compress | Extract | Archive size | Round trip |
 |---|---|---|---|---|---|---|
-| 20,000 small files | zip | rzz | 0.56 s | 1.32 s | 59.5 MiB | identical |
-| 20,000 small files | zip | 7zz | 0.82 s | 2.21 s | 59.5 MiB | identical |
-| 20,000 small files | zip | ditto | 8.23 s | 12.25 s | 66.0 MiB | identical |
-| 20,000 small files | 7z | rzz | 12.71 s | 1.93 s | 49.9 MiB | identical |
-| 20,000 small files | 7z | 7zz | 42.35 s | 2.41 s | 50.0 MiB | identical |
-| 1024 MiB file | zip | rzz | 6.64 s | 0.23 s | 453.2 MiB | identical |
-| 1024 MiB file | zip | 7zz | 79.44 s | 1.95 s | 452.6 MiB | identical |
-| 1024 MiB file | zip | ditto | 34.18 s | 0.70 s | 475.3 MiB | identical |
-| 1024 MiB file | 7z | rzz | 38.31 s | 0.31 s | 289.6 MiB | identical |
-| 1024 MiB file | 7z | 7zz | 43.44 s | 0.38 s | 288.7 MiB | identical |
+| 20,000 small files | zip | rzz | 0.65 s | 0.92 s | 59.5 MiB | identical |
+| 20,000 small files | zip | 7zz | 0.93 s | 2.16 s | 59.5 MiB | identical |
+| 20,000 small files | zip | ditto | 8.45 s | 12.22 s | 66.0 MiB | identical |
+| 20,000 small files | 7z | rzz | 11.42 s | 1.69 s | 49.9 MiB | identical |
+| 20,000 small files | 7z | 7zz | 36.92 s | 2.28 s | 49.9 MiB | identical |
+| 1024 MiB file | zip | rzz | 5.30 s | 0.23 s | 453.2 MiB | identical |
+| 1024 MiB file | zip | 7zz | 77.07 s | 1.83 s | 452.6 MiB | identical |
+| 1024 MiB file | zip | ditto | 31.50 s | 0.66 s | 475.3 MiB | identical |
+| 1024 MiB file | 7z | rzz | 33.83 s | 0.29 s | 289.6 MiB | identical |
+| 1024 MiB file | 7z | 7zz | 38.80 s | 0.41 s | 288.7 MiB | identical |
 
 Small-file 7z is the case 7-Zip leaves on one core: its automatic LZMA2 block (4 x the 32 MiB
 dictionary) splits 163 MiB into only two blocks. rzz uses dictionary-sized blocks there, for
-3.3x the speed and an archive of the same size. With `-mmt1` both tools write the same bytes.
+3.2x the speed and an archive of the same size. With `-mmt1` both tools write the same bytes.
 
 A large zip entry is one Deflate stream, which 7-Zip and Archive Utility decode on one core. rzz
 decodes it on all cores (the pugz / rapidgzip technique: workers start mid-stream at block
 boundaries they find, and one pass fills in the 32 KiB of history they could not see), for any
 zip, whoever made it. The extracted bytes are the same as from sequential decoding.
+
+Extracting many small files is bound by file creation in the macOS kernel, not by decoding. rzz
+creates files without holding a global lock and with fewer system calls per file, and uses at
+most 6 workers for archives of small items, beyond which APFS gets slower. Without `-y` (and in
+the GUI, which asks before overwriting) extraction is still parallel when the output folder
+starts empty, because no prompt can then occur. Items that share an output path or are hard links
+to each other are always extracted in order, as 7-Zip does.
 
 ## License
 

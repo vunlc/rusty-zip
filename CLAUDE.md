@@ -47,6 +47,7 @@ The crates are layered as 7-Zip's directories are:
   - Behaviour to know:
     - All callbacks take `&self` and are `Sync`, because handlers call them from parallel workers.
     - Cancellation is `Err(SzError::Aborted)` returned from a callback.
+    - `ArchiveExtractCallback::allow_parallel()` is false when two items map to one output path (so writes to a file stay in item order) and, in ask-before-overwrite mode, unless the output folder starts empty.
     - Decoders read `&mut dyn BufRead` and must consume only their own stream's bytes.
   - Newer `InArchive` default methods carry 7-Zip features that don't map to plain `PropId`s. Override them rather than adding handler-specific methods:
     - `item_prop_layout`/`archive_prop_layout` return `PropSlot` order, with user-defined props interleaved as in the C++ `kProps` tables.

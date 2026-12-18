@@ -122,7 +122,7 @@ fn hard_links_and_symlink_times_match_7zz() {
         }
     }
     for arc in &arcs {
-        for sw in ["", "-snh", "-snh-"] {
+        for sw in ["", "-snh", "-snh-", "-y"] {
             let (o7, or) = (format!("o7_{arc}{sw}"), format!("or_{arc}{sw}"));
             let mut a7 = vec!["x".to_string(), format!("-o{o7}"), arc.to_string()];
             let mut ar = vec!["x".to_string(), format!("-o{or}"), arc.to_string()];

@@ -320,6 +320,62 @@ fn overwrite_modes_match_7zz() {
     }
 }
 
+fn run_with_stdin(bin: &Path, args: &[&str], cwd: &Path, input: &str) -> Out {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut c =
+        Command::new(bin).args(args).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    c.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    let o = c.wait_with_output().unwrap();
+    Out {
+        code: o.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+    }
+}
+
+/// Without `-y` (ask before overwrite) a zip with distinct paths is extracted in parallel when
+/// the output folder starts empty; duplicate names keep the in-order prompts of 7-Zip.
+#[test]
+fn ask_mode_extraction_matches_7zz() {
+    let z = need_7zz!();
+    let d = tempfile::tempdir().unwrap();
+    make_tree(d.path());
+    run(&z, &["a", "-tzip", "t.zip", "src"], d.path());
+    for (bin, out) in [(&z, "a7"), (&rzz(), "ar")] {
+        let r = run_with_stdin(bin, &["x", "t.zip", &format!("-o{out}")], d.path(), "");
+        assert_eq!(r.code, 0, "{}", r.stderr);
+    }
+    assert!(diff_trees(&d.path().join("a7"), &d.path().join("ar")).is_empty());
+
+    // two items named f.txt, then g.txt
+    let made = Command::new("python3")
+        .args([
+            "-c",
+            "import zipfile,warnings\nwarnings.simplefilter('ignore')\n\
+             with zipfile.ZipFile('dup.zip','w') as z:\n z.writestr('f.txt','first')\n z.writestr('f.txt','second!')\n z.writestr('g.txt','g')",
+        ])
+        .current_dir(d.path())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !made {
+        eprintln!("python3 not found; skipping the duplicate-name part");
+        return;
+    }
+    for answer in ["n\n", "y\n", "u\n", "s\n"] {
+        let mut outs = Vec::new();
+        for (bin, out) in [(&z, "d7"), (&rzz(), "dr")] {
+            // the prompt shows the output path, so both extract to "o"
+            let _ = std::fs::remove_dir_all(d.path().join(out));
+            let r = run_with_stdin(bin, &["x", "dup.zip", "-oo"], d.path(), answer);
+            std::fs::rename(d.path().join("o"), d.path().join(out)).unwrap();
+            outs.push((r.code, body(&r.stdout), r.stderr));
+        }
+        assert_eq!(outs[0], outs[1], "answer {answer:?}");
+        assert!(diff_trees(&d.path().join("d7"), &d.path().join("dr")).is_empty(), "answer {answer:?}");
+    }
+}
+
 #[test]
 fn wildcards_and_recursion_match_7zz() {
     let z = need_7zz!();
