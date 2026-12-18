@@ -276,6 +276,19 @@ pub fn combo(ui: &mut Ui, rect: Rect, id: Id, items: &[String], sel: Option<usiz
 /// Editable combo box (CBS_DROPDOWN): edit field + history list. Returns Some(index) when an
 /// item of the list was picked (the text is already updated).
 pub fn combo_edit(ui: &mut Ui, rect: Rect, id: Id, text: &mut String, items: &[String], enabled: bool) -> Option<usize> {
+    combo_edit_ex(ui, rect, id, text, items, enabled).0
+}
+
+/// `combo_edit` that also returns the edit field's response, for Enter / Escape handling
+/// (a single-line edit gives up focus on either key, so check `lost_focus()`).
+pub fn combo_edit_ex(
+    ui: &mut Ui,
+    rect: Rect,
+    id: Id,
+    text: &mut String,
+    items: &[String],
+    enabled: bool,
+) -> (Option<usize>, egui::Response) {
     let btn_w = 17.0;
     let edit_rect = Rect::from_min_max(rect.min, pos2(rect.max.x - btn_w, rect.max.y));
     let btn_rect = Rect::from_min_max(pos2(rect.max.x - btn_w, rect.min.y), rect.max);
@@ -317,9 +330,9 @@ pub fn combo_edit(ui: &mut Ui, rect: Rect, id: Id, text: &mut String, items: &[S
         && let Some(i) = combo_popup(ui, &anchor, items, cur)
     {
         *text = items[i].clone();
-        return Some(i);
+        return (Some(i), te_resp);
     }
-    None
+    (None, te_resp)
 }
 
 /// Smooth progress bar (PBS_SMOOTH | WS_BORDER).

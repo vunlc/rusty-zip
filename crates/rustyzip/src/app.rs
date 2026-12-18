@@ -118,12 +118,14 @@ pub struct App {
 /// Screenshot automation used to verify the look without screen-recording permission:
 /// RUSTYZIP_SHOT=out.png [RUSTYZIP_SHOT_CMD=add|extract|about|options|bench|copy|props|...]
 /// [RUSTYZIP_SHOT_SELECT=name] [RUSTYZIP_SHOT_CLICK=x,y] [RUSTYZIP_SHOT_PANELS=2]
-/// [RUSTYZIP_SHOT_CMD_FRAME=n]
+/// [RUSTYZIP_SHOT_CMD_FRAME=n] [RUSTYZIP_SHOT_TYPE=text, typed after the click, then Enter;
+/// a trailing "\e" presses Escape instead; a leading "\a" selects all first]
 struct ShotState {
     path: PathBuf,
     cmd: String,
     select: String,
     click: Option<egui::Pos2>,
+    typed: String,
     frame: u32,
     done: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -166,6 +168,7 @@ impl App {
                     let (a, b) = c.split_once(',')?;
                     Some(pos2(a.trim().parse().ok()?, b.trim().parse().ok()?))
                 }),
+                typed: std::env::var("RUSTYZIP_SHOT_TYPE").unwrap_or_default(),
                 frame: 0,
                 done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             }),
@@ -1687,14 +1690,18 @@ impl App {
         let display: Vec<String> = items.iter().map(|s| if s.is_empty() { "Root".to_string() } else { s.clone() }).collect();
         let id = Id::unique(("path_combo", pi));
         let mut text = panel.path_text.clone();
-        let picked = widgets::combo_edit(ui, combo_rect, id, &mut text, &display, true);
-        let te_focused = ui.ctx().memory(|m| m.has_focus(id));
-        let enter = te_focused && ui.ctx().input(|i| i.key_pressed(Key::Enter));
-        let esc = te_focused && ui.ctx().input(|i| i.key_pressed(Key::Escape));
+        let (picked, te) = widgets::combo_edit_ex(ui, combo_rect, id, &mut text, &display, true);
+        // CBENF_RETURN / CBENF_ESCAPE: the edit gives up focus on Enter and Escape, so they are
+        // seen through `lost_focus`. The key is consumed so that the list does not also act on it
+        // (Enter would open the focused item).
+        let ended = te.lost_focus();
+        let enter = ended && ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
+        let esc = ended && ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
         panel.path_text = text.clone();
-        if te_focused {
+        if te.has_focus() || ended {
             self.focused = pi;
         }
+        let typed = picked.is_none();
         let target = if let Some(i) = picked {
             Some(items[i].clone())
         } else if enter {
@@ -1704,14 +1711,15 @@ impl App {
         };
         if esc {
             panel.path_text = panel.current_path();
-            ui.ctx().memory_mut(|m| m.surrender_focus(id));
         }
         if let Some(t) = target {
             ui.ctx().memory_mut(|m| m.surrender_focus(id));
             match panel.bind_to_path(&t, &self.settings) {
                 Ok(()) => self.after_folder_change(pi),
                 Err(e) => {
-                    self.panels[pi].path_text = self.panels[pi].current_path();
+                    // OnNotifyComboBoxEnter returns FALSE: a typed path stays in the edit to be
+                    // corrected; a picked one is replaced by the current folder.
+                    self.panels[pi].path_text = if typed { t.clone() } else { self.panels[pi].current_path() };
                     self.open_error(pi, &e, OpenRetry::Path(t.clone()));
                 }
             }
@@ -2261,6 +2269,34 @@ impl eframe::App for App {
                 });
             } else if st.frame > 9 && st.frame < 30 {
                 raw.events.push(egui::Event::PointerMoved(p + vec2(0.0, 30.0)));
+            }
+            // RUSTYZIP_SHOT_TYPE: keyboard input into whatever the click focused
+            if !st.typed.is_empty() {
+                let key = |key: Key, pressed: bool, modifiers: egui::Modifiers| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                };
+                let (select_all, rest) = match st.typed.strip_prefix("\\a") {
+                    Some(r) => (true, r),
+                    None => (false, st.typed.as_str()),
+                };
+                let (text, end) = match rest.strip_suffix("\\e") {
+                    Some(t) => (t, Key::Escape),
+                    None => (rest, Key::Enter),
+                };
+                match st.frame {
+                    11 if select_all => {
+                        raw.events.push(key(Key::A, true, egui::Modifiers::COMMAND));
+                        raw.events.push(key(Key::A, false, egui::Modifiers::COMMAND));
+                    }
+                    12 => raw.events.push(egui::Event::Text(text.to_string())),
+                    14 => raw.events.push(key(end, true, egui::Modifiers::NONE)),
+                    15 => raw.events.push(key(end, false, egui::Modifiers::NONE)),
+                    _ => {}
+                }
             }
         }
     }
