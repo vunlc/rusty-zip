@@ -112,10 +112,12 @@ impl<'a> BitIn<'a> {
     /// current slice, so that `bitcnt < 8` afterwards.
     #[inline]
     fn enter_slow_mode(&mut self) {
-        let k = (self.bitcnt >> 3) as usize;
-        debug_assert!(k <= self.pos);
+        // In fast mode all buffered bytes come from the current slice. A slow-mode load that
+        // failed at end of input can leave bits of an already consumed slice in the buffer:
+        // those cannot be given back and stay.
+        let k = ((self.bitcnt >> 3) as usize).min(self.pos);
         self.pos -= k;
-        self.bitcnt &= 7;
+        self.bitcnt -= 8 * k as u32;
         self.bitbuf &= (1u64 << self.bitcnt) - 1;
     }
 
@@ -242,7 +244,7 @@ impl DeflateDecoder {
         self.deflate64
     }
 
-    fn entry_lit(deflate64: bool) -> impl Fn(usize) -> u32 {
+    pub(crate) fn entry_lit(deflate64: bool) -> impl Fn(usize) -> u32 {
         let (start, bits) = if deflate64 { (&K_LEN_START64, &K_LEN_DIRECT_BITS64) } else { (&K_LEN_START32, &K_LEN_DIRECT_BITS32) };
         move |sym| {
             if sym < 256 {
@@ -256,7 +258,7 @@ impl DeflateDecoder {
         }
     }
 
-    fn entry_dist(deflate64: bool) -> impl Fn(usize) -> u32 {
+    pub(crate) fn entry_dist(deflate64: bool) -> impl Fn(usize) -> u32 {
         // Deflate (32 KiB window): distance symbols 30, 31 give distances >= 32 KiB, which
         // CLzOutWindow::CopyBlock rejects (distance >= _bufSize).
         let n = if deflate64 { K_DIST_TABLE_SIZE64 } else { K_DIST_TABLE_SIZE32 };

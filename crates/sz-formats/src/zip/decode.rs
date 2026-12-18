@@ -309,6 +309,78 @@ impl Write for PadPkcs7Writer<'_> {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Parallel inflate of one large Deflate item (RustyZip extension, not in 7-Zip).
+
+enum ParallelOutcome {
+    /// Decoded completely; CRC, sizes and end of stream all match the headers.
+    Ok,
+    /// Anything else: `written` bytes (a correct prefix of the item) are already in `out`; the
+    /// usual decoder reruns and skips them, so results and output match the sequential path.
+    Fallback { written: u64 },
+}
+
+/// Drops the first `skip` bytes written (already written by the parallel inflater).
+struct SkipWriter<'a> {
+    inner: &'a mut dyn Write,
+    skip: u64,
+}
+
+impl Write for SkipWriter<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.skip >= data.len() as u64 {
+            self.skip -= data.len() as u64;
+            return Ok(data.len());
+        }
+        let s = self.skip as usize;
+        self.skip = 0;
+        self.inner.write_all(&data[s..])?;
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Decodes a large unencrypted Deflate item with several threads (`sz_deflate::par_inflate`).
+/// `None` when the item does not qualify.
+fn parallel_deflate(
+    archive: &ZipInArchive,
+    item: &Item,
+    out: Option<&mut dyn Write>,
+    progress: Option<&dyn CoderProgress>,
+    num_threads: u32,
+) -> Result<Option<ParallelOutcome>> {
+    use sz_deflate::par_inflate::{MIN_PACK_SIZE, ParInflateEnd, inflate_parallel};
+    if num_threads < 2
+        || item.method != method::DEFLATE
+        || item.is_encrypted()
+        || item.pack_size < MIN_PACK_SIZE
+        || item.is_bad_descriptor()
+    {
+        return Ok(None);
+    }
+    let Some((stream, data_pos)) = archive.item_stream_pos(item, true) else {
+        return Ok(None);
+    };
+    let read_at = |pos: u64, buf: &mut [u8]| stream.read_at(data_pos + pos, buf);
+    let mut out = out;
+    let mut sink = |b: &[u8]| -> Result<()> {
+        if let Some(w) = out.as_mut() {
+            w.write_all(b)?;
+        }
+        Ok(())
+    };
+    let end = inflate_parallel(&read_at, item.pack_size, item.size, num_threads as usize, &mut sink, progress)?;
+    Ok(Some(match end {
+        ParInflateEnd::Done { in_size, out_size, crc32, .. } if in_size == item.pack_size && out_size == item.size && crc32 == item.crc => {
+            ParallelOutcome::Ok
+        }
+        ParInflateEnd::Done { out_size, .. } => ParallelOutcome::Fallback { written: out_size },
+        ParInflateEnd::Failed { written } => ParallelOutcome::Fallback { written },
+    }))
+}
+
 /// Per-worker decoder state (CZipDecoder): cached coders and the input buffer.
 pub(crate) struct ZipDecoder {
     coders: Vec<(u16, MethodCoder)>,
@@ -399,7 +471,21 @@ impl ZipDecoder {
         progress: Option<&dyn CoderProgress>,
         num_threads: u32,
     ) -> Result<OpResult> {
-        let res = self.decode_inner(archive, item, out, password, progress, num_threads);
+        let mut out = out;
+        let mut skip = 0u64;
+        if let Some(r) = parallel_deflate(archive, item, out.as_mut().map(|w| &mut **w as &mut dyn Write), progress, num_threads)? {
+            match r {
+                ParallelOutcome::Ok => return Ok(OpResult::Ok),
+                ParallelOutcome::Fallback { written } => skip = written,
+            }
+        }
+        let res = match out {
+            Some(w) if skip > 0 => {
+                let mut sw = SkipWriter { inner: w, skip };
+                self.decode_inner(archive, item, Some(&mut sw), password, progress, num_threads)
+            }
+            out => self.decode_inner(archive, item, out, password, progress, num_threads),
+        };
         self.reader.release();
         res
     }

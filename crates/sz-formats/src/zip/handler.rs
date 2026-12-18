@@ -659,7 +659,22 @@ impl ZipHandler {
         let num_threads = self.common_props().num_threads.max(1);
         let workers = (num_threads as usize).min(indices.len());
         if workers > 1 && cb.allow_parallel() {
-            return self.extract_parallel(indices, test, cb, workers);
+            // Large Deflate items first, one at a time with every thread (parallel inflate),
+            // then the rest spread over the workers.
+            let (big, rest): (Vec<u32>, Vec<u32>) = indices.iter().partition(|&&i| self.is_parallel_inflate_item(i));
+            if !big.is_empty() {
+                let mut decoder = ZipDecoder::default();
+                for &index in &big {
+                    let size = self.items[index as usize].size;
+                    let progress = ItemProgress { cb, parallel: true, base: 0, reported: AtomicU64::new(0) };
+                    self.extract_one(&mut decoder, index, test, cb, &progress, num_threads)?;
+                    cb.add_completed(size.saturating_sub(progress.reported.load(Ordering::Relaxed)))?;
+                }
+            }
+            return match rest.len() {
+                0 => Ok(()),
+                n => self.extract_parallel(&rest, test, cb, workers.min(n)),
+            };
         }
 
         let mut decoder = ZipDecoder::default();
@@ -668,11 +683,20 @@ impl ZipHandler {
             cb.set_completed(completed)?;
             let size = self.items[index as usize].size;
             let progress = ItemProgress { cb, parallel: false, base: completed, reported: AtomicU64::new(0) };
-            self.extract_one(&mut decoder, index, test, cb, &progress, 1)?;
+            self.extract_one(&mut decoder, index, test, cb, &progress, num_threads)?;
             completed = completed.wrapping_add(size);
         }
         cb.set_completed(completed)?;
         Ok(())
+    }
+
+    /// A Deflate item large enough for `sz_deflate::par_inflate`.
+    fn is_parallel_inflate_item(&self, index: u32) -> bool {
+        let item = &self.items[index as usize];
+        item.method == super::header::method::DEFLATE
+            && !item.is_encrypted()
+            && !item.is_dir()
+            && item.pack_size >= sz_deflate::par_inflate::MIN_PACK_SIZE
     }
 
     /// Body of the extract loop for one item.

@@ -222,6 +222,51 @@ fn lzma2_mt_block_split_matches_7zz_with_explicit_block_size() {
     assert!(r_st == z_st, "single-threaded output differs from 7zz");
 }
 
+/// A large Deflate item takes the parallel inflate path (sz_deflate::par_inflate). Extracted
+/// bytes, test output and error results must still match 7zz, for intact, corrupted and
+/// truncated archives.
+#[test]
+fn large_deflate_item_parallel_inflate_matches_7zz() {
+    let z = need_7zz!();
+    let d = tempfile::tempdir().unwrap();
+    let mut big = gen_data(DataKind::Text, 6 << 20, 1);
+    big.extend(gen_data(DataKind::Random, 3 << 20, 2));
+    big.extend(gen_data(DataKind::Mixed, 6 << 20, 3));
+    write_tree(&d.path().join("src"), &[("big.bin".to_string(), big), ("small.txt".to_string(), b"small".to_vec())]);
+    assert_eq!(run(&z, &["a", "-tzip", "-mmt1", "a.zip", "src"], d.path()).code, 0);
+    let arc = std::fs::read(d.path().join("a.zip")).unwrap();
+    assert!(arc.len() > 6 << 20, "item too small for the parallel path");
+    let mut bad = arc.clone();
+    for k in [arc.len() / 3, arc.len() / 2] {
+        bad[k] ^= 0x55;
+    }
+    std::fs::write(d.path().join("bad.zip"), &bad).unwrap();
+    std::fs::write(d.path().join("cut.zip"), &arc[..arc.len() * 7 / 10]).unwrap();
+    for name in ["a.zip", "bad.zip", "cut.zip"] {
+        let a = run(&z, &["t", name], d.path());
+        let b = run(&rzz(), &["t", name], d.path());
+        assert_eq!(a.code, b.code, "{name}");
+        assert_eq!(body(&a.stdout), body(&b.stdout), "{name}");
+        assert_eq!(a.stderr, b.stderr, "{name}");
+        let (o7, or) = (format!("o7_{name}"), format!("or_{name}"));
+        // rzz deletes broken files unless -kb (rzz only); 7zz keeps them
+        let (o1, x) = (format!("o1_{name}"), &["x", "-kb", name, "-y"]);
+        let a = run(&z, &["x", name, &format!("-o{o7}"), "-y"], d.path());
+        let b = run(&rzz(), &[&x[..], &[&format!("-o{or}")]].concat(), d.path());
+        let c = run(&rzz(), &[&x[..], &["-mmt1", &format!("-o{o1}")]].concat(), d.path());
+        assert_eq!(a.code, b.code, "{name}");
+        assert_eq!(b.code, c.code, "{name}");
+        // the parallel path writes exactly what the sequential decoder writes
+        assert!(diff_trees(&d.path().join(&o1), &d.path().join(&or)).is_empty(), "{name}: parallel and -mmt1 differ");
+        // truncated input: 7-Zip's bit reader pads with 0xFF and writes a few more garbage bytes
+        // before failing; rzz's sequential decoder stops at the end (see INTEGRATION-TODO)
+        if name != "cut.zip" {
+            assert!(diff_trees(&d.path().join(&o7), &d.path().join(&or)).is_empty(), "{name}: extracted files differ from 7zz");
+        }
+    }
+    assert!(diff_trees(&d.path().join("src"), &d.path().join("or_a.zip/src")).is_empty());
+}
+
 #[test]
 fn path_traversal_contained() {
     let z = need_7zz!();

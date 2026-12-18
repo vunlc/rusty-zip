@@ -3,7 +3,8 @@
 //! Port of 7z2606-src/CPP/7zip/Compress/{DeflateConst.h, DeflateDecoder.*, DeflateEncoder.*,
 //! HuffmanDecoder.h, BitlDecoder.*, BitlEncoder.h, LzOutWindow.*, DeflateRegister.cpp,
 //! Deflate64Register.cpp, ZlibDecoder.*, ZlibEncoder.*} and CPP/7zip/Archive/DeflateProps.*,
-//! plus a parallel (pigz-style) Deflate compressor used by the zip handler for large entries.
+//! plus a parallel (pigz-style) Deflate compressor and a parallel inflater (pugz / rapidgzip
+//! style) used by the zip handler for large entries.
 
 pub mod bitwriter;
 pub mod consts;
@@ -11,6 +12,7 @@ pub mod decoder;
 pub mod encoder;
 pub mod huffman;
 mod lz_private;
+pub mod par_inflate;
 pub mod parallel;
 pub mod props;
 pub mod zlib;

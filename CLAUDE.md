@@ -57,6 +57,7 @@ The crates are layered as 7-Zip's directories are:
     - `Progress::set_ratio_info`.
     - `OpenCallback::open_set_total/completed(files, bytes)`.
 - **Codec crates**: `sz-deflate`, `sz-lzma`, `sz-lzfind`, `sz-bzip2`, `sz-ppmd`, `sz-filters` (BCJ/BCJ2/Delta), `sz-xz`, `sz-zstd`, `sz-implode`, `sz-rar`, `sz-lzx`, `sz-lzfse`, `sz-hash`, `sz-crypto`.
+  - `sz-deflate::par_inflate` decodes one Deflate stream on many cores (pugz / rapidgzip technique: workers find block starts and decode with placeholder symbols for the unknown window; one driver resolves them in order). The zip handler uses it for unencrypted Deflate items of 4 MiB packed or more. Output is identical to the sequential decoder; on any failure the sequential decoder reruns and skips the bytes already written, so error results match too.
   - No third-party compression, crypto or hash crates are allowed; only `rayon` and `crossbeam-channel` are.
   - `sz-codecs` is the method registry (`all_codecs()`, `create_decoder/encoder`). It is ordered to match `7zz i`.
 - **`sz-formats`**: one module per format, each exposing `arc_info()`.
