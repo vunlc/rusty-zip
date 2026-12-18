@@ -192,6 +192,36 @@ fn update_7z_with_method_props_matches_7zz() {
     assert_eq!(names("a7.7z"), names("ar.7z"));
 }
 
+/// Multithreaded LZMA2 in 7z: rzz shrinks the automatic block size so every block thread gets
+/// a block (never below the dictionary). The archive must be byte-identical to 7zz given that
+/// block size explicitly, and to plain 7zz when single-threaded.
+#[test]
+fn lzma2_mt_block_split_matches_7zz_with_explicit_block_size() {
+    let z = need_7zz!();
+    let d = tempfile::tempdir().unwrap();
+    let files: Vec<(String, Vec<u8>)> = (0..8).map(|i| (format!("f{i}.bin"), gen_data(DataKind::Mixed, 1 << 20, 100 + i as u64))).collect();
+    write_tree(&d.path().join("src"), &files);
+    // -mx1: hc4, one LZMA thread per block, so -mmt4 gives 4 block threads. Auto block = 4 x 1 MiB
+    // dictionary = 4 MiB, two blocks for 8 MiB; rzz splits into 8 MiB / 4 = 2 MiB blocks.
+    let common = ["a", "-t7z", "-mx1", "-mtm-", "-mtc-", "-mta-"];
+    let make = |bin: &Path, name: &str, extra: &[&str]| -> Vec<u8> {
+        let mut a: Vec<&str> = common.to_vec();
+        a.extend_from_slice(extra);
+        a.extend_from_slice(&[name, "src"]);
+        let o = run(bin, &a, d.path());
+        assert_eq!(o.code, 0, "{} {}", bin.display(), o.stderr);
+        std::fs::read(d.path().join(name)).unwrap()
+    };
+    let r_mt = make(&rzz(), "r_mt.7z", &["-mmt4", "-m0=LZMA2:d=1m"]);
+    let z_split = make(&z, "z_split.7z", &["-mmt4", "-m0=LZMA2:d=1m:c=2m"]);
+    let z_auto = make(&z, "z_auto.7z", &["-mmt4", "-m0=LZMA2:d=1m"]);
+    assert!(r_mt == z_split, "rzz -mmt4 differs from 7zz with c=2m");
+    assert!(r_mt != z_auto, "block size was not changed");
+    let r_st = make(&rzz(), "r_st.7z", &["-mmt1", "-m0=LZMA2:d=1m"]);
+    let z_st = make(&z, "z_st.7z", &["-mmt1", "-m0=LZMA2:d=1m"]);
+    assert!(r_st == z_st, "single-threaded output differs from 7zz");
+}
+
 #[test]
 fn path_traversal_contained() {
     let z = need_7zz!();

@@ -31,7 +31,8 @@
 
 ## Final
 - [x] full workspace build + all tests green
-- [~] benchmarks: small-file zip table in README; full run via scripts/bench.py (1 GiB + 7z rows pending)
+- [x] benchmarks: full scripts/bench.py table in README (zip + 7z, 20k small files + 1 GiB, vs 7zz and ditto)
+- [x] 7z small-file compression on one core: LZMA2 block size split across block threads, floor = dictionary (sevenz/encode.rs); 35.1 s -> 11.0 s
 - [x] commit + push
 - [x] sz-codecs: register sz_rar::codec_infos() (Rar1/2/3/5 decoders 0x40301..0x40305)
 - [x] registered: 7z, ar, cpio, rar/rar5, Z, bzip2, gzip, lzma/lzma86, tar, xz, zip, zstd

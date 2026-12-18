@@ -82,5 +82,7 @@ The crates are layered as 7-Zip's directories are:
 - **Reference oracle:** correctness is checked against `reference/7zz`. Tests compare `l -slt` listings, extracted bytes, test-mode results and created archives, which must be byte-identical when single-threaded. Use `sz-testutil` (`reference_7zz()`, `run_7zz`, `gen_data`, `small_corpus`, `diff_trees`). Tests that need 7zz must skip cleanly when it is absent.
 - **Shared helpers:** each format family has one under `crates/sz-formats/tests/*_common/`, for example `img_common` for disk images and `apple_common` for dmg/hfs/apfs/xar. Reuse it rather than writing a new comparison.
 - **Fixtures:** most are generated at test time with 7zz, hdiutil, mke2fs and similar tools. The committed ones in `tests/fixtures/` (libarchive, Apache Tika, dfVFS) each need a README stating source and license.
-- **Known deliberate difference:** multi-core Deflate of large zip entries (pigz-style 1 MiB chunks) is not byte-identical to 7zz. The output is valid and verified by round trip.
+- **Known deliberate differences** (multi-threaded only):
+  - Multi-core Deflate of large zip entries (pigz-style 1 MiB chunks) is not byte-identical to 7zz. The output is valid and verified by round trip.
+  - 7z LZMA2 with no explicit `c=` shrinks the automatic block size so every block thread gets a block, never going below the dictionary size (`split_lzma2_blocks_for_threads` in `sevenz/encode.rs`). The output is byte-identical to 7zz given the same `c=`.
 - **Performance:** claims need numbers against 7zz. `unsafe` is allowed only in hot loops, with a `// SAFETY:` comment and a `debug_assert!`.

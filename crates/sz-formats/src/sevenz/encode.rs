@@ -47,6 +47,39 @@ impl EncNode {
 
 type Slot = Arc<Mutex<Option<EncNode>>>;
 
+/// RustyZip extension, not in 7-Zip. With block multithreading, 7-Zip's automatic LZMA2 block
+/// size (4 x dictionary, `Lzma2EncProps_Normalize`) leaves most block threads idle when the folder
+/// is smaller than threads x block, which is the usual case for a solid folder of many small
+/// files: 163 MB at -mx5 gives two blocks, so one core does nearly all the work. When no block
+/// size was given (`-m0=LZMA2:c=`), shrink the block so each block thread gets one, but never
+/// below the dictionary size: every block still has a full window and the dictionary written to
+/// the header is unchanged. Single-threaded coding has no block threads and stays byte-identical
+/// with 7zz; multithreaded output differs from 7zz only in where the blocks split.
+fn split_lzma2_blocks_for_threads(props: &mut Vec<(CoderPropId, PropValue)>) -> Result<()> {
+    use sz_lzma::encoder::set_lzma2_prop;
+    use sz_lzma::lzma2_enc::{LZMA2_ENC_PROPS_BLOCK_SIZE_SOLID, Lzma2EncProps};
+    if props.iter().any(|(id, _)| *id == CoderPropId::BlockSize) {
+        return Ok(());
+    }
+    let mut p = Lzma2EncProps::default();
+    for (id, v) in props.iter() {
+        set_lzma2_prop(*id, v, &mut p)?;
+    }
+    let size = p.lzma_props.reduce_size;
+    p.normalize();
+    let block_threads = p.num_block_threads_max.max(1) as u64;
+    if block_threads <= 1 || size == u64::MAX || p.block_size == LZMA2_ENC_PROPS_BLOCK_SIZE_SOLID {
+        return Ok(());
+    }
+    const MB: u64 = 1 << 20;
+    let floor = (p.lzma_props.dict_size as u64).max(MB);
+    let block = size.div_ceil(block_threads).max(floor).next_multiple_of(MB);
+    if block < p.block_size && block < size {
+        props.push((CoderPropId::BlockSize, PropValue::U64(block)));
+    }
+    Ok(())
+}
+
 fn lock_err() -> SzError {
     SzError::Other("coder lock".into())
 }
@@ -591,6 +624,9 @@ impl FolderEncoder {
             let mut props = m.props.coder_props(in_size_for_reduce);
             if m.set_num_threads && !props.iter().any(|(id, _)| *id == CoderPropId::NumThreads) {
                 props.push((CoderPropId::NumThreads, PropValue::U32(m.num_threads)));
+            }
+            if m.id == K_LZMA2 {
+                split_lzma2_blocks_for_threads(&mut props)?;
             }
             let node = if m.id == K_AES {
                 let mut a = Box::new(SevenZAesEncoder::new());

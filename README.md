@@ -3,9 +3,11 @@
 A port of [7-Zip](https://www.7-zip.org/) 26.06 to pure Rust for macOS: the compression engine
 (codecs, crypto, all 62 archive formats of `7zz i`) and a GUI that reproduces the Windows 7-Zip
 File Manager. Zip, 7z, tar and the disk-image formats add multi-core compression and extraction
-beyond what 7-Zip does. Single-threaded encoder output is byte-identical to 7-Zip's; the one
-deliberate exception is multi-core Deflate for large zip entries (pigz-style chunks), which
-produces a different but standard Deflate stream.
+beyond what 7-Zip does. Single-threaded encoder output is byte-identical to 7-Zip's. Multi-core
+output differs in two deliberate ways: Deflate for large zip entries is split into pigz-style
+chunks (a different but standard Deflate stream), and 7z LZMA2 uses smaller blocks, never below
+the dictionary size, so that every core gets one. The second gives the same bytes as 7-Zip run
+with that block size set explicitly (`-m0=LZMA2:c=...`).
 
 See `docs/superpowers/specs/2026-12-18-rusty-zip-design.md` for the design and
 `docs/INTEGRATION-TODO.md` for known gaps.
@@ -50,17 +52,28 @@ scripts/bench.py                  # speed vs 7zz and ditto (Archive Utility)
 
 ## Performance
 
-Apple M5 Pro (18 cores), zip at default settings (Deflate, level 5), best of 3 wall-clock runs, 20,000
-small files (mixed text / binary / incompressible, 59 MiB zipped). Every round trip was verified
-identical with `diff -r`.
+Apple M5 Pro (18 cores), default settings for each tool (zip: Deflate level 5; 7z: LZMA2 level 5),
+best of 3 wall-clock runs from a single run of `scripts/bench.py`. The small-file set is 20,000
+files of mixed text, binary and incompressible data (163 MiB); the large file is 1 GiB of mixed
+data. Every round trip was verified identical with `diff -r`. `ditto` is the engine behind
+Archive Utility and only writes zip.
 
-| Tool | Compress | Extract |
-|---|---|---|
-| rzz (RustyZip) | 0.62 s | 1.37 s |
-| 7zz 26.06 | 0.93 s | 1.92 s |
-| ditto (Archive Utility) | 8.31 s | 13.24 s |
+| Data | Format | Tool | Compress | Extract | Archive size | Round trip |
+|---|---|---|---|---|---|---|
+| 20,000 small files | zip | rzz | 0.59 s | 1.60 s | 59.5 MiB | identical |
+| 20,000 small files | zip | 7zz | 1.05 s | 2.17 s | 59.5 MiB | identical |
+| 20,000 small files | zip | ditto | 8.48 s | 12.35 s | 66.0 MiB | identical |
+| 20,000 small files | 7z | rzz | 10.97 s | 1.79 s | 49.9 MiB | identical |
+| 20,000 small files | 7z | 7zz | 35.11 s | 2.12 s | 49.9 MiB | identical |
+| 1024 MiB file | zip | rzz | 5.42 s | 0.75 s | 453.2 MiB | identical |
+| 1024 MiB file | zip | 7zz | 76.96 s | 1.88 s | 452.6 MiB | identical |
+| 1024 MiB file | zip | ditto | 33.47 s | 0.67 s | 475.3 MiB | identical |
+| 1024 MiB file | 7z | rzz | 35.62 s | 0.27 s | 289.6 MiB | identical |
+| 1024 MiB file | 7z | 7zz | 37.92 s | 0.39 s | 288.7 MiB | identical |
 
-Run `scripts/bench.py` for the full set: one 1 GiB file and 7z (LZMA2) in addition to the above.
+Small-file 7z is the case 7-Zip leaves on one core: its automatic LZMA2 block (4 x the 32 MiB
+dictionary) splits 163 MiB into only two blocks. rzz uses dictionary-sized blocks there, for
+3.2x the speed and an archive of the same size. With `-mmt1` both tools write the same bytes.
 
 ## License
 
