@@ -124,6 +124,11 @@ pub struct App {
     ns_view: usize,
     /// A native drag ended: release the egui pointer (AppKit consumed the mouse-up).
     release_pointer: bool,
+    launch_time: Instant,
+    /// Documents arriving from Finder now start new instances.
+    launched: bool,
+    /// New instances to start (`spawn_instance`): a path to open, or an empty window.
+    spawn_queue: Vec<Option<PathBuf>>,
 }
 
 /// Screenshot automation used to verify the look without screen-recording permission:
@@ -143,6 +148,9 @@ struct ShotState {
     frame: u32,
     done: Arc<std::sync::atomic::AtomicBool>,
 }
+
+/// Window position of the instance that started this one (`spawn_instance`): "x,y".
+pub const CASCADE_ENV: &str = "RUSTYZIP_CASCADE_FROM";
 
 /// Paths delivered by the macOS "open documents" Apple event (see main.rs).
 pub static OPEN_REQUESTS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
@@ -180,6 +188,9 @@ impl App {
             panel_geom: Default::default(),
             ns_view: 0,
             release_pointer: false,
+            launch_time: Instant::now(),
+            launched: false,
+            spawn_queue: Vec::new(),
             shot: std::env::var("RUSTYZIP_SHOT").ok().map(|p| ShotState {
                 path: PathBuf::from(p),
                 cmd: std::env::var("RUSTYZIP_SHOT_CMD").unwrap_or_default(),
@@ -1754,8 +1765,24 @@ impl App {
     }
 
     fn process_open_requests(&mut self) {
+        // Documents opened from Finder after launch get their own instance (7zFM.exe per file).
+        if !self.launched && self.launch_time.elapsed() > Duration::from_secs(2) {
+            self.launched = true;
+            crate::macos::mark_launched();
+        }
+        self.spawn_queue.extend(crate::macos::SPAWN_REQUESTS.lock().unwrap_or_else(|e| e.into_inner()).drain(..));
         let mut reqs: Vec<PathBuf> = std::mem::take(&mut self.pending_open);
         reqs.extend(OPEN_REQUESTS.lock().unwrap_or_else(|e| e.into_inner()).drain(..));
+        // Several files at once: the first opens here, each other one in a new instance.
+        if reqs.len() > 1 {
+            self.spawn_queue.extend(reqs.split_off(1).into_iter().map(Some));
+        }
+        // New windows cascade from this one, so wait until its position is known.
+        if !self.spawn_queue.is_empty() && (self.last_outer_rect.is_some() || self.launch_time.elapsed() > Duration::from_secs(1)) {
+            for p in std::mem::take(&mut self.spawn_queue) {
+                self.spawn_instance(p.as_deref());
+            }
+        }
         for p in reqs {
             let s = p.to_string_lossy().into_owned();
             let pi = self.focused;
@@ -1763,6 +1790,31 @@ impl App {
                 Ok(()) => self.after_folder_change(pi),
                 Err(e) => self.open_error(pi, &e, OpenRetry::Path(s.clone())),
             }
+        }
+    }
+
+    /// Starts another RustyZip process (a new 7zFM.exe), opening `path` if given. Its window is
+    /// cascaded from this one.
+    fn spawn_instance(&mut self, path: Option<&Path>) {
+        use std::os::unix::process::CommandExt;
+        let exe = match std::env::current_exe() {
+            Ok(e) => e,
+            Err(e) => return self.msg_error(&e.to_string()),
+        };
+        let mut c = std::process::Command::new(exe);
+        if let Some(p) = path {
+            c.arg(p);
+        }
+        // At launch the window position may not be known yet: use the saved one.
+        let w = &self.settings.window;
+        let pos = self.last_outer_rect.map(|r| r.min).or((w.x >= 0.0 && w.y >= 0.0).then(|| pos2(w.x, w.y)));
+        if let Some(p) = pos {
+            c.env(CASCADE_ENV, format!("{},{}", p.x, p.y));
+        }
+        // Its own process group: it outlives this instance and its terminal.
+        c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).process_group(0);
+        if let Err(e) = c.spawn() {
+            self.msg_error(&e.to_string());
         }
     }
 

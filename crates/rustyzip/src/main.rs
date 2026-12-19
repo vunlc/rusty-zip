@@ -42,8 +42,15 @@ fn main() -> eframe::Result<()> {
         .with_min_inner_size([300.0, 200.0])
         .with_drag_and_drop(true)
         .with_maximized(w.maximized);
-    let has_pos = w.x >= 0.0 && w.y >= 0.0;
-    if has_pos {
+    // Started by another instance: cascade from its window.
+    let cascade = std::env::var(app::CASCADE_ENV).ok().and_then(|v| {
+        let (x, y) = v.split_once(',')?;
+        Some([x.trim().parse::<f32>().ok()? + 22.0, y.trim().parse::<f32>().ok()? + 22.0])
+    });
+    let has_pos = cascade.is_some() || (w.x >= 0.0 && w.y >= 0.0);
+    if let Some(p) = cascade {
+        viewport = viewport.with_position(p).with_maximized(false);
+    } else if has_pos {
         viewport = viewport.with_position([w.x, w.y]);
     }
     if let Some(icon) = icons::app_icon_data() {
@@ -55,6 +62,7 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| {
             macos::set_repaint_context(&cc.egui_ctx);
+            macos::install_dock_menu();
             progress::set_context(&cc.egui_ctx);
             Ok(Box::new(app::App::new(&cc.egui_ctx, settings, args)))
         }),
