@@ -22,20 +22,11 @@ pub struct FolderOps {
     pub rename: bool,
     pub create_folder: bool,
     pub create_file: bool,
-    pub set_comment: bool,
 }
 
 impl FolderOps {
-    pub const ALL: FolderOps = FolderOps {
-        copy_to: true,
-        move_to: true,
-        copy_from: true,
-        delete: true,
-        rename: true,
-        create_folder: true,
-        create_file: true,
-        set_comment: false,
-    };
+    pub const ALL: FolderOps =
+        FolderOps { copy_to: true, move_to: true, copy_from: true, delete: true, rename: true, create_folder: true, create_file: true };
     pub const NONE: FolderOps = FolderOps {
         copy_to: false,
         move_to: false,
@@ -44,7 +35,6 @@ impl FolderOps {
         rename: false,
         create_folder: false,
         create_file: false,
-        set_comment: false,
     };
     /// IsThereReadOnlyFolder() == false.
     pub fn is_writable(&self) -> bool {
@@ -233,9 +223,6 @@ pub trait Folder {
         Err(SzError::Unsupported("Operation is not supported.".into()))
     }
     fn create_file(&mut self, _name: &str) -> Result<()> {
-        Err(SzError::Unsupported("Operation is not supported.".into()))
-    }
-    fn set_comment(&mut self, _index: usize, _comment: &str) -> Result<()> {
         Err(SzError::Unsupported("Operation is not supported.".into()))
     }
     /// "Open Inside": opens an item as an archive folder. `None` = not an archive / not possible.

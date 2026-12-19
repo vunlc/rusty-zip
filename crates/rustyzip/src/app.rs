@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, Context, Id, Key, Modifiers, Rect, Sense, Stroke, Ui, ViewportCommand, pos2, vec2};
-use sz_core::{PropId, PropValue, SzError};
+use sz_core::{PropId, SzError};
 
 use crate::dialogs::about::AboutDialog;
 use crate::dialogs::benchmark::{Bench2Dialog, BenchmarkDialog};
@@ -18,7 +18,6 @@ use crate::dialogs::compress::CompressDialog;
 use crate::dialogs::copy::CopyDialog;
 use crate::dialogs::edit::ComboDialog;
 use crate::dialogs::extract::ExtractDialog;
-use crate::dialogs::link::LinkDialog;
 use crate::dialogs::options::OptionsDialog;
 use crate::dialogs::progress::ProgressDialog;
 use crate::dialogs::properties::ListViewDialog;
@@ -39,6 +38,9 @@ use crate::theme::*;
 use crate::toolbar;
 use crate::widgets;
 
+#[path = "app_drag.rs"]
+mod drag;
+
 const ADDRESS_H: f32 = 26.0;
 const SPLITTER_W: f32 = 4.0;
 
@@ -58,7 +60,6 @@ enum CopyPurpose {
 enum ComboPurpose {
     CreateFolder { panel: usize },
     CreateFile { panel: usize },
-    Comment { panel: usize, item: usize },
     Select { panel: usize, select: bool },
 }
 
@@ -78,7 +79,6 @@ enum Modal {
     Combo(ComboDialog, ComboPurpose),
     List(ListViewDialog, ListPurpose),
     Split(SplitDialog, PathBuf),
-    Link(LinkDialog, usize),
     About(AboutDialog),
     Options(OptionsDialog),
     Benchmark(Box<BenchmarkDialog>),
@@ -113,6 +113,17 @@ pub struct App {
     maximized: bool,
     /// Self-test screenshot mode (RUSTYZIP_SHOT=file.png, see `shot_step`).
     shot: Option<ShotState>,
+    /// Drag of panel items in progress (app_drag.rs).
+    drag: Option<drag::PanelDrag>,
+    /// Archive drags whose file promises may still be asked for.
+    promise_drags: Vec<drag::PromiseDrag>,
+    next_drag_id: u64,
+    /// Panel rectangles and rows under the pointer of the last frame (drop targets).
+    panel_geom: [drag::PanelGeom; 2],
+    /// NSView of the main window (native drags, pointer position during Finder drops).
+    ns_view: usize,
+    /// A native drag ended: release the egui pointer (AppKit consumed the mouse-up).
+    release_pointer: bool,
 }
 
 /// Screenshot automation used to verify the look without screen-recording permission:
@@ -120,11 +131,14 @@ pub struct App {
 /// [RUSTYZIP_SHOT_SELECT=name] [RUSTYZIP_SHOT_CLICK=x,y] [RUSTYZIP_SHOT_PANELS=2]
 /// [RUSTYZIP_SHOT_CMD_FRAME=n] [RUSTYZIP_SHOT_TYPE=text, typed after the click, then Enter;
 /// a trailing "\e" presses Escape instead; a leading "\a" selects all first]
+/// [RUSTYZIP_SHOT_PATH2=dir: the other panel] [RUSTYZIP_SHOT_DRAG=x1,y1,x2,y2[,shift|cmd|hold]:
+/// a primary-button drag from frame 20 to 32, released at frame 34 unless "hold"]
 struct ShotState {
     path: PathBuf,
     cmd: String,
     select: String,
     click: Option<egui::Pos2>,
+    drag: Option<(egui::Pos2, egui::Pos2, String)>,
     typed: String,
     frame: u32,
     done: Arc<std::sync::atomic::AtomicBool>,
@@ -160,6 +174,12 @@ impl App {
             pending_open: args.iter().map(PathBuf::from).collect(),
             last_outer_rect: None,
             maximized: settings.window.maximized,
+            drag: None,
+            promise_drags: Vec::new(),
+            next_drag_id: 0,
+            panel_geom: Default::default(),
+            ns_view: 0,
+            release_pointer: false,
             shot: std::env::var("RUSTYZIP_SHOT").ok().map(|p| ShotState {
                 path: PathBuf::from(p),
                 cmd: std::env::var("RUSTYZIP_SHOT_CMD").unwrap_or_default(),
@@ -169,6 +189,11 @@ impl App {
                     Some(pos2(a.trim().parse().ok()?, b.trim().parse().ok()?))
                 }),
                 typed: std::env::var("RUSTYZIP_SHOT_TYPE").unwrap_or_default(),
+                drag: std::env::var("RUSTYZIP_SHOT_DRAG").ok().and_then(|d| {
+                    let v: Vec<&str> = d.split(',').collect();
+                    let f = |i: usize| v.get(i).and_then(|x| x.trim().parse::<f32>().ok());
+                    Some((egui::pos2(f(0)?, f(1)?), egui::pos2(f(2)?, f(3)?), v.get(4).unwrap_or(&"").to_string()))
+                }),
                 frame: 0,
                 done: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             }),
@@ -252,6 +277,9 @@ impl App {
             self.handle_open_result(ctx, panel, r);
             return;
         }
+        if let JobFollowUp::DragPromises(tokens) = &follow_up {
+            self.promises_done(tokens, result.as_ref().map(|_| ()).map_err(|e| e.to_string()));
+        }
         let ok = result.is_ok();
         let follow_up = match follow_up {
             JobFollowUp::OpenPath(_) if !ok => JobFollowUp::Refresh,
@@ -274,7 +302,7 @@ impl App {
                     p.rebuild(Some(&name), &[&name]);
                 }
             }
-            JobFollowUp::Refresh => self.refresh_all(),
+            JobFollowUp::Refresh | JobFollowUp::DragPromises(_) => self.refresh_all(),
             JobFollowUp::OpenPath(p) => {
                 if let Err(e) = panel::open_outside(&p) {
                     self.msg_error(&e);
@@ -518,7 +546,6 @@ impl App {
     }
 
     fn do_copy_move(&mut self, ctx: &Context, pi: usize, items: Vec<usize>, is_move: bool, dest: String) {
-        self.settings.add_copy_history(&dest);
         let dest_path = PathBuf::from(dest.trim_end_matches('/').to_string() + "/");
         // Destination is the other panel's archive folder: copy into the archive.
         if let Some(o) = self.other_panel() {
@@ -743,6 +770,11 @@ impl App {
             return;
         }
         let base = p.fs_dir().unwrap_or_default();
+        self.open_compress_dialog(sources, base);
+    }
+
+    /// The "Add to Archive" dialog for `sources`, with the archive in `base` (CompressFiles).
+    fn open_compress_dialog(&mut self, sources: Vec<PathBuf>, base: PathBuf) {
         let formats = ops::archive_ops()
             .map(|o| o.update_formats())
             .unwrap_or_else(|| ["7z", "bzip2", "gzip", "tar", "wim", "xz", "zip"].iter().map(|s| s.to_string()).collect());
@@ -849,37 +881,6 @@ impl App {
         self.modals.push(Modal::Split(d, src));
     }
 
-    /// CApp::Link (LinkDialog.cpp).
-    fn link(&mut self) {
-        let src = self.focused;
-        let p = &self.panels[src];
-        let Some(fs_prefix) = p.fs_dir().filter(|_| p.is_fs_folder()) else {
-            self.msg_error("Operation is not supported.");
-            return;
-        };
-        let items = p.operated_items();
-        if items.is_empty() {
-            return;
-        }
-        if items.len() != 1 {
-            self.msg_error("You must select one file");
-            return;
-        }
-        let index = items[0];
-        let fs_prefix = format!("{}/", fs_prefix.to_string_lossy().trim_end_matches('/'));
-        let src_path = format!("{fs_prefix}{}", p.folder.item_prefix(index));
-        let file_path = format!("{src_path}{}", p.item_name(index));
-        let mut another = src_path;
-        if let Some(o) = self.other_panel()
-            && self.panels[o].is_fs_folder()
-            && let Some(d) = self.panels[o].fs_dir()
-        {
-            another = format!("{}/", d.to_string_lossy().trim_end_matches('/'));
-        }
-        let d = LinkDialog::new(&file_path, &another, &fs_prefix);
-        self.modals.push(Modal::Link(d, src));
-    }
-
     fn combine(&mut self) {
         let p = self.panel();
         let items = p.operated_items();
@@ -934,22 +935,6 @@ impl App {
         let d = ComboDialog::new(title, label, &name);
         let purpose = if folder { ComboPurpose::CreateFolder { panel: pi } } else { ComboPurpose::CreateFile { panel: pi } };
         self.modals.push(Modal::Combo(d, purpose));
-    }
-
-    fn comment(&mut self) {
-        let pi = self.focused;
-        let p = &self.panels[pi];
-        if !p.folder.operations().set_comment {
-            self.msg_error("Operation is not supported.");
-            return;
-        }
-        let Some(item) = p.focused_item() else { return };
-        let cur = match p.item_prop(item, PropId::Comment) {
-            PropValue::Str(s) => s,
-            _ => String::new(),
-        };
-        let d = ComboDialog::comment(&format!("{} : Comment", p.item_name(item)), &cur);
-        self.modals.push(Modal::Combo(d, ComboPurpose::Comment { panel: pi, item }));
     }
 
     fn set_view_mode(&mut self, m: ViewMode) {
@@ -1118,14 +1103,12 @@ impl App {
             Cmd::Split => self.split(),
             Cmd::Combine => self.combine(),
             Cmd::Properties => self.properties(),
-            Cmd::Comment => self.comment(),
             Cmd::Hash(m) => self.hash(ctx, m),
             Cmd::Diff => self.diff_files(),
             Cmd::VerCtrl(c) => self.ver_ctrl(c),
             Cmd::CreateFolder => self.create_item(true),
             Cmd::CreateFile => self.create_item(false),
             Cmd::AltStreams => self.open_alt_streams(),
-            Cmd::Link => self.link(),
             Cmd::Exit => ctx.send_viewport_cmd(ViewportCommand::Close),
             Cmd::SelectAll => self.panels[pi].select_all(true),
             Cmd::DeselectAll => self.panels[pi].select_all(false),
@@ -1296,20 +1279,6 @@ impl App {
                         }
                     }) as ModalAction
                 }),
-                Modal::Link(d, _) => d.show(ctx, top).map(|ok| {
-                    Box::new(move |app: &mut App, _ctx: &Context| {
-                        if let Some(Modal::Link(_, src)) = app.take_modal_at_end()
-                            && ok
-                        {
-                            app.panels[src].refresh();
-                            if let Some(o) = app.other_panel()
-                                && app.panels[o].is_fs_folder()
-                            {
-                                app.panels[o].refresh();
-                            }
-                        }
-                    }) as ModalAction
-                }),
                 Modal::About(d) => d.show(ctx, top, &self.icons).map(|_| {
                     Box::new(move |app: &mut App, _ctx: &Context| {
                         app.take_modal_at_end();
@@ -1415,7 +1384,10 @@ impl App {
 
     fn copy_done(&mut self, ctx: &Context, purpose: CopyPurpose, dest: String) {
         match purpose {
-            CopyPurpose::CopyMove { panel, items, is_move } => self.do_copy_move(ctx, panel, items, is_move, dest),
+            CopyPurpose::CopyMove { panel, items, is_move } => {
+                self.settings.add_copy_history(&dest);
+                self.do_copy_move(ctx, panel, items, is_move, dest)
+            }
             CopyPurpose::Combine { parts, name } => {
                 self.settings.add_copy_history(&dest);
                 let dir = PathBuf::from(dest.trim());
@@ -1464,13 +1436,6 @@ impl App {
                         let t = if folder { "Error Creating Folder" } else { "Error Creating File" };
                         self.msg_error(&format!("{t}\n{e}"));
                     }
-                }
-            }
-            ComboPurpose::Comment { panel, item } => {
-                if let Err(e) = self.panels[panel].folder.set_comment(item, &value) {
-                    self.msg_error(&e.to_string());
-                } else {
-                    self.panels[panel].refresh();
                 }
             }
             ComboPurpose::Select { panel, select } => self.panels[panel].select_by_mask(value.trim(), select),
@@ -1623,7 +1588,6 @@ impl App {
             Key::A if ctrl => Cmd::SelectAll,
             Key::R if ctrl => Cmd::Refresh,
             Key::N if ctrl => Cmd::CreateFile,
-            Key::Z if ctrl => Cmd::Comment,
             Key::I if ctrl => Cmd::Properties,
             Key::Backslash if ctrl => Cmd::OpenRoot,
             Key::Plus | Key::Equals if m.shift && !ctrl => Cmd::SelectAll,
@@ -1759,9 +1723,9 @@ impl App {
         if let Some((item, name)) = out.rename_commit {
             self.finish_rename(pi, item, name);
         }
-        if !out.dropped.is_empty() {
-            self.focused = pi;
-            self.drop_files(ui.ctx(), pi, out.dropped.clone());
+        self.panel_geom[pi] = drag::PanelGeom { rect, hit_row: out.hit_row };
+        if out.drag_started && !modal_open && self.drag.is_none() {
+            self.begin_panel_drag(pi);
         }
         // Context menus
         if let Some(body) = &out.body {
@@ -1787,26 +1751,6 @@ impl App {
         self.panels[pi].poll_dir_stats();
         statusbar::show(ui, status, &self.panels[pi]);
         cmd
-    }
-
-    fn drop_files(&mut self, ctx: &Context, pi: usize, files: Vec<PathBuf>) {
-        let p = &self.panels[pi];
-        if p.is_archive_folder() {
-            let m = MsgBox::new(
-                "Confirm File Copy",
-                "Are you sure you want to copy files to archive",
-                Some(MsgIcon::Question),
-                MsgButtons::YesNo,
-            );
-            self.modals.push(Modal::Msg(m, MsgPurpose::CopyToArchive { panel: pi, sources: files, is_move: false }));
-            return;
-        }
-        if let Some(dir) = p.fs_dir() {
-            // A single archive dropped onto the window opens it (like double-click in Explorer).
-            self.start_job(ctx, "Copying...", false, JobFollowUp::Refresh, None, move |ui| {
-                fs_ops::copy_items(&files, &dir, false, None, ui).map(|_| JobOutput::None)
-            });
-        }
     }
 
     fn process_open_requests(&mut self) {
@@ -1861,7 +1805,6 @@ impl App {
                 Modal::Combo(d, _) => d.win.id,
                 Modal::List(d, _) => d.win.id,
                 Modal::Split(d, _) => d.win.id,
-                Modal::Link(d, _) => d.win.id,
                 Modal::About(d) => d.win.id,
                 Modal::Options(d) => d.win.id,
                 Modal::Benchmark(d) => d.win.id,
@@ -1893,6 +1836,10 @@ impl App {
             if std::env::var("RUSTYZIP_SHOT_PANELS").as_deref() == Ok("2") {
                 self.num_panels = 2;
             }
+            if let Ok(p2) = std::env::var("RUSTYZIP_SHOT_PATH2") {
+                let o = 1 - self.focused;
+                let _ = self.panels[o].bind_to_path(&p2, &self.settings);
+            }
             let st = self.shot.as_ref().unwrap();
             let sel = st.select.clone();
             let cmd = st.cmd.clone();
@@ -1919,7 +1866,6 @@ impl App {
                 "delete" => Some(Cmd::Delete { to_trash: true }),
                 "mkdir" => Some(Cmd::CreateFolder),
                 "split" => Some(Cmd::Split),
-                "link" => Some(Cmd::Link),
                 "flat" => Some(Cmd::FlatView),
                 "history" => Some(Cmd::FoldersHistory),
                 "large" => Some(Cmd::ViewMode(ViewMode::LargeIcons)),
@@ -2005,6 +1951,17 @@ impl App {
                     let pi = self.focused;
                     let arg = std::env::var("RUSTYZIP_SHOT_ARG").unwrap_or_default();
                     self.combo_done(ComboPurpose::CreateFolder { panel: pi }, arg);
+                    None
+                }
+                // Act as a drop target that asks for the selected archive items as file
+                // promises, at RUSTYZIP_SHOT_ARG/<name> ("<dir>,rename": at <dir>/renamed-<name>).
+                "promise" => {
+                    let arg = std::env::var("RUSTYZIP_SHOT_ARG").unwrap_or_default();
+                    let (dir, rename) = match arg.strip_suffix(",rename") {
+                        Some(d) => (d.to_string(), true),
+                        None => (arg, false),
+                    };
+                    self.shot_promise(ctx, std::path::Path::new(&dir), rename);
                     None
                 }
                 "altstreams" => Some(Cmd::AltStreams),
@@ -2204,6 +2161,8 @@ impl App {
             }
         }
 
+        self.update_drag(&ctx, modal_open);
+
         // Block input to the main window while a modal dialog is open (modal dialog behaviour).
         if modal_open {
             let resp = egui::Area::new(Id::unique("modal_blocker"))
@@ -2248,7 +2207,13 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(h) = frame.window_handle()
+            && let RawWindowHandle::AppKit(h) = h.as_raw()
+        {
+            self.ns_view = h.ns_view.as_ptr() as usize;
+        }
         self.frame(ui);
         if ui.ctx().input(|i| i.viewport().close_requested()) {
             self.save_settings();
@@ -2256,7 +2221,47 @@ impl eframe::App for App {
         }
     }
 
-    fn raw_input_hook(&mut self, _ctx: &Context, raw: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &Context, raw: &mut egui::RawInput) {
+        // Finder drops carry no position and winit sends no pointer moves during them; a native
+        // drag session swallows the mouse-up. Fill in both from AppKit.
+        let finder_drag = !raw.hovered_files.is_empty() || !raw.dropped_files.is_empty();
+        if (finder_drag || self.release_pointer)
+            && let Some((x, y)) = crate::drag_out::mouse_in_view(self.ns_view as *mut std::ffi::c_void)
+        {
+            let p = pos2(x, y) / ctx.zoom_factor();
+            raw.events.push(egui::Event::PointerMoved(p));
+            if self.release_pointer {
+                raw.events.push(egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                });
+                raw.events.push(egui::Event::PointerGone);
+            }
+        }
+        self.release_pointer = false;
+        // Screenshot automation: synthetic drag.
+        if let Some(st) = &self.shot
+            && let Some((a, b, opt)) = &st.drag
+        {
+            let mods = match opt.as_str() {
+                "shift" => egui::Modifiers::SHIFT,
+                "cmd" => egui::Modifiers::COMMAND,
+                _ => egui::Modifiers::NONE,
+            };
+            let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: mods };
+            match st.frame {
+                18 => {
+                    raw.events.push(egui::Event::ModifiersChanged(mods));
+                    raw.events.push(egui::Event::PointerMoved(*a));
+                }
+                20 => raw.events.push(button(*a, true)),
+                21..=32 => raw.events.push(egui::Event::PointerMoved(*a + (*b - *a) * ((st.frame - 20) as f32 / 12.0))),
+                34 if opt != "hold" => raw.events.push(button(*b, false)),
+                _ => {}
+            }
+        }
         // Screenshot automation: synthetic click.
         if let Some(st) = &self.shot
             && let Some(p) = st.click

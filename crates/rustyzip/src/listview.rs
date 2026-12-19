@@ -40,6 +40,10 @@ pub struct ListViewState {
     col_drag: Option<(usize, f32)>,
     /// Last horizontal scroll offset (for the header).
     scroll_x: f32,
+    /// Row under the pointer when the primary button went down on the list.
+    press_row: Option<usize>,
+    /// Folder row highlighted as the drop target (LVIS_DROPHILITED), set by the FM.
+    pub drop_row: Option<usize>,
 }
 
 /// What happened in the list this frame.
@@ -57,8 +61,10 @@ pub struct ListOutput {
     pub rename_commit: Option<(usize, String)>,
     /// Selection or focus changed (update status bar / folder sizes).
     pub selection_changed: bool,
-    /// Files dropped from Finder onto the list.
-    pub dropped: Vec<std::path::PathBuf>,
+    /// The selected items are being dragged (LVN_BEGINDRAG).
+    pub drag_started: bool,
+    /// Row under the pointer (drop target lookup).
+    pub hit_row: Option<usize>,
 }
 
 /// Icon kind for an item.
@@ -110,13 +116,6 @@ pub fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, icons: &mut Icons, focus
     let inner = crate::widgets::list_frame(ui, rect);
     let id = Id::unique(("listview", panel as *const Panel as usize));
     let mode = panel.view_mode;
-
-    // Files dropped from Finder.
-    let hovered_files = ui.ctx().input(|i| i.pointer.hover_pos()).is_some_and(|p| inner.contains(p));
-    if hovered_files {
-        let dropped: Vec<std::path::PathBuf> = ui.ctx().input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
-        out.dropped = dropped;
-    }
 
     let body_rect =
         if mode == ViewMode::Details { Rect::from_min_max(pos2(inner.min.x, inner.min.y + HEADER_H), inner.max) } else { inner };
@@ -190,6 +189,9 @@ pub fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, icons: &mut Icons, focus
     let mut clicked_any = false;
     let mut selection_changed = false;
     let mut rename_commit = None;
+    let mut drag_started = false;
+    let mut hit_row_out = None;
+    let drop_row = panel.lv.drop_row;
 
     let sa = scroll.show_viewport(&mut body_ui, |ui, viewport| {
         let (content_rect, bg_resp) = ui.allocate_exact_size(content_size.max(viewport.size()), Sense::click_and_drag());
@@ -243,7 +245,8 @@ pub fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, icons: &mut Icons, focus
         let mut hit_row: Option<usize> = None;
         for row in row_range(vis) {
             let cell = cell_rect(row, origin);
-            let selected = panel.is_row_selected(row);
+            let drop_hl = drop_row == Some(row);
+            let selected = panel.is_row_selected(row) || drop_hl;
             let is_focus = panel.focused_row == Some(row);
             let name = row_name(panel, row);
             // Hit area: name cell only in Details unless full row.
@@ -286,7 +289,11 @@ pub fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, icons: &mut Icons, focus
                 }
                 ViewMode::LargeIcons => hit_rect,
             };
-            if selected {
+            if drop_hl {
+                // LVIS_DROPHILITED: drawn as an active selection.
+                painter.rect_filled(bg_rect, 0.0, SEL_BG);
+                painter.rect_stroke(bg_rect, 0.0, Stroke::new(1.0, SEL_BORDER), StrokeKind::Inside);
+            } else if selected {
                 painter.rect_filled(bg_rect, 0.0, sel_fill);
                 painter.rect_stroke(bg_rect, 0.0, Stroke::new(1.0, sel_stroke), StrokeKind::Inside);
             } else if hovered {
@@ -411,6 +418,21 @@ pub fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, icons: &mut Icons, focus
 
         // ---- mouse ----
         let pointer = ui.ctx().input(|i| i.pointer.clone());
+        hit_row_out = hit_row;
+        if pointer.primary_pressed() && bg_resp.hovered() {
+            panel_lv_mut(panel).press_row = hit_row;
+        }
+        // Drag of the selected items (CPanel::OnDrag); a press on an unselected row selects it.
+        if bg_resp.drag_started_by(egui::PointerButton::Primary)
+            && let Some(r) = panel.lv.press_row
+            && panel.item_of_row(r).is_some()
+        {
+            if !panel.is_row_selected(r) {
+                panel.select_only(r);
+                selection_changed = true;
+            }
+            drag_started = true;
+        }
         if bg_resp.clicked() || bg_resp.secondary_clicked() || bg_resp.double_clicked() || bg_resp.drag_started() {
             clicked_any = true;
         }
@@ -449,8 +471,10 @@ pub fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, icons: &mut Icons, focus
             selection_changed = true;
         }
         // Rubber band selection from empty space.
+        let band_from_empty =
+            if bg_resp.drag_started_by(egui::PointerButton::Primary) { panel.lv.press_row.is_none() } else { hit_row.is_none() };
         if bg_resp.drag_started()
-            && hit_row.is_none()
+            && band_from_empty
             && let Some(p) = pointer.press_origin()
         {
             panel.lv.band_start = Some(p - origin.to_vec2());
@@ -526,6 +550,8 @@ pub fn show(ui: &mut Ui, rect: Rect, panel: &mut Panel, icons: &mut Icons, focus
     out.clicked = clicked_any;
     out.selection_changed = selection_changed;
     out.rename_commit = rename_commit;
+    out.drag_started = drag_started;
+    out.hit_row = hit_row_out;
     out.body = Some(body_resp);
     out
 }

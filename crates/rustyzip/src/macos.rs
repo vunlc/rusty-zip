@@ -19,6 +19,13 @@ pub fn set_repaint_context(ctx: &egui::Context) {
     let _ = CTX.set(ctx.clone());
 }
 
+/// Wakes up the UI from an AppKit callback.
+pub fn request_repaint() {
+    if let Some(c) = CTX.get() {
+        c.request_repaint();
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub fn install_open_documents_handler() {
     use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};

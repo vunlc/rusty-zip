@@ -271,6 +271,8 @@ pub enum JobFollowUp {
     OpenArchive { panel: usize, kind: crate::panel::OpenKind },
     /// Reload the panels and focus / select `name` in panel `panel` (rename, create folder).
     RefreshFocus { panel: usize, name: String },
+    /// Archive items dragged out as file promises were extracted: complete these promises.
+    DragPromises(Vec<u64>),
 }
 
 /// A running operation.

@@ -5,6 +5,7 @@ mod app;
 mod arc_folder;
 mod compress_logic;
 mod dialogs;
+mod drag_out;
 mod engine;
 mod folder;
 mod format;

@@ -33,12 +33,10 @@ pub enum Cmd {
     Split,
     Combine,
     Properties,
-    Comment,
     Hash(HashMethod),
     Diff,
     CreateFolder,
     CreateFile,
-    Link,
     AltStreams,
     Exit,
     /// IDM_VER_EDIT .. IDM_VER_DIFF (hidden, VerCtrl.cpp).
@@ -234,7 +232,6 @@ pub fn file_menu_items(ui: &mut Ui, st: &FileMenuState, program_menu: bool, out:
     add(ui, "Com&bine files...", one_fs_file, Cmd::Combine);
     separator(ui);
     add(ui, "P&roperties\tAlt+Enter", true, Cmd::Properties);
-    add(ui, "Comme&nt...\tCtrl+Z", !ro && !hash, Cmd::Comment);
     let mut chosen = None;
     submenu(ui, "CRC", true, |ui| {
         for m in HashMethod::MENU {
@@ -257,9 +254,6 @@ pub fn file_menu_items(ui: &mut Ui, st: &FileMenuState, program_menu: bool, out:
         *out = Some(Cmd::CreateFile);
     }
     separator(ui);
-    if mi(ui, "&Link...", st.num_items == 1 && !hash) {
-        *out = Some(Cmd::Link);
-    }
     if mi(ui, "&Alternate streams", st.alt_streams_supported) {
         *out = Some(Cmd::AltStreams);
     }

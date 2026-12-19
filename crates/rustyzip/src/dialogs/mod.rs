@@ -13,7 +13,6 @@ pub mod copy;
 pub mod edit;
 pub mod extract;
 pub mod hash;
-pub mod link;
 pub mod options;
 pub mod overwrite;
 pub mod password;
@@ -157,11 +156,6 @@ pub fn escape_pressed(ui: &Ui) -> bool {
 
 /// Standard OK / Cancel at bx2 / bx1 (OK_CANCEL macro). Returns Some(true/false).
 pub fn ok_cancel(ui: &mut Ui, full: Rect, ok_enabled: bool) -> Option<bool> {
-    ok_cancel_ex(ui, full, ok_enabled, true)
-}
-
-/// OK / Cancel; `allow_enter = false` for dialogs with a multi-line edit.
-pub fn ok_cancel_ex(ui: &mut Ui, full: Rect, ok_enabled: bool, allow_enter: bool) -> Option<bool> {
     let o = full.min;
     let xs = full.width() / DLU_X;
     let ys = full.height() / DLU_Y;
@@ -177,7 +171,7 @@ pub fn ok_cancel_ex(ui: &mut Ui, full: Rect, ok_enabled: bool, allow_enter: bool
     if escape_pressed(ui) {
         return Some(false);
     }
-    if ok_enabled && allow_enter && enter_pressed(ui) {
+    if ok_enabled && enter_pressed(ui) {
         return Some(true);
     }
     None

@@ -1015,16 +1015,7 @@ impl Folder for ArcFolder {
 
     fn operations(&self) -> FolderOps {
         let w = self.can_write();
-        FolderOps {
-            copy_to: true,
-            move_to: false,
-            copy_from: w,
-            delete: w,
-            rename: w,
-            create_folder: w,
-            create_file: false,
-            set_comment: false,
-        }
+        FolderOps { copy_to: true, move_to: false, copy_from: w, delete: w, rename: w, create_folder: w, create_file: false }
     }
 
     fn copy_to(&self, indices: &[usize], dest_dir: &Path, opts: CopyOptions) -> Result<FolderJob> {
