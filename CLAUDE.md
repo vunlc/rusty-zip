@@ -8,20 +8,21 @@ RustyZip is a pure-Rust port of 7-Zip 26.06 for macOS. It covers the engine (all
 
 The C++ original goes in `7z2606-src/`. It is not in git, so obtain it separately. It is the spec: every Rust file begins with `//! Port of 7z2606-src/<path>`, and behaviour, constants, defaults, error results and output text are ported faithfully rather than invented.
 
-Porting rules are in `docs/AGENTS.md`. Read it before changing engine code. Open gaps are tracked in `docs/INTEGRATION-TODO.md`. The design spec is `docs/superpowers/specs/2026-12-18-rusty-zip-design.md`.
+Where the original has an assembly or SIMD fast path, port the C fallback, then add a `std::arch::aarch64` path where it pays off. Guard it with `cfg(target_arch = "aarch64")` and `is_aarch64_feature_detected!`, and keep a portable path that compiles on x86_64. Open gaps are tracked in `docs/INTEGRATION-TODO.md`. The design spec is `docs/superpowers/specs/2026-12-18-rusty-zip-design.md`.
 
 ## Commands
 
 ```sh
 scripts/build_reference.sh                   # build reference/7zz from 7z2606-src (needed by differential tests)
 cargo build --release --workspace
-cargo test --workspace --release             # full suite (~750 tests); 7zz-gated tests skip if reference/7zz is missing
+cargo test --workspace --release             # full suite (~830 tests); 7zz-gated tests skip if reference/7zz is missing
 cargo test -p sz-formats --release --test zip_read            # one test file
 cargo test -p sz-formats --release --test zip_read some_name  # one test
 cargo test -p rzz --release                  # CLI tests: diff rzz output vs 7zz byte-for-byte
 cargo clippy --workspace --all-targets       # kept at zero warnings
 cargo fmt --all                              # rustfmt.toml: max_width 140, use_small_heuristics Max
-scripts/bundle.sh                            # build dist/RustyZip.app (icns, Info.plist doc types, ad-hoc codesign)
+cargo build -p sz-sfx --profile sfx          # smallest 7zCon SFX stub (opt-level z, fat LTO, panic=abort), as bundle.sh does
+scripts/bundle.sh                            # build dist/RustyZip.app (icns, Info.plist doc types, 7zCon.sfx, ad-hoc codesign)
 scripts/bench.py                             # speed vs 7zz and ditto (zip/7z, many small files + 1 GiB file)
 ```
 
@@ -48,7 +49,8 @@ The crates are layered as 7-Zip's directories are:
     - All callbacks take `&self` and are `Sync`, because handlers call them from parallel workers.
     - Cancellation is `Err(SzError::Aborted)` returned from a callback.
     - `ArchiveExtractCallback::allow_parallel()` is false when two items map to one output path (so writes to a file stay in item order) and, in ask-before-overwrite mode, unless the output folder starts empty.
-    - Decoders read `&mut dyn BufRead` and must consume only their own stream's bytes.
+    - Decoders read `&mut dyn BufRead` and must consume only their own stream's bytes. Use `fill_buf`/`consume`. A bit reader may peek ahead but may `consume` only the whole bytes it used, unless it documents that it over-reads and the caller bounds the input.
+    - Errors are `SzError::Data` (corrupt data), `UnexpectedEnd`, `Unsupported`, `Crc` and `Aborted` (propagated from callbacks).
   - Newer `InArchive` default methods carry 7-Zip features that don't map to plain `PropId`s. Override them rather than adding handler-specific methods:
     - `item_prop_layout`/`archive_prop_layout` return `PropSlot` order, with user-defined props interleaved as in the C++ `kProps` tables.
     - `user_item_props`/`user_archive_props` carry the `kpidUserDefined+n` props.
@@ -73,6 +75,7 @@ The crates are layered as 7-Zip's directories are:
   - The "Hash" format handler (`.sha256` files as archives) lives here. It is appended last in `Codecs::load()`, as in 7-Zip.
   - `prop_id_utils.rs` handles property-to-text formatting, including NT security and reparse decoding.
 - **`rzz`** ports `UI/Console`. Its stdout and stderr must match `7zz` byte for byte, banner line aside, and `crates/rzz/tests/cli.rs` enforces this.
+- **`sz-sfx`** ports `Bundles/SFXCon`: the console self-extracting stub, binary `7zCon` (installed as `7zCon.sfx`). `rzz a -sfx` and the GUI look for it next to their own executable. It builds `sz-ui-common` without the default `registry` feature, so only the 7z handler is linked. The stub must stay under 8 MiB, because the 7z handler searches only that far for the appended archive.
 - **`rustyzip`** ports `UI/FileManager` on eframe/egui, styled as the Windows classic theme.
   - `engine.rs` bridges the GUI to sz-ui-common.
   - `arc_folder.rs` ports `UI/Agent`: the archive-as-folder tree, flat view and alt streams.
@@ -81,10 +84,10 @@ The crates are layered as 7-Zip's directories are:
 
 ## Testing conventions
 
-- **Reference oracle:** correctness is checked against `reference/7zz`. Tests compare `l -slt` listings, extracted bytes, test-mode results and created archives, which must be byte-identical when single-threaded. Use `sz-testutil` (`reference_7zz()`, `run_7zz`, `gen_data`, `small_corpus`, `diff_trees`). Tests that need 7zz must skip cleanly when it is absent.
+- **Reference oracle:** correctness is checked against `reference/7zz`. Tests compare `l -slt` listings, extracted bytes, test-mode results and created archives, which must be byte-identical when single-threaded. Use `sz-testutil` (`reference_7zz()`, `run_7zz`, `gen_data`, `small_corpus`, `diff_trees`). Tests that need 7zz must skip cleanly when it is absent. Keep each test under about 20 s in the test profile.
 - **Shared helpers:** each format family has one under `crates/sz-formats/tests/*_common/`, for example `img_common` for disk images and `apple_common` for dmg/hfs/apfs/xar. Reuse it rather than writing a new comparison.
-- **Fixtures:** most are generated at test time with 7zz, hdiutil, mke2fs and similar tools. The committed ones in `tests/fixtures/` (libarchive, Apache Tika, dfVFS) each need a README stating source and license.
+- **Fixtures:** most are generated at test time with 7zz, hdiutil, mke2fs and similar tools. The committed ones in `crates/sz-formats/tests/fixtures/` and `crates/rzz/tests/fixtures/` (libarchive, Apache Tika, dfVFS) each need a README stating source and license.
 - **Known deliberate differences** (multi-threaded only):
   - Multi-core Deflate of large zip entries (pigz-style 1 MiB chunks) is not byte-identical to 7zz. The output is valid and verified by round trip.
   - 7z LZMA2 with no explicit `c=` shrinks the automatic block size so every block thread gets a block, never going below the dictionary size (`split_lzma2_blocks_for_threads` in `sevenz/encode.rs`). The output is byte-identical to 7zz given the same `c=`.
-- **Performance:** claims need numbers against 7zz. `unsafe` is allowed only in hot loops, with a `// SAFETY:` comment and a `debug_assert!`.
+- **Performance:** claims need numbers against 7zz, from `7zz b -mm=<method>` or from timing `a`/`x` on the same data. Hot loops avoid per-byte `dyn` calls and use local buffers. `unsafe` is allowed only in hot loops, with a `// SAFETY:` comment and a `debug_assert!`.
