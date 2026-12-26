@@ -40,8 +40,9 @@ target/release/rzz l -slt image.dmg
 
 ## Testing against 7-Zip
 
-Place the 7-Zip 26.06 source in `7z2606-src/` (not included in this repository) and run
-`scripts/build_reference.sh` to build `reference/7zz`. Differential tests compare RustyZip's output
+The 7-Zip 26.06 source is a git submodule in `7z2606-src/`. Fetch it with
+`git submodule update --init`, then run `scripts/build_reference.sh` to build `reference/7zz`.
+Differential tests compare RustyZip's output
 (listings, extracted bytes, created archives, console output) with it and are skipped when it is
 missing.
 

@@ -1,0 +1,5 @@
+[submodule "7z2606-src"]
+	path = 7z2606-src
+	url = https://github.com/ip7z/7zip.git
+	branch = main
+	ignore = untracked

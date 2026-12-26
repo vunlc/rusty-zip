@@ -1,7 +1,5 @@
 target/
 dist/
 *.DS_Store
-# 7-Zip source tree (reference only, not part of this repository)
-7z2606-src/
 # reference binary built from 7z2606-src (see scripts/build_reference.sh)
 reference/7zz

@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 RustyZip is a pure-Rust port of 7-Zip 26.06 for macOS. It covers the engine (all codecs, crypto and the 62 archive formats listed by `7zz i`), a 7zz-compatible CLI (`rzz`), and a GUI that clones the Windows 7-Zip File Manager. The product goal is speed beyond macOS Archive Utility (`ditto`), so zip, 7z, tar and the disk-image formats add multi-core paths that 7-Zip lacks.
 
-The C++ original goes in `7z2606-src/`. It is not in git, so obtain it separately. It is the spec: every Rust file begins with `//! Port of 7z2606-src/<path>`, and behaviour, constants, defaults, error results and output text are ported faithfully rather than invented.
+The C++ original goes in `7z2606-src/`. It is a git submodule of `https://github.com/ip7z/7zip`, pinned to the 26.06 tag; fetch it with `git submodule update --init`. Move it to a newer release only together with porting that release's changes. It is the spec: every Rust file begins with `//! Port of 7z2606-src/<path>`, and behaviour, constants, defaults, error results and output text are ported faithfully rather than invented.
 
 Where the original has an assembly or SIMD fast path, port the C fallback, then add a `std::arch::aarch64` path where it pays off. Guard it with `cfg(target_arch = "aarch64")` and `is_aarch64_feature_detected!`, and keep a portable path that compiles on x86_64. Open gaps are tracked in `docs/INTEGRATION-TODO.md`. The design spec is `docs/superpowers/specs/2026-12-18-rusty-zip-design.md`.
 
