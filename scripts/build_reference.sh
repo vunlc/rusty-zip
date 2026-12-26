@@ -5,10 +5,13 @@ set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SRC="$ROOT/7z2606-src/CPP/7zip/Bundles/Alone2"
 case "$(uname -m)" in
-  arm64) MAK=../../cmpl_mac_arm64.mak; OUT=b/m_arm64/7zz ;;
-  *)     MAK=../../cmpl_mac_x64.mak;   OUT=b/m_x64/7zz ;;
+  arm64) MAK=../../cmpl_mac_arm64.mak ;;
+  *)     MAK=../../cmpl_mac_x64.mak ;;
 esac
-make -C "$SRC" -j"$(sysctl -n hw.ncpu)" -f "$MAK"
+# Build into target/ (git-ignored): this repository's .gitignore has no effect inside the submodule.
+# The path is relative to $SRC, because make can't handle spaces in an absolute one.
+OUT="../../../../../target/7zz-reference/$(uname -m)"
+make -C "$SRC" -j"$(sysctl -n hw.ncpu)" -f "$MAK" O="$OUT"
 mkdir -p "$ROOT/reference"
-cp "$SRC/$OUT" "$ROOT/reference/7zz"
+cp "$SRC/$OUT/7zz" "$ROOT/reference/7zz"
 echo "reference/7zz built"
