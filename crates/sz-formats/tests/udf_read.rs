@@ -69,10 +69,6 @@ fn open_udf(p: &Path) -> Box<dyn InArchive> {
 
 /// Returns `false` when 7-Zip can't open the image (then our handler must fail too).
 fn check_against_7zz(img: &Path, tmp: &Path) -> bool {
-    if !have_7zz() {
-        open_udf(img);
-        return true;
-    }
     let (ok7, out7) = sz_testutil::try_7zz(&["l", "-tUdf", img.to_str().unwrap()], None);
     if !ok7 {
         let mut h = UdfHandler::new();
@@ -122,7 +118,8 @@ fn check_against_7zz(img: &Path, tmp: &Path) -> bool {
 
 #[test]
 fn udf_revisions() {
-    if !have_tools() {
+    // which images can be opened at all is decided by 7zz, so there is nothing to check without it
+    if !have_7zz() || !have_tools() {
         return;
     }
     let tmp = tmpdir();
